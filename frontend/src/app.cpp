@@ -1,0 +1,697 @@
+#include "app.h"
+#include "ui_common.h"
+
+#include <imgui_internal.h> // DockBuilder API
+#include <algorithm>
+#include <cstdio>
+#include <set>
+
+using multiseat::IdentityPolicy;
+using multiseat::SharingMode;
+
+using namespace ui;
+
+
+// ============================================================== lifecycle
+
+void App::Init(HWND hwnd)
+{
+    hwnd_ = hwnd;
+    ResetSeats();
+    RegisterSettingsHandler(); // before the first NewFrame reads the ini
+    g_rawInput.Register(hwnd);
+    RefreshDevices();
+    RefreshSystem();
+    savedText_ = SerializeConfig();
+    UpdateTitle();
+}
+
+void App::RefreshSystem()
+{
+    sessions_ = EnumerateSessions();
+    ips_ = EnumerateIPv4Addresses();
+    adapters_ = EnumerateAdapters();
+    hyperV_ = QueryHyperV();
+    sockets_ = EnumerateListeningSockets();
+    EnumerateObjectDirectory(L"\\BaseNamedObjects", globalObjects_, globalObjectsErr_);
+    EnumerateObjectDirectory(L"\\Sessions\\" + std::to_wstring(CurrentSessionId()) + L"\\BaseNamedObjects",
+                             sessionObjects_, sessionObjectsErr_);
+}
+
+void App::Frame()
+{
+    const double now = ImGui::GetTime();
+    service_.Poll(now);
+    if (now >= nextSystemRefresh_) {
+        sessions_ = EnumerateSessions();
+        nextSystemRefresh_ = now + 3.0;
+    }
+    if (!startupDone_) { startupDone_ = true; StartupLoad(); }
+    if (devicesChanged_ && now - devicesChangedAt_ > 0.75) { devicesChanged_ = false; RefreshDevices(); }
+    if (now >= nextDirtyCheck_) {
+        nextDirtyCheck_ = now + 0.5;
+        const bool d = SerializeConfig() != savedText_;
+        if (d != dirty_) { dirty_ = d; UpdateTitle(); }
+    }
+    UpdatePairing();
+
+    ImGuiID dockspace = ImGui::DockSpaceOverViewport();
+    if (resetLayout_ || ImGui::DockBuilderGetNode(dockspace)->IsLeafNode()) {
+        BuildDefaultLayout(dockspace);
+        resetLayout_ = false;
+    }
+
+    DrawMenuBar();
+    DrawSeats();
+    DrawDeviceTree();
+    DrawInspector();
+    DrawAssignedVsSeen();
+    DrawInputMonitor();
+    DrawSessions();
+    DrawObjects();
+    DrawNetwork();
+    DrawCompositor();
+    DrawConfigReport();
+    DrawMonitorIdentify();
+    if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
+}
+
+void App::BuildDefaultLayout(ImGuiID dockspace)
+{
+    ImGui::DockBuilderRemoveNode(dockspace);
+    ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
+    ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
+
+    ImGuiID left, rest, right, center, bottom;
+    ImGui::DockBuilderSplitNode(dockspace, ImGuiDir_Left, 0.40f, &left, &rest);
+    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.40f, &right, &center);
+    ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.42f, &bottom, &center);
+    ImGuiID leftBottom;
+    ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.30f, &leftBottom, &left);
+
+    ImGui::DockBuilderDockWindow("Device Tree", left);
+    ImGui::DockBuilderDockWindow("Device Inspector", leftBottom);
+    ImGui::DockBuilderDockWindow("Seats", center);
+    ImGui::DockBuilderDockWindow("Assigned vs Seen", bottom);
+    ImGui::DockBuilderDockWindow("Input Monitor", bottom);
+    ImGui::DockBuilderDockWindow("Compositor Preview", bottom);
+    ImGui::DockBuilderDockWindow("Sessions", right);
+    ImGui::DockBuilderDockWindow("Global Objects", right);
+    ImGui::DockBuilderDockWindow("Network", right);
+    ImGui::DockBuilderFinish(dockspace);
+}
+
+// ============================================================== model
+
+void App::UpdatePairing()
+{
+    if (pairingSeat_ < 0) {
+        g_rawInput.pressPending = false;
+        return;
+    }
+    if (!g_rawInput.pressPending) return;
+    g_rawInput.pressPending = false;
+    if (ImGui::GetTime() - pairingStart_ < 0.25) return; // ignore the click that started pairing
+
+    const std::string id = g_rawInput.lastPressInstanceId;
+    int idx = tree_.Find(id);
+    if (idx < 0) { RefreshDevices(); idx = tree_.Find(id); }
+    const std::string target = idx >= 0 ? tree_.nodes[PhysicalRoot(idx)].instanceId : id;
+    Assign(target, pairingSeat_);
+    pairingResult_ = DeviceLabel(target) + " -> " + seats_[pairingSeat_].name;
+    selected_ = target;
+    pairingSeat_ = -1;
+}
+
+// ============================================================== views
+
+void App::DrawMenuBar()
+{
+    if (!ImGui::BeginMainMenuBar()) return;
+    if (ImGui::BeginMenu("File")) {
+        if (ImGui::MenuItem("New config", "Ctrl+N") && ConfirmClose()) NewConfig();
+        if (ImGui::MenuItem("Open config...", "Ctrl+O")) OpenDialog();
+        if (ImGui::MenuItem("Save", "Ctrl+S")) { if (configPath_.empty()) SaveAs(); else SaveConfig(configPath_); }
+        if (ImGui::MenuItem("Save as...", "Ctrl+Shift+S")) SaveAs();
+        if (ImGui::MenuItem("Auto-load last config on startup", nullptr, &autoLoad_)) ImGui::MarkIniSettingsDirty();
+        if (!configPath_.empty()) ImGui::TextDisabled("Current: %s", configPath_.c_str());
+        ImGui::Separator();
+        if (ImGui::MenuItem("Refresh devices", "F5")) RefreshDevices();
+        if (ImGui::MenuItem("Refresh system probes")) RefreshSystem();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Exit")) PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("View")) {
+        if (ImGui::MenuItem("Identify monitors")) IdentifyMonitors();
+        if (ImGui::MenuItem("Reset layout")) resetLayout_ = true;
+        ImGui::MenuItem("ImGui demo", nullptr, &showDemo_);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Seats")) {
+        ImGui::SetNextItemWidth(120);
+        ImGui::SliderInt("Seat count", &seatCount_, 1, multiseat::kMaxSeats);
+        if (ImGui::MenuItem("Clear all assignments")) { assigned_.clear(); records_.clear(); }
+        ImGui::EndMenu();
+    }
+    if (ImGui::IsKeyPressed(ImGuiKey_F5)) RefreshDevices();
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_N) && ConfirmClose()) NewConfig();
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O)) OpenDialog();
+    if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S)) SaveAs();
+    else if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) { if (configPath_.empty()) SaveAs(); else SaveConfig(configPath_); }
+
+    // Right side: service + session status
+    char status[160];
+    snprintf(status, sizeof(status), "Session %lu   |   Service: %s", CurrentSessionId(), service_.Status().c_str());
+    float w = ImGui::CalcTextSize(status).x + 20;
+    ImGui::SameLine(ImGui::GetWindowWidth() - w);
+    ImGui::TextColored(service_.Connected() ? kSeatColors[2] : kDim, "%s", status);
+    ImGui::EndMainMenuBar();
+}
+
+void App::DrawSeats()
+{
+    if (!ImGui::Begin("Seats")) { ImGui::End(); return; }
+
+    if (pairingSeat_ >= 0) {
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.25f, 0.20f, 0.05f, 1));
+        ImGui::BeginChild("pairing", ImVec2(0, ImGui::GetFrameHeightWithSpacing() * 1.6f), ImGuiChildFlags_Borders);
+        ImGui::TextColored(seats_[pairingSeat_].color, "Pairing %s:", seats_[pairingSeat_].name.c_str());
+        ImGui::SameLine();
+        ImGui::Text("press a key or click on the device you want for this seat.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel")) pairingSeat_ = -1;
+        ImGui::EndChild();
+        ImGui::PopStyleColor();
+    } else if (!pairingResult_.empty()) {
+        ImGui::TextColored(kSeatColors[2], "Paired: %s", pairingResult_.c_str());
+    }
+
+    const int cpuCount = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    const float cardW = std::max(260.0f, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * (seatCount_ - 1)) / seatCount_);
+
+    for (int s = 0; s < seatCount_; ++s) {
+        Seat& seat = seats_[s];
+        if (s > 0) ImGui::SameLine();
+        ImGui::PushID(s);
+        ImGui::PushStyleColor(ImGuiCol_Border, seat.color);
+        ImGui::BeginChild("card", ImVec2(cardW, 0), ImGuiChildFlags_Borders);
+        ImGui::PopStyleColor();
+
+        SeatChip(seat.color);
+        ImGui::TextColored(seat.color, "%s", seat.name.c_str());
+        ImGui::SameLine();
+        ImGui::Checkbox("Enabled", &seat.enabled);
+
+        // Session: match the seat's account against logged-on sessions.
+        const SessionInfo* sess = nullptr;
+        for (auto& si : sessions_) {
+            const std::string u = ToUpper(si.user);
+            const std::string a = "\\" + ToUpper(seat.account);
+            if (u.size() >= a.size() && u.compare(u.size() - a.size(), a.size(), a) == 0) sess = &si;
+        }
+        ImGui::Text("Account: %s", seat.account.c_str());
+        if (sess) ImGui::Text("Session: %lu (%s, %s)", sess->id, sess->station.c_str(), sess->state.c_str());
+        else ImGui::TextColored(kDim, "Session: not logged on");
+
+        DrawSeatNetwork(seat, s);
+
+        // CPU affinity
+        if (ImGui::TreeNode("cpu", "CPU affinity (%s)", seat.affinity ? "custom" : "all cores")) {
+            for (int c = 0; c < std::min(cpuCount, 64); ++c) {
+                if (c % 8) ImGui::SameLine();
+                bool on = seat.affinity == 0 || (seat.affinity >> c) & 1;
+                char lbl[8];
+                snprintf(lbl, sizeof(lbl), "%d", c);
+                if (ImGui::Checkbox(lbl, &on)) {
+                    uint64_t all = cpuCount >= 64 ? ~0ull : ((1ull << cpuCount) - 1);
+                    uint64_t m = seat.affinity ? seat.affinity : all;
+                    m = on ? (m | (1ull << c)) : (m & ~(1ull << c));
+                    seat.affinity = (m == all) ? 0 : m;
+                }
+            }
+            ImGui::TreePop();
+        }
+
+        if (ImGui::Button(pairingSeat_ == s ? "Waiting for input..." : "Pair device", ImVec2(-FLT_MIN, 0))) {
+            pairingSeat_ = (pairingSeat_ == s) ? -1 : s;
+            pairingStart_ = ImGui::GetTime();
+            pairingResult_.clear();
+            g_rawInput.pressPending = false;
+        }
+
+        // Devices this seat owns, then devices other seats share into it.
+        std::vector<std::string> ids;
+        for (auto& [id, owner] : assigned_) ids.push_back(id);
+        std::sort(ids.begin(), ids.end(), [&](const std::string& a, const std::string& b) { return DeviceLabel(a) < DeviceLabel(b); });
+
+        std::string toRemove, toUnshare;
+        auto deviceRow = [&](const std::string& id, const Feed& f, bool owned) {
+            ImGui::PushID(id.c_str());
+            if (ImGui::SmallButton("x")) (owned ? toRemove : toUnshare) = id;
+            ImGui::SetItemTooltip(owned ? "Unassign from this seat" : "Stop sharing this device with this seat");
+            ImGui::SameLine();
+            const int idx = tree_.Find(id);
+            if (idx < 0) ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+            const std::string label = DeviceLabel(id) + (idx < 0 ? "  (not connected)" : "");
+            if (ImGui::Selectable(label.c_str(), selected_ == id)) selected_ = id;
+            if (idx < 0) ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered()) {
+                if (idx < 0) ImGui::SetTooltip("%s\nStill assigned; becomes active again when plugged back in.", id.c_str());
+                else if (!tree_.nodes[idx].children.empty()) ImGui::SetTooltip("%s\nEverything plugged into this follows the same seat and mode.", id.c_str());
+            }
+            // Mode line under the name: what this device does for this seat.
+            const ModeInfo& m = kModes[(int)f.mode];
+            if (owned && f.mode != SharingMode::Exclusive) {
+                std::string also;
+                for (int o = 0; o < seatCount_; ++o)
+                    if (o != s && f.Feeds(o)) also += (also.empty() ? "" : ", ") + seats_[o].name;
+                ImGui::Indent(ImGui::GetFrameHeight());
+                if (m.shares) ImGui::TextColored(also.empty() ? kWarn : kDim, "%s%s%s", m.name, also.empty() ? ": no other seat picked" : " -> ", also.c_str());
+                else ImGui::TextColored(kDim, "%s (real device)", m.name);
+                ImGui::Unindent(ImGui::GetFrameHeight());
+            } else if (!owned) {
+                ImGui::Indent(ImGui::GetFrameHeight());
+                ImGui::TextColored(seats_[f.owner].color, "%s from %s", m.name, seats_[f.owner].name.c_str());
+                ImGui::Unindent(ImGui::GetFrameHeight());
+            }
+            ImGui::PopID();
+        };
+
+        ImGui::SeparatorText("Owned devices");
+        ImGui::BeginChild("devs", ImVec2(0, 0), ImGuiChildFlags_Borders);
+        int owned = 0, shared = 0;
+        for (auto& id : ids) {
+            const Feed f = FeedFor(id);
+            if (f.owner == s) { deviceRow(id, f, true); ++owned; }
+        }
+        if (owned == 0) ImGui::TextColored(kDim, "Drag devices or hubs here,\nor use Pair device.");
+        for (auto& id : ids) {
+            const Feed f = FeedFor(id);
+            if (f.owner == s || !f.Feeds(s)) continue;
+            if (shared++ == 0) { ImGui::Spacing(); ImGui::SeparatorText("Shared with this seat"); }
+            deviceRow(id, f, false);
+        }
+        if (!toRemove.empty()) Assign(toRemove, -1);
+        if (!toUnshare.empty()) policy_[toUnshare].sharedSeats &= (uint8_t)~(1u << s);
+        ImGui::EndChild();
+        DeviceDropTarget(s);
+
+        ImGui::EndChild();
+        DeviceDropTarget(s);
+        ImGui::PopID();
+    }
+    ImGui::End();
+}
+
+void App::DrawSeatNetwork(Seat& seat, int s)
+{
+    const std::string defaultVnic = "vEthernet (" + seat.name + ")";
+    std::string label;
+    switch (seat.netMode) {
+    case NetMode::Shared: label = "Shared (PC's address)"; break;
+    case NetMode::Dhcp:   label = "DHCP via " + (seat.dhcpAdapter.empty() ? defaultVnic : seat.dhcpAdapter); break;
+    case NetMode::Static: label = seat.staticIp.empty() ? "Static (choose an address)" : "Static " + seat.staticIp; break;
+    }
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##net", label.c_str())) {
+        if (ImGui::Selectable("Shared (PC's address)", seat.netMode == NetMode::Shared)) seat.netMode = NetMode::Shared;
+        ImGui::SetItemTooltip("Uses the PC's normal address. Servers on the same port clash between seats.");
+        if (ImGui::Selectable("DHCP (own virtual NIC)", seat.netMode == NetMode::Dhcp)) seat.netMode = NetMode::Dhcp;
+        ImGui::SetItemTooltip("The seat gets its own vNIC and MAC, so the router gives it its own lease.\nNeeds a Hyper-V virtual switch: see the Network tab.");
+        ImGui::SeparatorText("Static");
+        for (auto& a : ips_) {
+            if (a.ip.rfind("127.", 0) == 0) continue;
+            const std::string l = a.ip + "  (" + a.adapter + ")";
+            if (ImGui::Selectable(l.c_str(), seat.netMode == NetMode::Static && seat.staticIp == a.ip)) {
+                seat.netMode = NetMode::Static;
+                seat.staticIp = a.ip;
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    if (seat.netMode == NetMode::Dhcp) {
+        bool haveSwitch = false;
+        for (auto& a : adapters_) haveSwitch |= a.hyperVNic && !a.defaultSwitch;
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        const std::string vnicLabel = seat.dhcpAdapter.empty() ? "New: " + defaultVnic : seat.dhcpAdapter;
+        if (ImGui::BeginCombo("##vnic", vnicLabel.c_str())) {
+            if (ImGui::Selectable(("New: " + defaultVnic).c_str(), seat.dhcpAdapter.empty())) seat.dhcpAdapter.clear();
+            for (auto& a : adapters_) {
+                if (!a.hyperVNic || a.defaultSwitch) continue;
+                const std::string l = a.name + (a.ipv4.empty() ? "" : "  (" + a.ipv4[0] + ")");
+                if (ImGui::Selectable(l.c_str(), seat.dhcpAdapter == a.name)) seat.dhcpAdapter = a.name;
+            }
+            ImGui::EndCombo();
+        }
+        if (!hyperV_.vmmsInstalled) ImGui::TextColored(kBad, "Needs Hyper-V (see Network tab)");
+        else if (!haveSwitch) ImGui::TextColored(kWarn, "No virtual switch yet (see Network tab)");
+    } else if (seat.netMode == NetMode::Static && !seat.staticIp.empty()) {
+        bool present = false;
+        for (auto& a : ips_) present |= a.ip == seat.staticIp;
+        if (!present) ImGui::TextColored(kWarn, "%s is not configured on any adapter", seat.staticIp.c_str());
+    }
+    (void)s;
+}
+
+void App::DrawInspector()
+{
+    if (!ImGui::Begin("Device Inspector")) { ImGui::End(); return; }
+    const int idx = tree_.Find(selected_);
+    if (idx < 0) {
+        ImGui::TextColored(kDim, "Select a device in the tree.");
+        ImGui::End();
+        return;
+    }
+    const DeviceNode& n = tree_.nodes[idx];
+    ImGui::TextWrapped("%s", DisplayName(idx).c_str());
+    DrawIdentifyControls(idx);
+
+
+    ImGui::SeparatorText("Seat and sharing");
+    const Feed f = EffectiveFeed(idx);
+    ImGui::PushTextWrapPos(0.0f);
+    if (f.owner < 0) {
+        ImGui::TextColored(kDim, "Unassigned: in routed mode no seat sees this device. Assign it to a seat first; "
+                                 "that seat owns it and can then share it with others.");
+    } else if (f.inherited) {
+        ImGui::TextColored(seats_[f.owner].color, "%s, %s", seats_[f.owner].name.c_str(), kModes[(int)f.mode].name);
+        ImGui::TextColored(kDim, "Inherited from %s. Seat and sharing mode are set there.", DeviceLabel(f.fromId).c_str());
+        if (ImGui::SmallButton("Edit on parent")) selected_ = f.fromId;
+    } else {
+        SeatBadge(seats_[f.owner].name.c_str(), seats_[f.owner].color, true);
+        ImGui::SameLine();
+        ImGui::TextUnformatted("owns this device");
+
+        DevicePolicy& pol = policy_[n.instanceId];
+        const uint32_t kinds = DeviceKinds(idx);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+        if (ImGui::BeginCombo("Sharing mode", kModes[(int)pol.mode].name)) {
+            for (int m = 0; m < IM_ARRAYSIZE(kModes); ++m) {
+                // Only offer modes that make sense for this device (keep the current one visible regardless).
+                if (!(kModes[m].kinds & kinds) && m != (int)pol.mode) continue;
+                if (ImGui::Selectable(kModes[m].name, m == (int)pol.mode)) pol.mode = (SharingMode)m;
+                if (ImGui::BeginItemTooltip()) {
+                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
+                    ImGui::TextUnformatted(kModes[m].summary);
+                    ImGui::PopTextWrapPos();
+                    ImGui::EndTooltip();
+                }
+            }
+            ImGui::EndCombo();
+        }
+        const ModeInfo& mi = kModes[(int)pol.mode];
+        ImGui::TextColored(kDim, "%s", mi.summary);
+        if (!(mi.kinds & kinds)) ImGui::TextColored(kWarn, "%s does not apply to this kind of device.", mi.name);
+
+        if (mi.shares) {
+            ImGui::Text("Also feeds:");
+            int picked = 0;
+            for (int s = 0; s < seatCount_; ++s) {
+                if (s == f.owner) continue;
+                ImGui::SameLine();
+                bool on = (pol.sharedSeats >> s) & 1;
+                picked += on;
+                ImGui::PushStyleColor(ImGuiCol_CheckMark, seats_[s].color);
+                if (ImGui::Checkbox(seats_[s].name.c_str(), &on)) pol.sharedSeats = (uint8_t)(on ? pol.sharedSeats | (1 << s) : pol.sharedSeats & ~(1 << s));
+                ImGui::PopStyleColor();
+            }
+            if (!picked) ImGui::TextColored(kWarn, "Pick at least one other seat; until then it behaves like Exclusive.");
+            if (pol.mode == SharingMode::Kvm) ImGui::TextColored(kDim, "The switch hotkey is configured in a later milestone.");
+            if (pol.mode == SharingMode::SplitKeys) ImGui::TextColored(kDim, "The key map editor is not built yet; until then every key goes to the owner.");
+        }
+    }
+    ImGui::PopTextWrapPos();
+
+    ImGui::SeparatorText("Identity");
+    DevicePolicy& pol = policy_[n.instanceId];
+    int ident = (int)pol.identity;
+    ImGui::RadioButton("Follow device (serial)", &ident, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("Follow port (location path)", &ident, 1);
+    pol.identity = (IdentityPolicy)ident;
+    if (pol.identity == IdentityPolicy::FollowDevice && !n.hasSerial && n.instanceId.rfind("USB\\VID_", 0) == 0)
+        ImGui::TextColored(kBad, "This device has no serial; it will be re-identified if moved to another port.");
+    ImGui::TextColored(kDim, "Policy is held locally until the service (milestone 5) is running.");
+
+    if (ImGui::CollapsingHeader("Device details", ImGuiTreeNodeFlags_DefaultOpen)) {
+        // Label column sized to its text; the value column takes the rest so wrapping has room.
+        if (ImGui::BeginTable("props", 2, ImGuiTableFlags_RowBg)) {
+            ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed);
+            ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
+            auto row = [](const char* k, const std::string& v) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn(); ImGui::TextColored(kDim, "%s", k);
+                ImGui::TableNextColumn(); ImGui::TextWrapped("%s", v.empty() ? "-" : v.c_str());
+            };
+            row("Kind", DeviceKindName(n.kind));
+            row("Name (driver)", n.name);
+            row("Product (USB)", n.product);
+            row("VID:PID", n.vidPid);
+            row("Port", PortText(idx));
+            row("Instance ID", n.instanceId);
+            row("Class", n.className);
+            row("Service", n.service);
+            row("Location path", n.locationPath);
+            row("Container ID", n.containerId);
+            row("Identity", n.hasSerial ? "serial number (stable on any port)" : "no serial: instance ID depends on hub/port");
+            ImGui::EndTable();
+        }
+    }
+    ImGui::End();
+}
+
+void App::DrawAssignedVsSeen()
+{
+    if (!ImGui::Begin("Assigned vs Seen")) { ImGui::End(); return; }
+    ImGui::TextWrapped("Assigned = routing table. Seen = ground truth probed from inside each seat by its agent. "
+                       "Anything a seat sees but is not assigned is a leak (red).");
+    ImGui::SetNextItemWidth(160);
+    std::string localLabel = seats_[localSeat_].name;
+    if (ImGui::BeginCombo("This session's probe stands in for", localLabel.c_str())) {
+        for (int s = 0; s < seatCount_; ++s)
+            if (ImGui::Selectable(seats_[s].name.c_str(), localSeat_ == s)) localSeat_ = s;
+        ImGui::EndCombo();
+    }
+
+    if (ImGui::BeginTable("avs", seatCount_, ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY)) {
+        for (int s = 0; s < seatCount_; ++s) ImGui::TableSetupColumn(seats_[s].name.c_str());
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableHeadersRow();
+        ImGui::TableNextRow();
+        for (int s = 0; s < seatCount_; ++s) {
+            ImGui::TableNextColumn();
+            ImGui::PushID(s);
+            ImGui::TextColored(seats_[s].color, "Assigned (effective)");
+            int shown = 0;
+            for (size_t i = 0; i < tree_.nodes.size(); ++i) {
+                const DeviceNode& d = tree_.nodes[i];
+                const bool endpoint = d.kind == DeviceKind::Keyboard || d.kind == DeviceKind::Mouse || d.kind == DeviceKind::Gamepad ||
+                                      d.kind == DeviceKind::Audio || d.kind == DeviceKind::Monitor;
+                if (!endpoint) continue;
+                const Feed f = EffectiveFeed((int)i);
+                if (!f.Feeds(s)) continue;
+                if (f.owner == s) ImGui::BulletText("%s %s", KindIcon(d.kind), d.name.c_str());
+                else ImGui::BulletText("%s %s  (%s from %s)", KindIcon(d.kind), d.name.c_str(), kModes[(int)f.mode].name, seats_[f.owner].name.c_str());
+                ++shown;
+            }
+            if (!shown) ImGui::TextColored(kDim, "  nothing");
+
+            ImGui::Spacing();
+            ImGui::TextColored(seats_[s].color, "Seen");
+            if (s != localSeat_) {
+                ImGui::TextColored(kDim, "  seat agent not connected");
+            } else {
+                ImGui::TextColored(kDim, "  raw input arriving in session %lu:", CurrentSessionId());
+                for (auto& [h, st] : g_rawInput.devices) {
+                    int idx = tree_.Find(st.instanceId);
+                    const Feed f = idx >= 0 ? EffectiveFeed(idx) : Feed{};
+                    const int es = f.owner;
+                    const char* name = idx >= 0 ? tree_.nodes[idx].name.c_str() : st.instanceId.c_str();
+                    if (f.Feeds(s)) ImGui::BulletText("%s  %s", st.type.c_str(), name); // owned or shared in: not a leak
+                    else ImGui::TextColored(kBad, "  LEAK %s  %s  (%s)", st.type.c_str(), name,
+                                            es >= 0 ? ("assigned to " + seats_[es].name).c_str() : "unassigned");
+                }
+                if (g_rawInput.devices.empty()) ImGui::TextColored(kDim, "  no input yet");
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::End();
+}
+
+void App::DrawInputMonitor()
+{
+    if (!ImGui::Begin("Input Monitor")) { ImGui::End(); return; }
+    const double now = ImGui::GetTime();
+    ImGui::TextColored(kDim, "Raw Input (RIDEV_INPUTSINK) in this session. Each row is one physical device stack.");
+    if (ImGui::BeginTable("raw", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable,
+                          ImVec2(0, ImGui::GetContentRegionAvail().y * 0.5f))) {
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 12);
+        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 70);
+        ImGui::TableSetupColumn("Device", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        ImGui::TableSetupColumn("Events", ImGuiTableColumnFlags_WidthFixed, 60);
+        ImGui::TableSetupColumn("Last event", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableHeadersRow();
+        for (auto& [h, st] : g_rawInput.devices) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            // Activity light fades over half a second.
+            float a = (float)std::max(0.0, 1.0 - (now - st.lastEventTime) * 2.0);
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + 6, p.y + ImGui::GetTextLineHeight() * 0.5f), 4,
+                                                        ImGui::GetColorU32(ImVec4(0.3f, 1.0f, 0.3f, 0.15f + 0.85f * a)));
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(st.type.c_str());
+            ImGui::TableNextColumn();
+            int idx = tree_.Find(st.instanceId);
+            int seat = idx >= 0 ? EffectiveSeat(idx) : -1;
+            if (seat >= 0) SeatChip(seats_[seat].color);
+            ImGui::TextUnformatted(idx >= 0 ? tree_.nodes[idx].name.c_str() : st.instanceId.c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", st.instanceId.c_str());
+            if (ImGui::IsItemClicked() && idx >= 0) selected_ = tree_.nodes[PhysicalRoot(idx)].instanceId;
+            ImGui::TableNextColumn(); ImGui::Text("%llu", (unsigned long long)st.events);
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(st.last.c_str());
+        }
+        ImGui::EndTable();
+    }
+    ImGui::SeparatorText("Event log");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear")) g_rawInput.log.clear();
+    ImGui::BeginChild("log", ImVec2(0, 0), ImGuiChildFlags_Borders);
+    for (auto& l : g_rawInput.log) ImGui::TextUnformatted(l.c_str());
+    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
+    ImGui::EndChild();
+    ImGui::End();
+}
+
+void App::DrawSessions()
+{
+    if (!ImGui::Begin("Sessions")) { ImGui::End(); return; }
+    ImGui::TextColored(kDim, "Windows sessions (WTSEnumerateSessions). Each seat will be one interactive session.");
+    const DWORD cur = CurrentSessionId();
+    if (ImGui::BeginTable("sess", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 30);
+        ImGui::TableSetupColumn("Station");
+        ImGui::TableSetupColumn("User");
+        ImGui::TableSetupColumn("State");
+        ImGui::TableHeadersRow();
+        for (auto& s : sessions_) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (s.id == cur) ImGui::TextColored(kSeatColors[0], "%lu*", s.id); else ImGui::Text("%lu", s.id);
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(s.station.c_str());
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(s.user.empty() ? "-" : s.user.c_str());
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(s.state.c_str());
+        }
+        ImGui::EndTable();
+    }
+    ImGui::TextColored(kDim, "* this frontend's session");
+    ImGui::End();
+}
+
+void App::DrawObjects()
+{
+    if (!ImGui::Begin("Global Objects")) { ImGui::End(); return; }
+    if (ImGui::Button("Refresh")) {
+        EnumerateObjectDirectory(L"\\BaseNamedObjects", globalObjects_, globalObjectsErr_);
+        EnumerateObjectDirectory(L"\\Sessions\\" + std::to_wstring(CurrentSessionId()) + L"\\BaseNamedObjects", sessionObjects_, sessionObjectsErr_);
+    }
+    ImGui::SameLine();
+    static const char* kTypes[] = { "All", "Mutant", "Event", "Semaphore", "Section", "ALPC Port", "SymbolicLink" };
+    ImGui::SetNextItemWidth(110);
+    ImGui::Combo("##type", &objectTypeFilter_, kTypes, IM_ARRAYSIZE(kTypes));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##of", "filter by name", objectFilter_, sizeof(objectFilter_));
+
+    // Names present in both namespaces are worth a look: a Global\ single-instance
+    // check in one seat will block the same game in every other seat.
+    std::set<std::string> sessionNames;
+    for (auto& o : sessionObjects_) sessionNames.insert(o.name);
+
+    auto list = [&](const char* id, const std::vector<NamedObject>& objs, const std::string& err, bool global) {
+        if (!err.empty()) { ImGui::TextColored(kBad, "%s", err.c_str()); return; }
+        if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable)) return;
+        ImGui::TableSetupColumn("Name");
+        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, 90);
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableHeadersRow();
+        for (auto& o : objs) {
+            if (objectTypeFilter_ && o.type != kTypes[objectTypeFilter_]) continue;
+            if (!ContainsI(o.name, objectFilter_)) continue;
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (global && sessionNames.count(o.name)) ImGui::TextColored(kSeatColors[1], "%s", o.name.c_str());
+            else ImGui::TextUnformatted(o.name.c_str());
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(o.type.c_str());
+        }
+        ImGui::EndTable();
+    };
+
+    if (ImGui::BeginTabBar("ns")) {
+        char t1[64], t2[96];
+        snprintf(t1, sizeof(t1), "Global\\ (%zu)###g", globalObjects_.size());
+        snprintf(t2, sizeof(t2), "Session %lu Local\\ (%zu)###s", CurrentSessionId(), sessionObjects_.size());
+        if (ImGui::BeginTabItem(t1)) {
+            ImGui::TextColored(kDim, "\\BaseNamedObjects: shared by every session. Orange = same name also exists in this session.");
+            list("global", globalObjects_, globalObjectsErr_, true);
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem(t2)) {
+            ImGui::TextColored(kDim, "Private to this session: isolated per seat for free.");
+            list("session", sessionObjects_, sessionObjectsErr_, false);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+    ImGui::End();
+}
+
+void App::DrawCompositor()
+{
+    if (!ImGui::Begin("Compositor Preview")) { ImGui::End(); return; }
+    static const char* kLayouts[] = { "Windowed (test mode)", "Split-screen 2 (side by side)", "Split-screen 2 (stacked)", "Split-screen 4 (grid)", "KVM (one at a time)" };
+    ImGui::SetNextItemWidth(260);
+    ImGui::Combo("Layout", &compositorLayout_, kLayouts, IM_ARRAYSIZE(kLayouts));
+    ImGui::TextColored(kDim, "Placeholder until the IddCx virtual displays and compositor exist (milestone 7).");
+
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    float w = avail.x, h = w * 9.0f / 16.0f;
+    if (h > avail.y) { h = avail.y; w = h * 16.0f / 9.0f; }
+    ImVec2 o = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(o, ImVec2(o.x + w, o.y + h), IM_COL32(20, 20, 24, 255));
+    dl->AddRect(o, ImVec2(o.x + w, o.y + h), IM_COL32(90, 90, 100, 255));
+
+    auto tile = [&](int s, float x0, float y0, float x1, float y1) {
+        if (s >= seatCount_) return;
+        ImVec2 a(o.x + x0 * w + 3, o.y + y0 * h + 3), b(o.x + x1 * w - 3, o.y + y1 * h - 3);
+        ImVec4 c = seats_[s].color;
+        dl->AddRectFilled(a, b, ImGui::GetColorU32(ImVec4(c.x * 0.25f, c.y * 0.25f, c.z * 0.25f, 1)), 4);
+        dl->AddRect(a, b, ImGui::GetColorU32(c), 4.0f, ImDrawFlags_None, 2.0f);
+        dl->AddText(ImVec2(a.x + 8, a.y + 6), ImGui::GetColorU32(c), seats_[s].name.c_str());
+    };
+    switch (compositorLayout_) {
+    case 0: // windowed: cascaded seat windows on one screen
+        for (int s = 0; s < seatCount_; ++s) {
+            float x = 0.04f + 0.12f * s, y = 0.06f + 0.12f * s;
+            tile(s, x, y, x + 0.5f, y + 0.5f);
+        }
+        break;
+    case 1: tile(0, 0, 0, 0.5f, 1); tile(1, 0.5f, 0, 1, 1); break;
+    case 2: tile(0, 0, 0, 1, 0.5f); tile(1, 0, 0.5f, 1, 1); break;
+    case 3: tile(0, 0, 0, 0.5f, 0.5f); tile(1, 0.5f, 0, 1, 0.5f); tile(2, 0, 0.5f, 0.5f, 1); tile(3, 0.5f, 0.5f, 1, 1); break;
+    case 4: {
+        static int kvm = 0;
+        tile(kvm % seatCount_, 0, 0, 1, 1);
+        ImGui::Dummy(ImVec2(w, h));
+        if (ImGui::Button("Switch seat (KVM hotkey)")) kvm = (kvm + 1) % seatCount_;
+        ImGui::End();
+        return;
+    }
+    }
+    ImGui::Dummy(ImVec2(w, h));
+    ImGui::End();
+}
