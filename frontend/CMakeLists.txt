@@ -5,13 +5,12 @@ add_executable(multiseat_frontend WIN32
   src/app_network.cpp
   src/app_config.cpp
   src/app_identify.cpp
+  src/app_service.cpp
   src/audio_probe.cpp
-  src/probe_devices.cpp
   src/probe_rawinput.cpp
-  src/probe_system.cpp
   src/service_client.cpp)
-target_link_libraries(multiseat_frontend PRIVATE imgui multiseat_shared
-  d3d11 dxgi ole32 setupapi cfgmgr32 wtsapi32 iphlpapi ws2_32 ntdll)
+target_link_libraries(multiseat_frontend PRIVATE imgui multiseat_core multiseat_probes
+  d3d11 dxgi ole32 ntdll)
 set_target_properties(multiseat_frontend PROPERTIES
   OUTPUT_NAME "MultiseatFrontend"
   FOLDER "frontend"

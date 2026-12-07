@@ -1,6 +1,6 @@
-// Local probes of the machine. In the final design these run inside the
-// service / seat agents and arrive over IPC; for the first pass the frontend
-// queries them directly so the views show real data.
+// Probes of the machine: device tree, sessions, network, monitors, named
+// objects. Shared by the frontend (machine-wide views) and the seat agent
+// (ground truth from inside a seat's session).
 #pragma once
 #include <windows.h>
 #include <cstdint>
@@ -8,9 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
-std::string Utf8(const std::wstring& w);
-std::string Utf8(const wchar_t* w, size_t len);
-std::string ToUpper(std::string s);
+#include <multiseat/strings.h>
 
 // ---------------------------------------------------------------- devices
 enum class DeviceKind { Other, Controller, RootHub, Hub, UsbDevice, Keyboard, Mouse, Hid, Gamepad, Audio, Monitor, Display };
@@ -44,28 +42,6 @@ struct DeviceTree {
 DeviceTree EnumerateDevices();
 // "\\?\HID#VID_..#7&..#{guid}" -> "HID\VID_..\7&.." (upper-cased)
 std::string InterfacePathToInstanceId(const std::wstring& path);
-
-// --------------------------------------------------------------- raw input
-struct RawDeviceStats {
-    std::string instanceId;
-    std::string type;          // Keyboard / Mouse / HID
-    uint64_t events = 0;
-    double lastEventTime = 0;  // ImGui time
-    std::string last;          // human-readable last event
-};
-
-struct RawInputMonitor {
-    std::unordered_map<HANDLE, RawDeviceStats> devices;
-    std::vector<std::string> log; // recent events, newest last
-    // Set when a key-down / button-down arrives; consumed by the pairing flow.
-    std::string lastPressInstanceId;
-    bool pressPending = false;
-
-    bool Register(HWND hwnd);
-    void OnInput(HRAWINPUT h, double now);
-    void OnDeviceChange(WPARAM arrival, HANDLE h);
-};
-extern RawInputMonitor g_rawInput;
 
 // ---------------------------------------------------------------- sessions
 struct SessionInfo {

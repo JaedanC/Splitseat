@@ -15,8 +15,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <map>
-#include <sstream>
 
 using namespace ui;
 using multiseat::IdentityPolicy;
@@ -24,61 +22,15 @@ using multiseat::SharingMode;
 
 namespace {
 
-constexpr int kConfigVersion = 1;
-const char* kModeTokens[] = { "exclusive", "broadcast", "kvm", "split-keys", "split-screen", "mix", "fan-out", "passthrough" };
-
-std::wstring Wide(const std::string& s)
-{
-    if (s.empty()) return {};
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0);
-    std::wstring w(n, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), w.data(), n);
-    return w;
-}
-
 bool FileExists(const std::string& path)
 {
     return !path.empty() && GetFileAttributesW(Wide(path).c_str()) != INVALID_FILE_ATTRIBUTES;
-}
-
-bool ReadFile(const std::string& path, std::string& out)
-{
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, Wide(path).c_str(), L"rb") != 0 || !f) return false;
-    char buf[4096];
-    size_t n;
-    out.clear();
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
-    fclose(f);
-    return true;
-}
-
-bool WriteFile(const std::string& path, const std::string& text)
-{
-    const std::wstring w = Wide(path);
-    const size_t slash = w.find_last_of(L"\\/");
-    if (slash != std::wstring::npos) SHCreateDirectoryExW(nullptr, w.substr(0, slash).c_str(), nullptr);
-    // Write to a temp file then swap, so a crash mid-save never truncates the config.
-    const std::wstring tmp = w + L".tmp";
-    FILE* f = nullptr;
-    if (_wfopen_s(&f, tmp.c_str(), L"wb") != 0 || !f) return false;
-    const bool ok = fwrite(text.data(), 1, text.size(), f) == text.size();
-    fclose(f);
-    return ok && MoveFileExW(tmp.c_str(), w.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
 std::string FileName(const std::string& path)
 {
     const size_t s = path.find_last_of("\\/");
     return s == std::string::npos ? path : path.substr(s + 1);
-}
-
-std::string Trim(std::string s)
-{
-    while (!s.empty() && (s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
-    size_t i = 0;
-    while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
-    return s.substr(i);
 }
 
 // Shows a Windows file dialog; returns the chosen UTF-8 path or "".
@@ -132,57 +84,56 @@ void App::RegisterSettingsHandler()
 
 std::string App::DefaultConfigPath() const
 {
-    // Design notes: config lives in ProgramData (the service will own it later).
-    wchar_t pd[MAX_PATH] = {};
-    if (!GetEnvironmentVariableW(L"ProgramData", pd, MAX_PATH)) wcscpy_s(pd, LR"(C:\ProgramData)");
-    return Utf8(pd) + R"(\Multiseat\multiseat.mscfg)";
+    // Documents default to ProgramData next to the service's active config.
+    return multiseat::ProgramDataDir() + R"(\multiseat.mscfg)";
 }
 
 // ============================================================== serialize
 
+multiseat::Config App::ToConfig() const
+{
+    multiseat::Config c;
+    c.seatCount = seatCount_;
+    for (int s = 0; s < multiseat::kMaxSeats; ++s) {
+        const Seat& a = seats_[s];
+        multiseat::SeatConfig& b = c.seats[s];
+        b.name = a.name;
+        b.account = a.account;
+        b.enabled = a.enabled;
+        b.netMode = a.netMode;
+        b.staticIp = a.staticIp;
+        b.dhcpAdapter = a.dhcpAdapter;
+        b.affinity = a.affinity;
+    }
+    c.assigned.insert(assigned_.begin(), assigned_.end());
+    c.policy.insert(policy_.begin(), policy_.end());
+    c.records.insert(records_.begin(), records_.end());
+    return c;
+}
+
+void App::FromConfig(const multiseat::Config& c)
+{
+    ResetSeats();
+    seatCount_ = c.seatCount;
+    for (int s = 0; s < multiseat::kMaxSeats; ++s) {
+        const multiseat::SeatConfig& a = c.seats[s];
+        Seat& b = seats_[s];
+        b.name = a.name;
+        b.account = a.account;
+        b.enabled = a.enabled;
+        b.netMode = a.netMode;
+        b.staticIp = a.staticIp;
+        b.dhcpAdapter = a.dhcpAdapter;
+        b.affinity = a.affinity;
+    }
+    assigned_ = { c.assigned.begin(), c.assigned.end() };
+    policy_ = { c.policy.begin(), c.policy.end() };
+    records_ = { c.records.begin(), c.records.end() };
+}
+
 std::string App::SerializeConfig() const
 {
-    std::ostringstream o;
-    o << "# Multiseat configuration\n";
-    o << "version=" << kConfigVersion << "\n";
-    o << "seats=" << seatCount_ << "\n";
-
-    for (int s = 0; s < multiseat::kMaxSeats; ++s) {
-        const Seat& seat = seats_[s];
-        o << "\n[seat " << (s + 1) << "]\n";
-        o << "name=" << seat.name << "\n";
-        o << "account=" << seat.account << "\n";
-        o << "enabled=" << (seat.enabled ? 1 : 0) << "\n";
-        o << "network=" << (seat.netMode == NetMode::Dhcp ? "dhcp" : seat.netMode == NetMode::Static ? "static" : "shared") << "\n";
-        if (!seat.staticIp.empty()) o << "static_ip=" << seat.staticIp << "\n";
-        if (!seat.dhcpAdapter.empty()) o << "dhcp_adapter=" << seat.dhcpAdapter << "\n";
-        char aff[32];
-        snprintf(aff, sizeof(aff), "0x%llX", (unsigned long long)seat.affinity);
-        o << "affinity=" << aff << "\n";
-    }
-
-    // Every device with an assignment or a non-default policy, sorted for stable diffs.
-    std::map<std::string, int> ids;
-    for (auto& [id, seat] : assigned_) ids[id] = seat + 1;
-    for (auto& [id, pol] : policy_)
-        if (!pol.IsDefault()) ids.try_emplace(id, 0);
-    for (auto& [id, seat1] : ids) {
-        o << "\n[device " << id << "]\n";
-        o << "seat=" << seat1 << "\n";
-        if (auto r = records_.find(id); r != records_.end()) {
-            o << "name=" << r->second.name << "\n";
-            if (!r->second.kind.empty()) o << "kind=" << r->second.kind << "\n";
-            if (!r->second.location.empty()) o << "location=" << r->second.location << "\n";
-            if (!r->second.hardwareKey.empty()) o << "hardware=" << r->second.hardwareKey << "\n";
-            o << "serial=" << (r->second.hasSerial ? 1 : 0) << "\n";
-        }
-        if (auto p = policy_.find(id); p != policy_.end() && !p->second.IsDefault()) {
-            o << "mode=" << kModeTokens[(int)p->second.mode] << "\n";
-            o << "identity=" << (p->second.identity == IdentityPolicy::FollowPort ? "port" : "device") << "\n";
-            if (p->second.sharedSeats) o << "shared_seats=" << (int)p->second.sharedSeats << "\n";
-        }
-    }
-    return o.str();
+    return multiseat::SerializeConfig(ToConfig());
 }
 
 void App::ResetSeats()
@@ -197,73 +148,9 @@ void App::ResetSeats()
 
 bool App::ParseConfig(const std::string& text, std::string& err)
 {
-    if (text.find("version=") == std::string::npos) { err = "Not a Multiseat config (no version line)."; return false; }
-    ResetSeats();
-    assigned_.clear();
-    policy_.clear();
-    records_.clear();
-    seatCount_ = 2;
-
-    enum { None, SeatSec, DeviceSec } section = None;
-    int seatIdx = -1;
-    std::string dev;
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) {
-        line = Trim(line);
-        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
-        if (line.front() == '[' && line.back() == ']') {
-            const std::string head = line.substr(1, line.size() - 2);
-            if (head.rfind("seat ", 0) == 0) {
-                section = SeatSec;
-                seatIdx = atoi(head.c_str() + 5) - 1;
-                if (seatIdx < 0 || seatIdx >= multiseat::kMaxSeats) section = None;
-            } else if (head.rfind("device ", 0) == 0) {
-                section = DeviceSec;
-                dev = ToUpper(Trim(head.substr(7)));
-            } else {
-                section = None; // unknown section: skip (newer file)
-            }
-            continue;
-        }
-        const size_t eq = line.find('=');
-        if (eq == std::string::npos) continue;
-        const std::string key = Trim(line.substr(0, eq)), val = Trim(line.substr(eq + 1));
-
-        if (section == None) {
-            if (key == "version" && atoi(val.c_str()) > kConfigVersion) { err = "Config was written by a newer version."; return false; }
-            if (key == "seats") seatCount_ = std::clamp(atoi(val.c_str()), 1, multiseat::kMaxSeats);
-        } else if (section == SeatSec) {
-            Seat& s = seats_[seatIdx];
-            if (key == "name") s.name = val;
-            else if (key == "account") s.account = val;
-            else if (key == "enabled") s.enabled = val != "0";
-            else if (key == "network") s.netMode = val == "dhcp" ? NetMode::Dhcp : val == "static" ? NetMode::Static : NetMode::Shared;
-            else if (key == "static_ip") s.staticIp = val;
-            else if (key == "dhcp_adapter") s.dhcpAdapter = val;
-            else if (key == "affinity") s.affinity = strtoull(val.c_str(), nullptr, 0);
-        } else if (section == DeviceSec && !dev.empty()) {
-            DeviceRecord& r = records_[dev];
-            if (key == "seat") {
-                const int s1 = atoi(val.c_str());
-                if (s1 >= 1 && s1 <= multiseat::kMaxSeats) assigned_[dev] = s1 - 1;
-            }
-            else if (key == "name") r.name = val;
-            else if (key == "kind") r.kind = val;
-            else if (key == "location") r.location = val;
-            else if (key == "hardware") r.hardwareKey = val;
-            else if (key == "serial") r.hasSerial = val != "0";
-            else if (key == "mode") {
-                for (int m = 0; m < IM_ARRAYSIZE(kModeTokens); ++m)
-                    if (val == kModeTokens[m]) policy_[dev].mode = (SharingMode)m;
-            }
-            else if (key == "identity") policy_[dev].identity = val == "port" ? IdentityPolicy::FollowPort : IdentityPolicy::FollowDevice;
-            else if (key == "shared_seats") policy_[dev].sharedSeats = (uint8_t)atoi(val.c_str());
-        }
-    }
-    // Records only matter for assigned devices.
-    for (auto it = records_.begin(); it != records_.end();)
-        it = assigned_.count(it->first) ? std::next(it) : records_.erase(it);
+    multiseat::Config c;
+    if (!multiseat::ParseConfig(text, c, err)) return false;
+    FromConfig(c);
     return true;
 }
 
@@ -274,7 +161,7 @@ bool App::LoadConfig(const std::string& path)
     report_ = LoadReport{};
     report_.path = path;
     std::string text, err;
-    if (!ReadFile(path, text)) {
+    if (!multiseat::ReadFileUtf8(path, text)) {
         report_.error = "Could not read " + path;
         openReport_ = true;
         return false;
@@ -333,7 +220,7 @@ void App::StartupLoad()
 bool App::SaveConfig(const std::string& path)
 {
     const std::string text = SerializeConfig();
-    if (!WriteFile(path, text)) {
+    if (!multiseat::WriteFileAtomic(path, text)) {
         MessageBoxW(hwnd_, (L"Could not write " + Wide(path)).c_str(), L"Multiseat", MB_ICONERROR);
         return false;
     }

@@ -1,6 +1,7 @@
 #pragma once
 #include "probes.h"
 #include "service_client.h"
+#include <multiseat/config.h>
 #include <multiseat/protocol.h>
 
 #include <imgui.h>
@@ -9,11 +10,9 @@
 #include <unordered_map>
 #include <vector>
 
-enum class NetMode : uint8_t {
-    Shared, // the PC's normal address; servers on the same port clash between seats
-    Dhcp,   // own vNIC (own MAC) gets its own lease from the router
-    Static, // one of the PC's addresses, bound by the WFP redirect
-};
+using multiseat::NetMode;
+using multiseat::DevicePolicy;
+using multiseat::DeviceRecord;
 
 struct Seat {
     std::string name;
@@ -24,23 +23,6 @@ struct Seat {
     std::string dhcpAdapter;  // NetMode::Dhcp: existing vEthernet name; empty = create "vEthernet (<seat>)"
     uint64_t affinity = 0;    // logical processor mask, 0 = all
     bool enabled = true;
-};
-
-struct DevicePolicy {
-    multiseat::SharingMode mode = multiseat::SharingMode::Exclusive;
-    multiseat::IdentityPolicy identity = multiseat::IdentityPolicy::FollowDevice;
-    uint8_t sharedSeats = 0; // bitmask of extra seats for shared modes
-    bool IsDefault() const { return mode == multiseat::SharingMode::Exclusive && identity == multiseat::IdentityPolicy::FollowDevice && !sharedSeats; }
-};
-
-// What we remember about an assigned device so it can still be shown, and
-// re-matched, while it is unplugged. Saved in the config.
-struct DeviceRecord {
-    std::string name;         // human-readable (USB product string when available)
-    std::string kind;
-    std::string location;     // USB location path when last seen
-    std::string hardwareKey;  // USB\VID_xxxx&PID_yyyy
-    bool hasSerial = false;
 };
 
 // Which seats a device actually feeds, after hub inheritance and sharing mode.
@@ -108,8 +90,23 @@ private:
     // ---- network (app_network.cpp)
     void DrawNetwork();
 
+    // ---- service, agents, ground truth (app_service.cpp)
+    void DrawServiceMenu();
+    std::string ServiceStatusText() const;
+    bool ServiceInSync() const;
+    void PushConfigToService();
+    void LoadConfigFromService();
+    void LaunchSibling(const wchar_t* exe, const wchar_t* args); // start a tool from the frontend's folder
+    int SeatForAgent(const AgentInfo& a) const;
+    const AgentInfo* AgentForSeat(int seat) const;
+    void DrawAgentsTable();
+    void DrawSeenFromAgent(int seat, const AgentInfo& a);
+    void DrawSeenLocal(int seat);
+
     // ---- config (app_config.cpp)
     void RegisterSettingsHandler();
+    multiseat::Config ToConfig() const;          // App state -> core model
+    void FromConfig(const multiseat::Config& c); // core model -> App state
     std::string SerializeConfig() const;
     bool ParseConfig(const std::string& text, std::string& err);
     bool LoadConfig(const std::string& path);
@@ -128,6 +125,7 @@ private:
     std::array<Seat, multiseat::kMaxSeats> seats_;
     int seatCount_ = 2;
     int localSeat_ = 0; // which seat this session's local probe stands in for
+    std::unordered_map<uint32_t, int> agentSeatOverride_; // agent session -> seat (-1 = none); absent = automatic
 
     // devices
     DeviceTree tree_;

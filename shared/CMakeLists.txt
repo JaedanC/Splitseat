@@ -1,0 +1,11 @@
+# multiseat_core: protocol, wire encoding, pipe channel, config model, logging.
+# Used by the service, the seat agent and the frontend.
+add_library(multiseat_core STATIC
+  src/config.cpp
+  src/log.cpp
+  src/pipe.cpp
+  src/snapshot.cpp
+  src/strings.cpp)
+target_include_directories(multiseat_core PUBLIC include)
+target_link_libraries(multiseat_core PUBLIC advapi32 shell32)
+set_target_properties(multiseat_core PROPERTIES FOLDER "libs")

@@ -7,15 +7,46 @@ CPU and GPU share. The full design is in
 
 ## Layout
 
-| Path | What | Milestone |
+| Path | What | Status |
 | --- | --- | --- |
-| `frontend/` | Dear ImGui (docking + multi-viewport) config and debug UI, a client of the service | 5 (first pass done) |
-| `service/` | Session-0 service: device DB, routing table, session creation, policy to drivers | 5 |
-| `agent/` | Per-seat agent: ground-truth probe, opt-in game hooks | 5, 10 |
-| `drivers/` | Kernel and UMDF drivers: input filter, access filter, WFP callout, virtual devices | 2, 3, 6–9 |
-| `shared/` | Headers shared across components (IPC protocol, enums) | — |
+| `frontend/` | `MultiseatFrontend.exe`: Dear ImGui config/debug UI, a client of the service | first pass done |
+| `service/` | `MultiseatService.exe`: session-0 service, owns the pipe and the active config | IPC + config + agent relay ([README](service/README.md)) |
+| `agent/` | `MultiseatAgent.exe`: per-seat ground-truth probe | reporting ([README](agent/README.md)) |
+| `shared/` | `multiseat_core`: protocol, wire encoding, pipe channel, config model, logging | in use |
+| `probes/` | `multiseat_probes`: device tree, sessions, network, monitors, named objects | in use |
+| `drivers/` | Input filter, access filter, WFP callout, virtual devices | not started: needs WDK + test VM |
 | `third_party/imgui` | Dear ImGui, `docking` branch (git submodule) | — |
 | `tools/` | Dev helpers (`screenshot.ps1` captures the frontend window even when covered) | — |
+
+## How the pieces talk
+
+```
+ MultiseatFrontend ──┐                       ┌── MultiseatAgent (seat 1 session)
+   (any session)     ├── \\.\pipe\multiseat ──┤
+ MultiseatService ◄──┘   .service            └── MultiseatAgent (seat 2 session)
+   (session 0)  owns the active config, relays agents' ground truth to frontends
+       │
+       └── later: IOCTLs to the drivers (routing, access, WFP), session creation
+```
+
+The frontend edits a config document (`.mscfg`); **Service > Apply** makes it
+the service's active config. Agents report what their seat can reach;
+**Assigned vs Seen** compares that against the routing table.
+
+## Running the stack in development
+
+No install needed. From the build output folder:
+
+```powershell
+MultiseatService.exe --console   # or Frontend: Service > Start dev service
+MultiseatAgent.exe               # one per session; or Frontend: Service > Start agent in this session
+MultiseatFrontend.exe
+MultiseatService.exe --status    # check what is connected
+```
+
+For a single-PC test, the agent in your own session stands in for one seat
+(choose which under Sessions > Seat agents). Real seats come with session
+creation (milestone 4).
 
 ## Building
 

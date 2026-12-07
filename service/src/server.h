@@ -1,0 +1,52 @@
+// The service's pipe server: owns the active config, tracks connected
+// frontends and seat agents, relays agent ground truth to frontends.
+#pragma once
+#include <multiseat/pipe.h>
+#include <multiseat/snapshot.h>
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+class Server {
+public:
+    explicit Server(bool consoleMode);
+    ~Server();
+    // Loads the config and starts listening. Fails if another service instance
+    // already owns the pipe.
+    bool Start(std::string& err);
+    void Stop();
+
+private:
+    struct Client {
+        std::unique_ptr<multiseat::PipeChannel> ch;
+        multiseat::ClientRole role = multiseat::ClientRole::Unknown;
+        std::string name;
+        DWORD session = 0, pid = 0;      // verified from the pipe, not claimed by the client
+        bool hasSnapshot = false;
+        multiseat::Snapshot snapshot;
+        ULONGLONG lastReport = 0;
+    };
+    using ClientPtr = std::shared_ptr<Client>;
+
+    void AcceptLoop(HANDLE firstInstance);
+    void ClientLoop(ClientPtr c);
+    bool Handle(const ClientPtr& c, const std::string& msg); // false = drop the client
+    void SendTo(const ClientPtr& c, const std::string& msg);
+    void BroadcastToFrontends(const std::string& msg);
+    std::string ConfigMessageLocked() const;
+    std::string AgentsMessageLocked() const;
+    std::string StatusMessageLocked() const;
+    bool SaveConfigLocked();
+
+    bool consoleMode_;
+    HANDLE stop_;
+    std::atomic<int> threads_{ 0 };
+    mutable std::mutex mu_;
+    std::vector<ClientPtr> clients_;
+    std::string configPath_;
+    std::string configText_;   // normalized (re-serialized) active config
+    uint64_t revision_ = 1;
+};

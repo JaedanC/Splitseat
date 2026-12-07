@@ -1,3 +1,4 @@
+#include "rawinput.h"
 #include "probes.h"
 
 #include <cstdio>

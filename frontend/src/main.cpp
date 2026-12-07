@@ -1,6 +1,7 @@
 // Multiseat frontend: Win32 + D3D11 host for the Dear ImGui (docking,
 // multi-viewport) debug and configuration UI.
 #include "app.h"
+#include "rawinput.h"
 
 #include <imgui.h>
 #include <imgui_impl_win32.h>

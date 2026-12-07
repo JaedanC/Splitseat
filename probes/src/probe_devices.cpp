@@ -8,22 +8,6 @@
 #include <algorithm>
 #include <cstdlib>
 
-std::string Utf8(const wchar_t* w, size_t len)
-{
-    if (!w || len == 0) return {};
-    int n = WideCharToMultiByte(CP_UTF8, 0, w, (int)len, nullptr, 0, nullptr, nullptr);
-    std::string s(n, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w, (int)len, s.data(), n, nullptr, nullptr);
-    return s;
-}
-std::string Utf8(const std::wstring& w) { return Utf8(w.c_str(), w.size()); }
-
-std::string ToUpper(std::string s)
-{
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)toupper(c); });
-    return s;
-}
-
 const char* DeviceKindName(DeviceKind k)
 {
     switch (k) {

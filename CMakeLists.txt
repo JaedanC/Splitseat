@@ -42,9 +42,9 @@ if(MSVC)
 endif()
 set_target_properties(imgui PROPERTIES FOLDER "third_party")
 
-# Shared headers (IPC protocol, common types) used by service, agent and frontend.
-add_library(multiseat_shared INTERFACE)
-target_include_directories(multiseat_shared INTERFACE ${CMAKE_SOURCE_DIR}/shared/include)
-
-add_subdirectory(frontend)
-# service/, agent/ and drivers/ are added as their milestones land (see their READMEs).
+add_subdirectory(shared)    # multiseat_core: protocol, pipe, config, logging
+add_subdirectory(probes)    # multiseat_probes: device/system probes
+add_subdirectory(service)   # MultiseatService.exe (session 0, owns the pipe)
+add_subdirectory(agent)     # MultiseatAgent.exe (one per seat session)
+add_subdirectory(frontend)  # MultiseatFrontend.exe
+# drivers/ needs the WDK and a test-signing VM (see drivers/README.md).

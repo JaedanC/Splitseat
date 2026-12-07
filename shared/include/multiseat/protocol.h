@@ -8,6 +8,8 @@ namespace multiseat {
 inline constexpr int kMaxSeats = 4;
 inline constexpr wchar_t kServicePipeName[] = LR"(\\.\pipe\multiseat.service)";
 inline constexpr uint32_t kProtocolVersion = 1;
+inline constexpr char kBuildVersion[] = "0.1.0";
+inline constexpr wchar_t kServiceName[] = L"MultiseatService";
 
 // How a physical device feeds seats (design notes: "Sharing modes").
 enum class SharingMode : uint8_t {
@@ -25,6 +27,33 @@ enum class SharingMode : uint8_t {
 enum class IdentityPolicy : uint8_t {
     FollowDevice, // keyed by serial number
     FollowPort,   // keyed by USB location path (prefix match = hub inheritance)
+};
+
+// ------------------------------------------------------------------ IPC
+//
+// The service owns the named pipe. Every pipe message is one Wire-encoded
+// frame: u16 MsgType, then the body listed below (see wire.h for encoding).
+// The service learns each client's session and process from the pipe itself
+// (GetNamedPipeClientSessionId), never from what the client claims.
+
+inline constexpr uint32_t kMaxMessageBytes = 4u << 20;
+
+enum class ClientRole : uint8_t { Unknown = 0, Frontend = 1, Agent = 2, Tool = 3 };
+
+enum class MsgType : uint16_t {
+    // client -> service
+    Hello = 1,        // u32 protocolVersion, u8 ClientRole, str clientName
+    GetConfig = 10,   // (empty)
+    SetConfig = 11,   // str configText                -> Config broadcast, or Error
+    AgentReport = 20, // Snapshot                      (agents only)
+    GetStatus = 30,   // (empty)                       -> Status
+
+    // service -> client
+    Welcome = 100,    // u32 protocolVersion, str serviceBuild, u8 consoleMode, u32 serviceSession, str configPath
+    Error = 101,      // str message
+    Config = 110,     // u64 revision, str configText  (sent on GetConfig and to every frontend when it changes)
+    Agents = 120,     // u32 count, then per agent: u32 session, u32 pid, u64 msSinceReport, u8 hasSnapshot, [Snapshot]
+    Status = 130,     // u64 configRevision, u32 frontends, u32 agents, then per agent: u32 session, u32 pid, str user, u64 msSinceReport
 };
 
 } // namespace multiseat

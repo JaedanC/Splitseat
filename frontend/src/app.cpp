@@ -1,4 +1,5 @@
 #include "app.h"
+#include "rawinput.h"
 #include "ui_common.h"
 
 #include <imgui_internal.h> // DockBuilder API
@@ -67,10 +68,10 @@ void App::Frame()
     DrawInspector();
     DrawAssignedVsSeen();
     DrawInputMonitor();
+    DrawCompositor(); // keep each dock group's windows contiguous so a saved tab selection survives reloads
     DrawSessions();
     DrawObjects();
     DrawNetwork();
-    DrawCompositor();
     DrawConfigReport();
     DrawMonitorIdentify();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
@@ -154,6 +155,7 @@ void App::DrawMenuBar()
         if (ImGui::MenuItem("Clear all assignments")) { assigned_.clear(); records_.clear(); }
         ImGui::EndMenu();
     }
+    DrawServiceMenu();
     if (ImGui::IsKeyPressed(ImGuiKey_F5)) RefreshDevices();
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_N) && ConfirmClose()) NewConfig();
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O)) OpenDialog();
@@ -161,11 +163,18 @@ void App::DrawMenuBar()
     else if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_S)) { if (configPath_.empty()) SaveAs(); else SaveConfig(configPath_); }
 
     // Right side: service + session status
-    char status[160];
-    snprintf(status, sizeof(status), "Session %lu   |   Service: %s", CurrentSessionId(), service_.Status().c_str());
+    char status[256];
+    snprintf(status, sizeof(status), "Session %lu   |   %s", CurrentSessionId(), ServiceStatusText().c_str());
     float w = ImGui::CalcTextSize(status).x + 20;
     ImGui::SameLine(ImGui::GetWindowWidth() - w);
-    ImGui::TextColored(service_.Connected() ? kSeatColors[2] : kDim, "%s", status);
+    const ImVec4 statusColor = !service_.Connected() ? kDim : ServiceInSync() ? kGood : kWarn;
+    ImGui::TextColored(statusColor, "%s", status);
+    if (ImGui::IsItemHovered() && service_.Connected() && !ServiceInSync())
+        ImGui::SetTooltip("The service's active config differs from this one. Use the Service menu to apply or load.");
+    if (!service_.lastError.empty() && ImGui::GetTime() - service_.lastErrorAt < 8.0) {
+        ImGui::SameLine(ImGui::GetWindowWidth() - w - ImGui::CalcTextSize(service_.lastError.c_str()).x - 40);
+        ImGui::TextColored(kBad, "%s", service_.lastError.c_str());
+    }
     ImGui::EndMainMenuBar();
 }
 
@@ -465,8 +474,9 @@ void App::DrawInspector()
 void App::DrawAssignedVsSeen()
 {
     if (!ImGui::Begin("Assigned vs Seen")) { ImGui::End(); return; }
-    ImGui::TextWrapped("Assigned = routing table. Seen = ground truth probed from inside each seat by its agent. "
-                       "Anything a seat sees but is not assigned is a leak (red).");
+    ImGui::TextWrapped("Assigned = routing table. Seen = ground truth measured from inside each seat's session by its agent "
+                       "(what it can enumerate and open). Anything a seat can reach but is not fed is a leak (red). "
+                       "Until the drivers exist, every seat reaches every device.");
     ImGui::SetNextItemWidth(160);
     std::string localLabel = seats_[localSeat_].name;
     if (ImGui::BeginCombo("This session's probe stands in for", localLabel.c_str())) {
@@ -500,21 +510,11 @@ void App::DrawAssignedVsSeen()
 
             ImGui::Spacing();
             ImGui::TextColored(seats_[s].color, "Seen");
-            if (s != localSeat_) {
-                ImGui::TextColored(kDim, "  seat agent not connected");
-            } else {
-                ImGui::TextColored(kDim, "  raw input arriving in session %lu:", CurrentSessionId());
-                for (auto& [h, st] : g_rawInput.devices) {
-                    int idx = tree_.Find(st.instanceId);
-                    const Feed f = idx >= 0 ? EffectiveFeed(idx) : Feed{};
-                    const int es = f.owner;
-                    const char* name = idx >= 0 ? tree_.nodes[idx].name.c_str() : st.instanceId.c_str();
-                    if (f.Feeds(s)) ImGui::BulletText("%s  %s", st.type.c_str(), name); // owned or shared in: not a leak
-                    else ImGui::TextColored(kBad, "  LEAK %s  %s  (%s)", st.type.c_str(), name,
-                                            es >= 0 ? ("assigned to " + seats_[es].name).c_str() : "unassigned");
-                }
-                if (g_rawInput.devices.empty()) ImGui::TextColored(kDim, "  no input yet");
-            }
+            const AgentInfo* agent = service_.Connected() ? AgentForSeat(s) : nullptr;
+            if (agent && agent->hasSnapshot) DrawSeenFromAgent(s, *agent);
+            else if (agent) ImGui::TextColored(kDim, "  agent connected, waiting for its first report");
+            else if (s == localSeat_) DrawSeenLocal(s);
+            else ImGui::TextColored(kDim, "  no agent for this seat (see Sessions)");
             ImGui::PopID();
         }
         ImGui::EndTable();
@@ -588,6 +588,7 @@ void App::DrawSessions()
         ImGui::EndTable();
     }
     ImGui::TextColored(kDim, "* this frontend's session");
+    DrawAgentsTable();
     ImGui::End();
 }
 

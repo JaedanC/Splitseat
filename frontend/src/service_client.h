@@ -1,19 +1,59 @@
-// Client side of the frontend <-> session-0 service named pipe.
-// First pass: only probes whether the service pipe exists; the protocol
-// (device database, routing table, policy pushes) lands with milestone 5.
+// Frontend side of the service pipe. Connects in the background, a reader
+// thread queues incoming messages, and Poll() (once per frame, UI thread)
+// applies them, so all state below is only touched on the UI thread.
 #pragma once
-#include <windows.h>
+#include <multiseat/pipe.h>
+#include <multiseat/snapshot.h>
+
+#include <atomic>
+#include <deque>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
+
+struct AgentInfo {
+    uint32_t session = 0;        // verified by the service from the pipe
+    uint32_t pid = 0;
+    uint64_t msSinceReport = 0;  // at the time the list was received
+    bool hasSnapshot = false;
+    multiseat::Snapshot snapshot;
+};
 
 class ServiceClient {
 public:
+    ServiceClient();
     ~ServiceClient();
-    void Poll(double now);        // retries the connection every couple of seconds
-    bool Connected() const { return pipe_ != INVALID_HANDLE_VALUE; }
+    void Poll(double now);
+    bool Connected() const { return connected_; }
     const std::string& Status() const { return status_; }
+    bool SendConfig(const std::string& text);
+
+    // Received from the service; valid while connected.
+    std::string serviceBuild, serviceConfigPath;
+    bool serviceConsoleMode = false;
+    uint32_t serviceSession = 0;
+    bool hasConfig = false;
+    uint64_t configRevision = 0;
+    std::string configText;
+    std::vector<AgentInfo> agents;
+    double agentsReceivedAt = 0;
+    std::string lastError;       // last Error message from the service
+    double lastErrorAt = -100;
 
 private:
-    HANDLE pipe_ = INVALID_HANDLE_VALUE;
+    void Disconnect(const char* why);
+    void ReaderLoop();
+    void Apply(const std::string& msg, double now);
+
+    std::unique_ptr<multiseat::PipeChannel> ch_;
+    std::thread reader_;
+    HANDLE stop_;
+    std::mutex inboxMutex_;
+    std::deque<std::string> inbox_;
+    std::atomic<bool> readerDone_{ false };
+    bool connected_ = false;
     double nextTry_ = 0;
     std::string status_ = "not connected";
 };
