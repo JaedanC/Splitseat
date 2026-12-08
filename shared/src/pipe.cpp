@@ -46,10 +46,11 @@ std::unique_ptr<PipeChannel> PipeChannel::Connect(const wchar_t* name, DWORD* er
 HANDLE PipeChannel::CreateServerInstance(const wchar_t* name, bool first, DWORD* err)
 {
     // SYSTEM, administrators and the creating user get full access; interactive
-    // users (every seat) may connect and read/write. Remote clients are refused.
+    // users (every seat) and NETWORK SERVICE (termsrv, where the Multiseat protocol
+    // provider runs) may connect and read/write. Remote clients are refused.
     SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, FALSE };
     PSECURITY_DESCRIPTOR sd = nullptr;
-    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;IU)",
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;IU)(A;;GRGW;;;NS)",
                                                               SDDL_REVISION_1, &sd, nullptr))
         sa.lpSecurityDescriptor = sd;
     const DWORD openMode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0);

@@ -34,6 +34,10 @@ public:
     AccessClient() : FilterClient(MSAC_USER_PATH) {}
     bool SetPolicy(const std::string& instanceId, unsigned long long allowedSessions);
     bool ClearPolicy(const std::string& instanceId);   // "" = all
+    // DEVPKEY_Device_SessionId for the stack when it is next added (MSAC_NO_SESSION_TAG = none).
+    bool SetSessionTag(const std::string& instanceId, unsigned long long session);
+    // Read handle on a filtered stack, opened from kernel mode, owned by this process (nullptr on failure).
+    HANDLE OpenDevice(const std::string& instanceId);
     std::unique_ptr<MSAC_STATUS> Query();
 };
 

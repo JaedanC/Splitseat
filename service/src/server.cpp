@@ -18,8 +18,25 @@ const char* RoleName(ClientRole r)
     case ClientRole::Frontend: return "frontend";
     case ClientRole::Agent:    return "agent";
     case ClientRole::Tool:     return "tool";
+    case ClientRole::Provider: return "provider";
     default:                   return "client";
     }
+}
+
+// Process ID of the Remote Desktop Services service (termsrv), 0 if not running.
+DWORD TermServicePid()
+{
+    DWORD pid = 0;
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!scm) return 0;
+    if (SC_HANDLE svc = OpenServiceW(scm, L"TermService", SERVICE_QUERY_STATUS)) {
+        SERVICE_STATUS_PROCESS st{};
+        DWORD needed = 0;
+        if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, (BYTE*)&st, sizeof(st), &needed)) pid = st.dwProcessId;
+        CloseServiceHandle(svc);
+    }
+    CloseServiceHandle(scm);
+    return pid;
 }
 
 std::string ErrorMessage(const std::string& text)
@@ -248,6 +265,28 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
     case MsgType::GetDriverStatus:
         SendTo(c, DriverStatusMessage());
         return true;
+    case MsgType::SeatInputRequest: {
+        const int seat = r.u8();
+        const uint32_t session = r.u32();
+        Writer w(MsgType::SeatInputReply);
+        auto fail = [&](const std::string& why) {
+            Log("Seat input request from pid %lu refused: %s", c->pid, why.c_str());
+            w.u8(0); w.u64(0); w.u64(0); w.str(why);
+            SendTo(c, w.data());
+            return true;
+        };
+        if (!r.good()) return false;
+        // Only the provider inside termsrv may ask: the handles go into the requesting process.
+        if (c->role != ClientRole::Provider) return fail("only the protocol provider may request seat input");
+        if (c->pid != TermServicePid()) return fail("the requesting process is not termsrv");
+        if (!engine_) return fail("the policy engine is not running");
+        Log("Seat input request: seat %d, session %lu (termsrv pid %lu)", seat + 1, (unsigned long)session, c->pid);
+        const SeatInputResult res = engine_->PrepareSeatInput(seat, session, c->pid);
+        if (!res.ok) return fail(res.error);
+        w.u8(1); w.u64(res.keyboard); w.u64(res.mouse); w.str("");
+        SendTo(c, w.data());
+        return true;
+    }
     case MsgType::GetStatus: {
         std::string status;
         {

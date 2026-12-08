@@ -58,10 +58,39 @@ Shared modes other than Exclusive/Passthrough are reported as "not implemented
 yet" and treated as Exclusive. Unassigned devices are left alone. v1 filters
 only attach to Multiseat's virtual devices (`VID_1209`).
 
+## Seat input for provider sessions
+
+Seat sessions are created by the Multiseat protocol provider inside termsrv
+(`spikes/protocol`). When termsrv tells it the new session's ID
+(`NotifySessionId`, before it asks for input handles), the provider sends
+`SeatInputRequest {seat, session}` over the pipe (role `Provider`; the pipe
+allows NETWORK SERVICE, and the service only answers a client whose process
+is termsrv's). `PolicyEngine::PrepareSeatInput`, on the pipe thread (the
+engine's own pass calls WTS APIs, which wait for termsrv during a logon):
+
+1. tags the seat's virtual keyboard/mouse collections with the session
+   (access filter: `DEVPKEY_Device_SessionId`, set when the stack is added;
+   win32k scopes keyboards/mice by it, and other sessions cannot even
+   enumerate the device) and recreates them;
+2. opens them from kernel mode (`IOCTL_MSAC_OPEN_DEVICE`; kbdclass/mouclass
+   accept no user-mode readers) and duplicates the handles into termsrv;
+3. replies with the handle values; the provider returns them from
+   `GetInputHandles`. The seat's routes then stop failing closed.
+
+Between connections the engine keeps non-console seats' devices tagged 0, so
+the console's win32k never claims them; a seat on the console has them
+untagged. Verified: input typed on a device assigned to seat 2 arrives in
+seat 2's session only, keyboard and mouse.
+
+Known gaps: preparation waits up to 5 s for the old stacks to go; the
+reconnect path (termsrv moving an existing session to a new connection) is
+untested since the service took over; the sign-in prompt on client Windows.
+
 ## Still to come
 
-- Per-session input delivery, seat session creation and credential-provider
-  auto-logon (milestone 4).
+- Seat session creation by the service (the provider raising connections on
+  request, with the seat's account), the client-Windows sign-in prompt,
+  per-seat displays (milestone 4).
 - Filters attaching to real devices (by config, not `VID_1209`), hiding
   devices from other seats' enumeration, sharing modes.
 - Change journal and dormant mode for clean disable (milestone 11).

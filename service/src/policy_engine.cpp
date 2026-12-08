@@ -1,5 +1,9 @@
 #include "policy_engine.h"
 
+#include <initguid.h> // DEVPKEY_Device_SessionId
+#include <devpkey.h>
+#include <cfgmgr32.h>
+
 #include <multiseat/log.h>
 #include <multiseat/strings.h>
 #include <probes.h>
@@ -48,6 +52,19 @@ int FindCollection(const DeviceTree& tree, int idx, DeviceKind kind)
 }
 
 std::string WideToUtf8Upper(const WCHAR* w) { return ToUpper(Utf8(w)); }
+
+// DEVPKEY_Device_SessionId of a present device, -1 if it has none.
+int SessionTagOf(const std::string& instanceId)
+{
+    DEVINST dev = 0;
+    const std::wstring id = Wide(instanceId);
+    if (CM_Locate_DevNodeW(&dev, const_cast<DEVINSTID_W>(id.c_str()), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) return -1;
+    DEVPROPTYPE type = 0;
+    ULONG value = 0, size = sizeof(value);
+    if (CM_Get_DevNode_PropertyW(dev, &DEVPKEY_Device_SessionId, &type, (PBYTE)&value, &size, 0) != CR_SUCCESS || type != DEVPROP_TYPE_UINT32)
+        return -1;
+    return (int)value;
+}
 
 } // namespace
 
@@ -108,6 +125,127 @@ void PolicyEngine::Run()
         HANDLE waits[2] = { stop_, wake_ };
         if (WaitForMultipleObjects(2, waits, FALSE, 3000) == WAIT_OBJECT_0) break;
     }
+}
+
+// Runs on the caller's thread, not the engine's: termsrv is blocked in the provider's
+// NotifySessionId while this runs, and the engine's pass calls WTS APIs, which wait for
+// termsrv. So: own driver handles, no WTS calls, one request at a time.
+SeatInputResult PolicyEngine::PrepareSeatInput(int seat, uint32_t session, DWORD targetPid)
+{
+    std::lock_guard<std::mutex> jobLock(jobMu_);
+    SeatInputResult res = DoSeatInput(seat, session, targetPid);
+    SetEvent(wake_); // routes and policies for the recreated devices
+    return res;
+}
+
+SeatInputResult PolicyEngine::DoSeatInput(int seat, uint32_t session, DWORD pid)
+{
+    SeatInputResult res;
+    AccessClient access; // this thread's own driver handle
+    Config cfg;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        cfg = config_;
+    }
+    if (seat < 0 || seat >= cfg.seatCount || !cfg.seats[seat].enabled) { res.error = "seat is not enabled"; return res; }
+    if (!access.Open()) { res.error = "access filter: " + access.LastError(); return res; }
+    const ULONG index = kSeatDeviceIndexBase + seat;
+    const DeviceKind kinds[2] = { DeviceKind::Keyboard, DeviceKind::Mouse };
+    const char* tags[2] = { "KBD", "MOU" };
+
+    // The HID collection under VHF\...&KBD9n / &MOU9n (instance IDs are stable across recreation).
+    auto findCollection = [&](const DeviceTree& tree, int k) -> std::string {
+        char tag[8];
+        snprintf(tag, sizeof(tag), "%s%02lu", tags[k], index);
+        for (size_t i = 0; i < tree.nodes.size(); ++i)
+            if (VirtualTag(tree.nodes[i].instanceId) == tag) {
+                const int c = FindCollection(tree, (int)i, kinds[k]);
+                return c >= 0 ? tree.nodes[c].instanceId : std::string();
+            }
+        return {};
+    };
+    std::string inst[2];
+    {
+        const DeviceTree tree = EnumerateDevices();
+        for (int k = 0; k < 2; ++k) inst[k] = findCollection(tree, k);
+    }
+    if (inst[0].empty() || inst[1].empty()) { res.error = "the seat's virtual keyboard/mouse are not present"; return res; }
+
+    // Tag the seat's devices for the new session and recreate them: the session a device belongs
+    // to is fixed when its stack is added (the access filter sets DEVPKEY_Device_SessionId then).
+    // Between connections the engine keeps them tagged 0, so the console never claims them.
+    Log("Seat %d input for session %lu: tagging and recreating its devices", seat + 1, (unsigned long)session);
+    for (int k = 0; k < 2; ++k)
+        if (!access.SetSessionTag(inst[k], session)) { res.error = "session tag: " + access.LastError(); return res; }
+    {
+        VInputClient vinput;
+        if (vinput.Open() != VInputState::Ready) { res.error = "virtual input: " + vinput.LastError(); return res; }
+        const ULONG vkinds[2] = { MSVI_KIND_KEYBOARD, MSVI_KIND_MOUSE };
+        auto present = [&](ULONG kind) {
+            std::vector<MSVI_DEVICE_INFO> now;
+            vinput.List(now);
+            for (auto& d : now)
+                if (d.Index == index && d.Kind == kind) return true;
+            return false;
+        };
+        std::vector<MSVI_DEVICE_INFO> vdevs;
+        vinput.List(vdevs);
+        for (auto& d : vdevs)
+            if (d.Index == index) vinput.Destroy(d.Id);
+        // Wait until the old stacks are really gone (devnodes no longer present), or the open below
+        // could still reach a dying stack with the same instance ID.
+        auto devnodePresent = [](const std::string& id) {
+            DEVINST dev = 0;
+            const std::wstring w = Wide(id);
+            return CM_Locate_DevNodeW(&dev, const_cast<DEVINSTID_W>(w.c_str()), CM_LOCATE_DEVNODE_NORMAL) == CR_SUCCESS;
+        };
+        for (ULONGLONG until = GetTickCount64() + 5000;
+             (present(vkinds[0]) || present(vkinds[1]) || devnodePresent(inst[0]) || devnodePresent(inst[1])) && GetTickCount64() < until;)
+            Sleep(50);
+        for (int k = 0; k < 2; ++k) {
+            bool ok = false;
+            for (int attempt = 0; attempt < 20 && !ok; ++attempt) {
+                ok = vinput.Create(vkinds[k], index) || present(vkinds[k]); // the engine's pass may have recreated it
+                if (!ok) Sleep(100);
+            }
+            if (!ok) { res.error = std::string("recreating the seat's devices: ") + vinput.LastError(); return res; }
+        }
+    }
+    Log("Seat %d input: recreated, opening", seat + 1);
+    // 2. Open them from kernel mode once their stacks are up (retry while PnP starts them).
+    HANDLE mine[2] = { nullptr, nullptr };
+    const ULONGLONG deadline = GetTickCount64() + 10000;
+    while ((!mine[0] || !mine[1]) && GetTickCount64() < deadline) {
+        for (int k = 0; k < 2; ++k)
+            if (!mine[k]) {
+                mine[k] = access.OpenDevice(inst[k]);
+                if (mine[k]) Log("Seat %d input: %s opened", seat + 1, k ? "mouse" : "keyboard");
+            }
+        if (!mine[0] || !mine[1]) Sleep(200);
+    }
+    if (!mine[0] || !mine[1]) {
+        for (HANDLE h : mine) if (h) CloseHandle(h);
+        res.error = "opening the seat's devices: " + access.LastError();
+        return res;
+    }
+
+    // 3. Into the target process; it owns them from now on.
+    HANDLE target = OpenProcess(PROCESS_DUP_HANDLE, FALSE, pid);
+    HANDLE dup[2] = { nullptr, nullptr };
+    bool ok = target != nullptr;
+    for (int k = 0; k < 2; ++k)
+        ok = ok && DuplicateHandle(GetCurrentProcess(), mine[k], target, &dup[k], 0, FALSE, DUPLICATE_SAME_ACCESS);
+    const DWORD e = GetLastError();
+    for (HANDLE h : mine) CloseHandle(h);
+    if (target) CloseHandle(target);
+    if (!ok) { res.error = "handing the handles to termsrv failed (error " + std::to_string(e) + ")"; return res; }
+
+    inputSession_[seat] = (int)session;
+    res.ok = true;
+    res.keyboard = (uint64_t)(ULONG_PTR)dup[0];
+    res.mouse = (uint64_t)(ULONG_PTR)dup[1];
+    Log("Seat %d input prepared for session %lu: keyboard %s, mouse %s", seat + 1, (unsigned long)session, inst[0].c_str(), inst[1].c_str());
+    return res;
 }
 
 // Clean disable: everything back to pass-through, seat virtual devices removed.
@@ -206,6 +344,25 @@ void PolicyEngine::ApplyOnce()
             const int coll = FindCollection(tree, (int)i, keyboard ? DeviceKind::Keyboard : DeviceKind::Mouse);
             seatCollection[s][keyboard ? 0 : 1] = coll;
             (keyboard ? sv.keyboardInstance : sv.mouseInstance) = coll >= 0 ? tree.nodes[coll].instanceId : "";
+            // Session tag (DEVPKEY_Device_SessionId, applied by the access filter when the stack is
+            // added): a seat not on the console keeps its devices tagged (0 until a provider session
+            // takes them, see PrepareSeatInput) so the console's win32k never claims them; a seat on
+            // the console needs them untagged. A wrong tag means recreating the device, which the
+            // next pass does; never during a provider connection (PnP waits for termsrv then).
+            if (coll >= 0 && access_.Open()) {
+                const std::string& ci = tree.nodes[coll].instanceId;
+                const int current = SessionTagOf(ci);
+                const bool onConsole = seatSession[s] >= 0 && (DWORD)seatSession[s] == WTSGetActiveConsoleSessionId();
+                const bool wrong = onConsole ? current >= 0 : current < 0;
+                if (wrong && access_.SetSessionTag(ci, onConsole ? MSAC_NO_SESSION_TAG : 0)) {
+                    for (auto& d : vdevs)
+                        if (d.Index == kSeatDeviceIndexBase + (ULONG)s && d.Kind == (ULONG)(keyboard ? MSVI_KIND_KEYBOARD : MSVI_KIND_MOUSE))
+                            vinput_.Destroy(d.Id);
+                    inputSession_[s] = -1;
+                    Log("Seat %d virtual %s: %s; recreating it", s + 1, keyboard ? "keyboard" : "mouse",
+                        onConsole ? "seat is on the console, removing its session tag" : "tagging it so the console leaves it alone");
+                }
+            }
             std::vector<int> nodes;
             Subtree(tree, (int)i, nodes);
             for (int n : nodes) {
@@ -252,10 +409,11 @@ void PolicyEngine::ApplyOnce()
             if (!keyboard && !mouse) continue;
             if (!enabled) {
                 routes[node.instanceId] = { MSIN_MODE_DROP, "" }; // assigned to a disabled seat: nobody gets it
-            } else if (seatSession[seat] < 0 || (DWORD)seatSession[seat] != consoleSession) {
-                // Windows delivers keyboard/mouse input to the console session only, so routing this
-                // seat's input anywhere would hand it to whoever is on the console. Fail closed until
-                // per-session input delivery exists (design: session creation milestone).
+            } else if (seatSession[seat] < 0 ||
+                       ((DWORD)seatSession[seat] != consoleSession && inputSession_[seat] != seatSession[seat])) {
+                // The seat's virtual keyboard/mouse feed the console session, unless they were made the
+                // input of the seat's own session (PrepareSeatInput, through the protocol provider).
+                // Otherwise routing would hand this seat's input to whoever is on the console: fail closed.
                 routes[node.instanceId] = { MSIN_MODE_DROP, "" };
                 heldBack.insert(seat);
             } else if (mode == SharingMode::Passthrough) {
@@ -274,8 +432,8 @@ void PolicyEngine::ApplyOnce()
 
     for (int s : heldBack)
         rep.notes.push_back("Seat " + std::to_string(s + 1) + " is not the console session (" + std::to_string(consoleSession) +
-                            "): its keyboard/mouse input is held back, since Windows would deliver it to the console. "
-                            "Per-session input delivery is not implemented yet.");
+                            "), and its session was not created by the Multiseat protocol provider: its keyboard/mouse "
+                            "input is held back, since Windows would deliver it to the console.");
 
     // ------------------------------------------------ 4. push differences to the filters
     rep.inputOk = input_.Open();

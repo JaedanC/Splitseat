@@ -31,6 +31,8 @@ EVT_WDF_OBJECT_CONTEXT_CLEANUP MsacEvtFilterCleanup;
 EVT_WDFDEVICE_WDM_IRP_PREPROCESS MsacEvtCreatePreprocess;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL MsacEvtControlIoctl;
 EVT_WDF_IO_IN_CALLER_CONTEXT MsacEvtControlInCallerContext;
+EVT_WDF_DEVICE_SURPRISE_REMOVAL MsacEvtSurpriseRemoval;
+EVT_WDF_DEVICE_D0_EXIT MsacEvtD0Exit;
 
 typedef struct _MSAC_FILTER_CONTEXT {
     WCHAR InstanceId[MSAC_MAX_ID];
@@ -38,6 +40,7 @@ typedef struct _MSAC_FILTER_CONTEXT {
     volatile LONG Denied;
     volatile LONG LastDeniedSession;
     volatile LONG LastDeniedProcessId;
+    volatile LONG Removed; /* surprise-removed / powered down for good: the stack lingers while handles are open */
 } MSAC_FILTER_CONTEXT, *PMSAC_FILTER_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MSAC_FILTER_CONTEXT, MsacGetFilterContext)
 
@@ -188,6 +191,15 @@ NTSTATUS MsacEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
     WdfFdoInitSetFilter(DeviceInit);
     status = WdfDeviceInitAssignWdmIrpPreprocessCallback(DeviceInit, MsacEvtCreatePreprocess, IRP_MJ_CREATE, NULL, 0);
     if (!NT_SUCCESS(status)) { WdfObjectDelete(instance); return status; }
+    {
+        /* A removed stack stays in g_Devices until its last handle closes: mark it, so
+         * IOCTL_MSAC_OPEN_DEVICE never picks it over the live stack with the same ID. */
+        WDF_PNPPOWER_EVENT_CALLBACKS pnp;
+        WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
+        pnp.EvtDeviceSurpriseRemoval = MsacEvtSurpriseRemoval;
+        pnp.EvtDeviceD0Exit = MsacEvtD0Exit;
+        WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnp);
+    }
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, MSAC_FILTER_CONTEXT);
     attributes.EvtCleanupCallback = MsacEvtFilterCleanup;
@@ -275,6 +287,17 @@ NTSTATUS MsacEvtCreatePreprocess(_In_ WDFDEVICE Device, _Inout_ PIRP Irp)
     return WdfDeviceWdmDispatchPreprocessedIrp(Device, Irp);
 }
 
+VOID MsacEvtSurpriseRemoval(_In_ WDFDEVICE Device)
+{
+    InterlockedExchange(&MsacGetFilterContext(Device)->Removed, 1);
+}
+
+NTSTATUS MsacEvtD0Exit(_In_ WDFDEVICE Device, _In_ WDF_POWER_DEVICE_STATE TargetState)
+{
+    if (TargetState == WdfPowerDeviceD3Final) InterlockedExchange(&MsacGetFilterContext(Device)->Removed, 1);
+    return STATUS_SUCCESS;
+}
+
 /* ------------------------------------------------------------------ control IOCTLs */
 
 /* IOCTL_MSAC_OPEN_DEVICE, in the caller's context (PASSIVE_LEVEL): open a filtered stack's PDO
@@ -304,9 +327,11 @@ static NTSTATUS MsacOpenDevice(_In_ WDFREQUEST Request, _Out_ size_t* info)
 
     WdfWaitLockAcquire(g_DevicesLock, NULL);
     n = WdfCollectionGetCount(g_Devices);
-    for (i = 0; i < n && !target; ++i) {
-        WDFDEVICE d = (WDFDEVICE)WdfCollectionGetItem(g_Devices, i);
-        if (wcscmp(MsacGetFilterContext(d)->InstanceId, in->InstanceId) == 0) {
+    /* Newest live stack with this ID (a removed one may linger while its handles are open). */
+    for (i = n; i > 0 && !target; --i) {
+        WDFDEVICE d = (WDFDEVICE)WdfCollectionGetItem(g_Devices, i - 1);
+        PMSAC_FILTER_CONTEXT c = MsacGetFilterContext(d);
+        if (!c->Removed && wcscmp(c->InstanceId, in->InstanceId) == 0) {
             target = d;
             WdfObjectReference(target);
         }

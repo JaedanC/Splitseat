@@ -38,7 +38,9 @@ enum class IdentityPolicy : uint8_t {
 
 inline constexpr uint32_t kMaxMessageBytes = 4u << 20;
 
-enum class ClientRole : uint8_t { Unknown = 0, Frontend = 1, Agent = 2, Tool = 3 };
+// Provider: the Multiseat protocol provider inside termsrv (NETWORK SERVICE). The service
+// only answers its requests when the client process is termsrv's.
+enum class ClientRole : uint8_t { Unknown = 0, Frontend = 1, Agent = 2, Tool = 3, Provider = 4 };
 
 enum class MsgType : uint16_t {
     // client -> service
@@ -48,6 +50,9 @@ enum class MsgType : uint16_t {
     AgentReport = 20, // Snapshot                      (agents only)
     GetStatus = 30,   // (empty)                       -> Status
     GetDriverStatus = 31, // (empty)                   -> DriverStatus
+    // Provider only, at NotifySessionId (before termsrv asks for input handles): make seat
+    // u8 seat's virtual keyboard/mouse the input of session u32 session.  -> SeatInputReply
+    SeatInputRequest = 40, // u8 seat, u32 session
 
     // service -> client
     Welcome = 100,    // u32 protocolVersion, str serviceBuild, u8 consoleMode, u32 serviceSession, str configPath
@@ -56,6 +61,9 @@ enum class MsgType : uint16_t {
     Agents = 120,     // u32 count, then per agent: u32 session, u32 pid, u64 msSinceReport, u8 hasSnapshot, [Snapshot]
     Status = 130,     // u64 configRevision, u32 frontends, u32 agents, then per agent: u32 session, u32 pid, str user, u64 msSinceReport
     DriverStatus = 140, // DriverReport (sent to frontends when it changes, and on GetDriverStatus)
+    // u8 ok, u64 keyboard, u64 mouse, str error. The handles are already in the requesting
+    // process (read handles opened from kernel mode); it owns them (GetInputHandles).
+    SeatInputReply = 150,
 };
 
 } // namespace multiseat

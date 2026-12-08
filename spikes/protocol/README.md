@@ -93,6 +93,18 @@ Log: `C:\ProgramData\Multiseat\logs\protocol.log`. Requires
     Result (session 10, seat2): text typed on KBD92 arrives in a focused
     window in session 10, MOU92 moves session 10's cursor, its
     GetLastInputInfo advances; the console sees none of it.
+14. **The service now does the helper's job** (`SeatInputRequest` over the
+    pipe, set `SpikeSeat` = seat number on the WinStation key; see
+    service/README.md). Lessons on the way: the engine's pass blocked on WTS
+    APIs while termsrv waited on the provider (so the work runs on the pipe
+    thread); a removed stack lingers in the filter while handles are open, so
+    `IOCTL_MSAC_OPEN_DEVICE` skips removed stacks and the service waits for
+    the old devnodes before reopening; a device tagged for a session that is
+    gone cannot be opened, and tagged devices are invisible to other
+    sessions' enumeration (SetupAPI from session 1 does not see a seat 2
+    device). Verified end to end: KBD02 (assigned to seat 2) -> input filter
+    redirect -> KBD92 -> seat 2's session; MOU92 moves its cursor; the console
+    sees neither.
 13. Pitfall: on the **reconnect** path (termsrv moving a user's disconnected
     session to a new connection) termsrv's svchost crashed with
     STATUS_INVALID_HANDLE (strict handle checking) after our handles were
@@ -109,9 +121,7 @@ properties `PROPERTY_TYPE_GET_FAST_RECONNECT` and three private ones.
 
 ## Open questions (next experiments)
 
-- **Input into the product:** move the helper's job into the service (pipe
-  request from the provider at NotifySessionId), pre-seed tags before the
-  seat devices are first created, and make the reconnect path safe (13).
+- Reconnect path (13) with service-prepared input.
 - **The sign-in prompt.** Find a supported way to avoid it (arbitration
   callbacks, the private QueryProperty GUIDs, logon order) rather than
   pressing Yes and re-attaching the console.

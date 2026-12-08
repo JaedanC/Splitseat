@@ -13,10 +13,18 @@
 #include <multiseat/filter_clients.h>
 #include <multiseat/vinput_client.h>
 
+#include <atomic>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
+
+// Seat input for a session created by the protocol provider (see PrepareSeatInput).
+struct SeatInputResult {
+    bool ok = false;
+    uint64_t keyboard = 0, mouse = 0; // handle values in the target process
+    std::string error;
+};
 
 class PolicyEngine {
 public:
@@ -29,12 +37,23 @@ public:
     void Stop();                                   // clears routes/policies, removes seat virtual devices
     multiseat::DriverReport Report() const;
 
+    // Make seat 'seat' (0-based) the input of session 'session': tag its virtual keyboard/mouse
+    // with DEVPKEY_Device_SessionId (win32k scopes input devices by it), recreate them, open
+    // them from kernel mode and duplicate the handles into process 'targetPid' (termsrv, which
+    // hands them to the session through the provider's GetInputHandles). Runs on the caller's
+    // thread and takes a few seconds.
+    SeatInputResult PrepareSeatInput(int seat, uint32_t session, DWORD targetPid);
+
     static constexpr ULONG kSeatDeviceIndexBase = 91; // seat 1 -> KBD91 / MOU91
 
 private:
     void Run();
     void ApplyOnce();
     void ResetDrivers();
+    SeatInputResult DoSeatInput(int seat, uint32_t session, DWORD pid);
+
+    std::mutex jobMu_; // one PrepareSeatInput at a time
+    std::atomic<int> inputSession_[multiseat::kMaxSeats] = { -1, -1, -1, -1 }; // session fed by the seat's devices
 
     ReportCallback onReportChanged_;
     mutable std::mutex mu_;

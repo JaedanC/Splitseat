@@ -57,6 +57,23 @@ bool AccessClient::SetPolicy(const std::string& instanceId, unsigned long long a
     return Ioctl(IOCTL_MSAC_SET_POLICY, &p, sizeof(p), nullptr, 0);
 }
 
+bool AccessClient::SetSessionTag(const std::string& instanceId, unsigned long long session)
+{
+    MSAC_POLICY p{};
+    CopyId(p.InstanceId, instanceId);
+    p.AllowedSessions = session;
+    return Ioctl(IOCTL_MSAC_SET_SESSION_TAG, &p, sizeof(p), nullptr, 0);
+}
+
+HANDLE AccessClient::OpenDevice(const std::string& instanceId)
+{
+    MSAC_POLICY p{};
+    CopyId(p.InstanceId, instanceId);
+    ULONGLONG h = 0;
+    if (!Ioctl(IOCTL_MSAC_OPEN_DEVICE, &p, sizeof(p), &h, sizeof(h))) return nullptr;
+    return (HANDLE)(ULONG_PTR)h;
+}
+
 bool AccessClient::ClearPolicy(const std::string& instanceId)
 {
     MSAC_POLICY p{};

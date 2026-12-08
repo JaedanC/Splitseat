@@ -19,6 +19,10 @@
 #include <setupapi.h>
 #include <cfgmgr32.h>
 
+#include <multiseat/pipe.h>
+#include <multiseat/protocol.h>
+#include <multiseat/wire.h>
+
 #include <atomic>
 #include <cstdio>
 #include <mutex>
@@ -326,45 +330,43 @@ public:
     STDMETHODIMP NotifySessionId(WRDS_SESSION_ID* s, HANDLE_PTR h) override
     {
         Log("#%lu NotifySessionId: SESSION %lu (guid %s, handle %p)", n_, s->SessionId, GuidText(s->SessionUniqueGuid).c_str(), (void*)h);
-        if (RegDword(L"SpikeInputHelper", 0)) RequestSeatInput(s->SessionId);
+        if (const DWORD seat = RegDword(L"SpikeSeat", 0)) RequestSeatInput(seat - 1, s->SessionId);
         return S_OK;
     }
 
-    // Spike stand-in for asking the service: the session ID is known now, before GetInputHandles.
-    // A SYSTEM helper (input_helper.ps1) tags the seat's devices with the session, recreates them,
-    // opens them from kernel mode into this process and answers with the handle values.
-    void RequestSeatInput(ULONG session)
+    // The session ID is known now, before GetInputHandles: ask MultiseatService (SYSTEM) to make
+    // the seat's virtual keyboard/mouse this session's input. It tags them for the session,
+    // recreates them, opens them from kernel mode and duplicates the handles into this process.
+    void RequestSeatInput(DWORD seat, ULONG session)
     {
-        const wchar_t* req = LR"(C:\ProgramData\Multiseat\logs\input_request.txt)";
-        const wchar_t* resp = LR"(C:\ProgramData\Multiseat\logs\input_response.txt)";
-        DeleteFileW(resp);
-        char text[64];
-        const int n = snprintf(text, sizeof(text), "%lu %lu", session, GetCurrentProcessId());
-        HANDLE f = CreateFileW(req, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-        if (f == INVALID_HANDLE_VALUE) { Log("#%lu   input request: cannot write: error %lu", n_, GetLastError()); return; }
-        DWORD w;
-        WriteFile(f, text, (DWORD)n, &w, nullptr);
-        CloseHandle(f);
-        Log("#%lu   input request for session %lu sent; waiting for the helper", n_, session);
-        for (int i = 0; i < 200; ++i) { // 20 s
-            Sleep(100);
-            f = CreateFileW(resp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-            if (f == INVALID_HANDLE_VALUE) continue;
-            char buf[128] = {};
-            DWORD got = 0;
-            ReadFile(f, buf, sizeof(buf) - 1, &got, nullptr);
-            CloseHandle(f);
-            unsigned long long k = 0, m = 0;
-            if (sscanf_s(buf, "%llu %llu", &k, &m) == 2) {
-                seatKeyboard_ = (HANDLE_PTR)k;
-                seatMouse_ = (HANDLE_PTR)m;
-                DeleteFileW(resp);
-                Log("#%lu   helper answered after %d ms: keyboard %s, mouse %s", n_, (i + 1) * 100, HandleInfo(seatKeyboard_).c_str(),
-                    HandleInfo(seatMouse_).c_str());
-                return;
-            }
+        const ULONGLONG start = GetTickCount64();
+        DWORD err = 0;
+        auto ch = multiseat::PipeChannel::Connect(multiseat::kServicePipeName, &err);
+        if (!ch) { Log("#%lu   seat input: cannot reach MultiseatService (error %lu)", n_, err); return; }
+        multiseat::Writer hello(multiseat::MsgType::Hello);
+        hello.u32(multiseat::kProtocolVersion);
+        hello.u8((uint8_t)multiseat::ClientRole::Provider);
+        hello.str("termsrv protocol provider");
+        multiseat::Writer req(multiseat::MsgType::SeatInputRequest);
+        req.u8((uint8_t)seat);
+        req.u32(session);
+        if (!ch->Write(hello.data()) || !ch->Write(req.data())) { Log("#%lu   seat input: write failed", n_); return; }
+        std::string msg;
+        while (ch->Read(msg, nullptr, 25000)) {
+            multiseat::Reader r(msg);
+            if (r.type() == multiseat::MsgType::Error) { Log("#%lu   seat input: service error: %s", n_, r.str().c_str()); return; }
+            if (r.type() != multiseat::MsgType::SeatInputReply) continue; // Welcome
+            const bool ok = r.u8() != 0;
+            const uint64_t k = r.u64(), m = r.u64();
+            const std::string error = r.str();
+            if (!ok) { Log("#%lu   seat input: service refused: %s", n_, error.c_str()); return; }
+            seatKeyboard_ = (HANDLE_PTR)k;
+            seatMouse_ = (HANDLE_PTR)m;
+            Log("#%lu   seat %lu input for session %lu after %llu ms: keyboard %s, mouse %s", n_, seat + 1, session, GetTickCount64() - start,
+                HandleInfo(seatKeyboard_).c_str(), HandleInfo(seatMouse_).c_str());
+            return;
         }
-        Log("#%lu   input helper did not answer", n_);
+        Log("#%lu   seat input: no answer from MultiseatService", n_);
     }
     HANDLE_PTR seatKeyboard_ = 0, seatMouse_ = 0;
     // RDP returns read handles on per-session Keyboard/Mouse-class stacks (terminpt + kbdclass);
