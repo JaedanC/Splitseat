@@ -47,6 +47,20 @@ RdpIdd's sequence (IddCx 1.10 `*2` callbacks: QueryTargetInfo, QueryTargetModes2
 CommitModes2, DisplayConfigUpdate2; caps 0xC0 bits; one target mode), what the four
 earlier IOCTLs set up, and termsrv's own trace for reason 17.
 
+**Why (as far as can be seen):** reason 17 is `ERRINFO_CLOSE_STACK_ON_DRIVER_FAILURE`,
+"the display driver in the remote session started successfully, but due to internal
+failures was not usable by the remoting stack". termsrv's public symbols show a private
+remote display pipeline: `CRemoteDisplayDeviceContext::IddStateMachineInsertEvent`,
+`CRemoteTerminal::StartRemoteDisplayDevice`, `DispatchRemoteDisplayDeviceHasProblem`,
+`SendRdpIddIoctl`, `CConnectionEx::CRDPCallback::DisplayIOCtl`. RDP's provider reaches it
+through private interfaces (termsrv QIs the connection for `{753E526F-...}`, rdpcorets QIs
+termsrv's listener callback for `{19B43226-...}`; neither is in any SDK header), and the
+IOCTLs RdpIdd receives (0x80000040...) go through that pipeline. A third-party remote
+display driver would have to take part in it: undocumented, and likely to change with
+Windows updates. Our driver gets no such IOCTLs and the session is closed once its monitor
+is configured. ETW used: IndirectDisplays-ClassExtension-Events, TerminalServices-*,
+DxgKrnl (`spikes/protocol/ts_trace.ps1`); termsrv/lsm/IndirectKmd public PDBs have no WPP.
+
 **Earlier attempt (layout set at adapter init):** `IddCxAdapterDisplayConfigUpdate` called from
 `EvtIddCxAdapterInitFinished` is accepted, then dxgkrnl captures a live dump
 (LiveKernelEvent 0x193) and termsrv disconnects the session (reason 17). Called later (on
