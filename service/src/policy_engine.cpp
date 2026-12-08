@@ -253,13 +253,29 @@ void PolicyEngine::ResetDrivers()
 {
     if (input_.Open()) input_.ClearRoute("");
     if (access_.Open()) access_.ClearPolicy("");
+    // Seat devices feeding a running seat session (tagged for it) stay: that session holds them
+    // as its keyboard/mouse and would lose input. The next service start picks them up again.
+    std::set<ULONG> keep; // vinput indices
+    {
+        const DeviceTree tree = EnumerateDevices();
+        std::set<int> live;
+        for (auto& si : EnumerateSessions()) live.insert((int)si.id);
+        for (size_t i = 0; i < tree.nodes.size(); ++i) {
+            const std::string tag = VirtualTag(tree.nodes[i].instanceId);
+            if (!IsSeatVirtualTag(tag)) continue;
+            const int coll = FindCollection(tree, (int)i, StartsWith(tag, "KBD") ? DeviceKind::Keyboard : DeviceKind::Mouse);
+            const int session = coll >= 0 ? SessionTagOf(tree.nodes[coll].instanceId) : -1;
+            if (session > 0 && live.count(session)) keep.insert((ULONG)atoi(tag.c_str() + 3));
+        }
+    }
     if (vinput_.IsOpen() || vinput_.Open() == VInputState::Ready) {
         std::vector<MSVI_DEVICE_INFO> devices;
         if (vinput_.List(devices))
             for (auto& d : devices)
-                if (d.Index >= kSeatDeviceIndexBase && d.Index < kSeatDeviceIndexBase + kMaxSeats) vinput_.Destroy(d.Id);
+                if (d.Index >= kSeatDeviceIndexBase && d.Index < kSeatDeviceIndexBase + kMaxSeats && !keep.count(d.Index)) vinput_.Destroy(d.Id);
     }
-    Log("Policy engine stopped: routes and policies cleared, seat virtual devices removed");
+    Log("Policy engine stopped: routes and policies cleared, seat virtual devices removed%s",
+        keep.empty() ? "" : " (except those of running seat sessions)");
 }
 
 void PolicyEngine::ApplyOnce()
@@ -362,6 +378,12 @@ void PolicyEngine::ApplyOnce()
             if (coll >= 0 && access_.Open()) {
                 const std::string& ci = tree.nodes[coll].instanceId;
                 const int current = SessionTagOf(ci);
+                // After a service restart: devices still tagged for the seat's running session are
+                // that session's input (PrepareSeatInput did it before the restart).
+                if (inputSession_[s] < 0 && seatSession[s] > 0 && current == seatSession[s]) {
+                    inputSession_[s] = seatSession[s];
+                    Log("Seat %d: its devices still feed session %d; resuming", s + 1, seatSession[s]);
+                }
                 // Tag when nobody is signed in to the seat or its session is fed by the provider;
                 // untag when it is on the console; leave a (briefly) disconnected session alone.
                 const bool onConsole = seatSession[s] >= 0 && (DWORD)seatSession[s] == WTSGetActiveConsoleSessionId();

@@ -119,14 +119,19 @@ with no prompt; the console was back about 2.3 s after it was disconnected;
 seat 2's devices type and point into its session only; logging seat 2 off
 brings it back by itself.
 
-Known gaps: restarting the service removes the seat virtual devices, so
-running seat sessions lose input (they need a reconnect); a seat whose user
+Service restarts: stopping the service keeps the seat virtual devices of
+running seat sessions (tagged for a live session), so those sessions keep
+their keyboard/mouse; on start the engine sees the tags and resumes routing
+to them. (Routes are cleared while the service is down, so input from
+assigned physical devices pauses for those seconds.)
+
+Known gaps: a seat whose user
 has a disconnected session is not reconnected; the console blinks for about
 2 s whenever a seat signs in while someone is on the console.
 
 ## Still to come
 
-- Reconnecting seat sessions (service restart, disconnected sessions), per-seat
+- Reconnecting disconnected seat sessions, per-seat
   displays (milestone 4).
 - Filters attaching to real devices (by config, not `VID_1209`), hiding
   devices from other seats' enumeration, sharing modes.
