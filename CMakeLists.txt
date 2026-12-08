@@ -51,8 +51,8 @@ add_subdirectory(tools/vinput) # MultiseatVInputCtl.exe (virtual keyboard/mouse 
 
 # Kernel drivers are WDK MSBuild projects. They join the Visual Studio solution
 # when the WDK is installed; with Ninja, build them via `build.ps1 -Drivers`.
-file(GLOB MULTISEAT_WDK_VHF "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Include/*/shared/vhf.h"
-                            "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Include/*/km/vhf.h")
+# km\ntddk.h ships only with the WDK (vhf.h alone is in the SDK's shared folder).
+file(GLOB MULTISEAT_WDK_VHF "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Include/*/km/ntddk.h")
 if(MULTISEAT_WDK_VHF AND CMAKE_GENERATOR MATCHES "Visual Studio")
   include_external_msproject(MultiseatVInput ${CMAKE_SOURCE_DIR}/drivers/vinput/MultiseatVInput.vcxproj
     TYPE 8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942 PLATFORM x64)

@@ -4,8 +4,14 @@
 #include <multiseat/config.h>
 #include <multiseat/protocol.h>
 
+#include <multiseat/vinput_client.h>
+
 #include <imgui.h>
 #include <array>
+#include <atomic>
+#include <functional>
+#include <mutex>
+#include <thread>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -37,6 +43,7 @@ struct Feed {
 
 class App {
 public:
+    ~App();
     void Init(HWND hwnd);
     void Frame();
     void OnDevicesChanged();  // WM_DEVICECHANGE: re-enumerate shortly
@@ -89,6 +96,14 @@ private:
 
     // ---- network (app_network.cpp)
     void DrawNetwork();
+
+    // ---- virtual keyboards and mice (app_vinput.cpp)
+    void DrawVirtualInput();
+    void RefreshVInput(bool force);
+    // Runs 'fn' on a worker thread with its own driver handle, after the countdown.
+    void QueueVInputAction(const std::string& what, double delaySeconds, std::function<bool(multiseat::VInputClient&)> fn);
+    void StopVInputWorker();
+    int FindVirtualDeviceNode(const MSVI_DEVICE_INFO& d) const;
 
     // ---- service, agents, ground truth (app_service.cpp)
     void DrawServiceMenu();
@@ -176,6 +191,25 @@ private:
         std::vector<std::string> remapped; // human-readable lines
     } report_;
     bool openReport_ = false;
+
+    // virtual input
+    multiseat::VInputClient vinput_;
+    multiseat::VInputState vinputState_ = multiseat::VInputState::NotInstalled;
+    std::vector<MSVI_DEVICE_INFO> vinputDevices_;
+    ULONG vinputSelected_ = 0;
+    int vinputNewIndex_ = 1;
+    char vinputText_[256] = "Hello from the Multiseat virtual keyboard!";
+    char vinputCombo_[64] = "win+r";
+    float vinputDelay_ = 3.0f;
+    int vinputStep_ = 8;
+    double vinputNextRefresh_ = 0;
+    std::string vinputError_;              // last UI-thread error
+    std::thread vinputWorker_;
+    std::atomic<bool> vinputBusy_{ false };
+    std::atomic<bool> vinputCancel_{ false };
+    std::atomic<double> vinputRunAt_{ 0 };  // ImGui time when the pending action fires
+    std::mutex vinputStatusMutex_;
+    std::string vinputStatus_;             // worker's last result
 
     int compositorLayout_ = 0;
     bool showDemo_ = false;

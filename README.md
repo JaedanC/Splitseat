@@ -106,6 +106,9 @@ yet, so the frontend runs the probes itself.
   warnings, adapters, listening sockets with owning session.
 - **Compositor Preview**: layout mock-up (windowed, split 2/4, KVM) until IddCx
   lands.
+- **Virtual Input**: create and drive virtual keyboards and mice through the
+  `drivers/vinput` driver (test machines; run the frontend elevated). See
+  [drivers/README.md](drivers/README.md).
 
 ### Identifying speakers and monitors
 

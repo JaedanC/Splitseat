@@ -7,7 +7,9 @@
 #   .\tools\vm.ps1 build [-Drivers]        sync, then build in the VM
 #   .\tools\vm.ps1 run '<powershell>'      run a command in the VM over SSH (in the repo folder)
 #   .\tools\vm.ps1 session <exe> [args]    start a program on the VM's logged-in desktop (elevated)
-#   .\tools\vm.ps1 shot [-Out file.png]    capture the VM desktop (from inside the user's session)
+#   .\tools\vm.ps1 shot [-Out file.png] [-Activate 'Window title']
+#                                          capture the VM desktop (from inside the user's session),
+#                                          optionally bringing a window to the front first
 #   .\tools\vm.ps1 checkpoint <name>       Hyper-V checkpoint
 #   .\tools\vm.ps1 restore <name>          revert to a checkpoint (the VM restarts from it)
 #
@@ -22,6 +24,7 @@ param(
     [string]$VMUser = 'jaeca',
     [string]$VMRepo = 'C:\Users\jaeca\Projects\Multiseat-Claude',
     [string]$Out = "$env:TEMP\multiseat_vm_desktop.png",
+    [string]$Activate,   # shot: bring the window whose title starts with this to the front first
     [switch]$Drivers
 )
 $ErrorActionPreference = 'Stop'
@@ -32,19 +35,24 @@ function Invoke-VM([string]$script) {
     # Progress records would come back as CLIXML noise.
     # Exit with the last native program's exit code, not PowerShell's $? (which a
     # harmless -ErrorAction SilentlyContinue would turn into a failure).
-    $wrapped = "`$ProgressPreference = 'SilentlyContinue'`n$script`nif (`$LASTEXITCODE) { exit `$LASTEXITCODE } else { exit 0 }"
+    # All streams (errors, Write-Host) are folded into plain text: otherwise they come back as CLIXML.
+    $wrapped = "`$ProgressPreference = 'SilentlyContinue'`n& {`n$script`n} *>&1 | ForEach-Object { `"`$_`" }`nif (`$LASTEXITCODE) { exit `$LASTEXITCODE } else { exit 0 }"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrapped))
-    ssh -o ConnectTimeout=10 $SshAlias "powershell -NoProfile -NonInteractive -EncodedCommand $encoded"
+    ssh -o ConnectTimeout=10 $SshAlias "powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $encoded"
     if ($LASTEXITCODE) { throw "VM command failed (exit $LASTEXITCODE)" }
 }
 
 # Runs a program in the logged-in user's desktop session via a one-off scheduled task
 # (SSH sessions have no desktop). Programs started this way cannot take the foreground.
 function Start-InSession([string]$exe, [string]$arguments, [string]$taskName) {
+    # Task Scheduler needs an absolute path; repo-relative paths are resolved in the VM clone,
+    # and the program starts in its own folder (where e.g. the frontend keeps its ini).
+    if ($exe -match '[\\/]' -and -not [IO.Path]::IsPathRooted($exe)) { $exe = Join-Path $VMRepo $exe }
+    $workDir = if ([IO.Path]::IsPathRooted($exe)) { Split-Path $exe -Parent } else { $VMRepo }
     $argPart = if ($arguments) { "-Argument '$($arguments -replace "'", "''")'" } else { '' }
     Invoke-VM @"
 `$p = New-ScheduledTaskPrincipal -UserId '$VMUser' -LogonType Interactive -RunLevel Highest
-`$a = New-ScheduledTaskAction -Execute '$exe' $argPart -WorkingDirectory '$VMRepo'
+`$a = New-ScheduledTaskAction -Execute '$exe' $argPart -WorkingDirectory '$workDir'
 Register-ScheduledTask -TaskName '$taskName' -Action `$a -Principal `$p -Force | Out-Null
 Start-ScheduledTask -TaskName '$taskName'
 "@
@@ -62,13 +70,24 @@ switch ($Command) {
         "VM $VMName at $ip (host side of Default Switch: $hostSide). If they are on different subnets, run 'ipconfig /renew' in the VM."
     }
     { $_ -in 'sync', 'build' } {
-        # Only files that differ from HEAD (plus untracked ones) travel; the VM clone is reset
-        # to HEAD first, so it always equals HEAD + this tree's changes. bsdtar (Windows tar)
+        # The VM clone keeps whatever commit it has checked out (it may lag behind, e.g. when
+        # local commits are not pushed). Files that differ between that commit and this
+        # working tree travel, deletions are replayed, and the VM's uncommitted changes are
+        # reset first, so afterwards its working tree equals this one. bsdtar (Windows tar)
         # keeps UTF-8 names and treats C:\ as a local path.
+        $vmHead = (ssh -o ConnectTimeout=10 $SshAlias "git -C '$VMRepo' rev-parse HEAD").Trim()
         Push-Location $root
+        # Windows PowerShell 5.1 turns any native stderr (e.g. git's CRLF warnings) into a
+        # terminating error under 'Stop'.
+        $ErrorActionPreference = 'Continue'
         try {
-            $files = @(git -c core.quotepath=off -c core.safecrlf=false diff --name-only HEAD 2>$null) + @(git -c core.quotepath=off ls-files -o --exclude-standard) |
-                Where-Object { $_ -and $_ -notmatch '\.mscfg$' } | Sort-Object -Unique
+            git cat-file -e "$vmHead^{commit}" 2>$null
+            $base = if ($LASTEXITCODE -eq 0) { $vmHead } else { $null }
+            $tracked = if ($base) { git -c core.quotepath=off -c core.safecrlf=false diff --name-only --diff-filter=d $base 2>$null }
+                       else { git -c core.quotepath=off ls-files } # unknown VM commit: send everything
+            $deleted = if ($base) { @(git -c core.quotepath=off diff --name-only --diff-filter=D $base 2>$null) } else { @() }
+            $files = @($tracked) + @(git -c core.quotepath=off ls-files -o --exclude-standard) |
+                Where-Object { $_ -and $_ -notmatch '\.mscfg$' -and $_ -notmatch '^third_party/' } | Sort-Object -Unique
             $list = New-TemporaryFile
             $tgz = "$env:TEMP\multiseat_vm_sync.tgz"
             [IO.File]::WriteAllLines($list, [string[]]$files)
@@ -77,7 +96,7 @@ switch ($Command) {
             scp -q $tgz "${SshAlias}:C:/Users/$VMUser/multiseat_vm_sync.tgz"
             if ($LASTEXITCODE) { throw 'scp failed' }
             Remove-Item $list, $tgz
-        } finally { Pop-Location }
+        } finally { Pop-Location; $ErrorActionPreference = 'Stop' }
         Invoke-VM @"
 Set-Location '$VMRepo'
 git fetch -q origin 2>`$null
@@ -85,6 +104,7 @@ git checkout -q -- .
 git clean -fdq -e build -e '*.mscfg'
 tar -xzf C:\Users\$VMUser\multiseat_vm_sync.tgz
 Remove-Item C:\Users\$VMUser\multiseat_vm_sync.tgz
+$(($deleted | ForEach-Object { "Remove-Item -LiteralPath '$($_ -replace "'", "''")' -ErrorAction SilentlyContinue" }) -join "`n")
 "VM clone: `$(git rev-parse --short HEAD) + `$((git status --porcelain).Count) changed path(s)"
 "@
         if ($Command -eq 'build') {
@@ -103,6 +123,7 @@ Remove-Item C:\Users\$VMUser\multiseat_vm_sync.tgz
         Invoke-VM @"
 Set-Content C:\Users\$VMUser\multiseat_vm_shot.ps1 @'
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+if ('$Activate') { `$null = (New-Object -ComObject WScript.Shell).AppActivate('$Activate'); Start-Sleep -Milliseconds 800 }
 `$b = [System.Windows.Forms.SystemInformation]::VirtualScreen
 `$bmp = New-Object System.Drawing.Bitmap `$b.Width, `$b.Height
 [System.Drawing.Graphics]::FromImage(`$bmp).CopyFromScreen(`$b.X, `$b.Y, 0, 0, `$bmp.Size)

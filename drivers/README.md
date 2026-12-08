@@ -19,8 +19,16 @@ its own device node and instance ID (`HID\VID_1209&PID_0001...KBD01`). In a VM
 that has no USB passthrough, they are the devices we pin to seats; later they
 are the virtual devices each seat sees in routed mode.
 
-`MultiseatVInputCtl.exe` (built with the rest of the solution) installs and
-drives it. The control interface is admin-only, so run it elevated:
+The frontend's **Virtual Input** window (bottom tab group) does the same
+interactively: create and remove devices, type text, press keys and combos,
+move the pointer with direction buttons, click and scroll. Keyboard actions
+and clicks fire after a countdown so you can focus the target window first.
+It needs the frontend running elevated (it offers to restart as
+administrator) and can install the driver if a built package is found.
+
+`MultiseatVInputCtl.exe` (built with the rest of the solution) is the
+command-line equivalent. The control interface is admin-only, so run it
+elevated:
 
 ```powershell
 MultiseatVInputCtl install MultiseatVInput.inf   # creates Root\MultiseatVInput and installs the driver

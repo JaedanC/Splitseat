@@ -69,6 +69,7 @@ void App::Frame()
     DrawAssignedVsSeen();
     DrawInputMonitor();
     DrawCompositor(); // keep each dock group's windows contiguous so a saved tab selection survives reloads
+    DrawVirtualInput();
     DrawSessions();
     DrawObjects();
     DrawNetwork();
@@ -96,6 +97,7 @@ void App::BuildDefaultLayout(ImGuiID dockspace)
     ImGui::DockBuilderDockWindow("Assigned vs Seen", bottom);
     ImGui::DockBuilderDockWindow("Input Monitor", bottom);
     ImGui::DockBuilderDockWindow("Compositor Preview", bottom);
+    ImGui::DockBuilderDockWindow("Virtual Input", bottom);
     ImGui::DockBuilderDockWindow("Sessions", right);
     ImGui::DockBuilderDockWindow("Global Objects", right);
     ImGui::DockBuilderDockWindow("Network", right);
