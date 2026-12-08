@@ -1,4 +1,4 @@
-// MultiseatSeatDisplay: the display adapter of a seat's session.
+﻿// MultiseatSeatDisplay: the display adapter of a seat's session.
 //
 // termsrv creates SWD\RemoteDisplayEnum\MultiseatSeatDisplay&SessionId_N when the Multiseat
 // protocol provider names this hardware ID (IWRdsWddmIddProps::GetHardwareId) for a seat
@@ -17,6 +17,8 @@
 #include <d3d11_2.h>
 #include <dxgi1_5.h>
 #include <wrl/client.h>
+
+#include <multiseat/seatdisplay_ioctl.h>
 
 #include <cstdio>
 #include <cwchar>
@@ -256,6 +258,7 @@ private:
 // ------------------------------------------------------------------ device / adapter / monitor
 struct DeviceContext {
     IDDCX_ADAPTER adapter;
+    IDDCX_MONITOR monitor;
     ULONG session;
     bool adapterStarted;
 };
@@ -276,6 +279,7 @@ extern "C" DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD EvtDeviceAdd;
 static EVT_WDF_DEVICE_D0_ENTRY EvtD0Entry;
 static EVT_IDD_CX_ADAPTER_INIT_FINISHED EvtAdapterInitFinished;
+static EVT_IDD_CX_DEVICE_IO_CONTROL EvtDeviceIoControl;
 static EVT_IDD_CX_ADAPTER_COMMIT_MODES EvtAdapterCommitModes;
 static EVT_IDD_CX_PARSE_MONITOR_DESCRIPTION EvtParseMonitorDescription;
 static EVT_IDD_CX_MONITOR_GET_DEFAULT_DESCRIPTION_MODES EvtMonitorGetDefaultModes;
@@ -338,6 +342,7 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER, PWDFDEVICE_INIT init)
 
     IDD_CX_CLIENT_CONFIG config;
     IDD_CX_CLIENT_CONFIG_INIT(&config);
+    config.EvtIddCxDeviceIoControl = EvtDeviceIoControl;
     config.EvtIddCxAdapterInitFinished = EvtAdapterInitFinished;
     config.EvtIddCxAdapterCommitModes = EvtAdapterCommitModes;
     config.EvtIddCxParseMonitorDescription = EvtParseMonitorDescription;
@@ -358,6 +363,7 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER, PWDFDEVICE_INIT init)
     if (!NT_SUCCESS(status)) { Log("IddCxDeviceInitialize failed 0x%08lx", status); return status; }
     DeviceContext* ctx = WdfObjectGet_DeviceContext(device);
     ctx->adapter = nullptr;
+    ctx->monitor = nullptr;
     ctx->adapterStarted = false;
     ctx->session = SessionFromInstanceId(device);
     return STATUS_SUCCESS;
@@ -412,75 +418,75 @@ static NTSTATUS EvtAdapterInitFinished(IDDCX_ADAPTER adapter, const IDARG_IN_ADA
 {
     WDFDEVICE device = WdfObjectGet_AdapterContext(adapter)->device;
     DeviceContext* ctx = WdfObjectGet_DeviceContext(device);
-    Log("session %lu: adapter init finished 0x%08lx", ctx->session, args->AdapterInitStatus);
-    if (!NT_SUCCESS(args->AdapterInitStatus)) return STATUS_SUCCESS;
-
-    // One monitor, no EDID: modes come from EvtMonitorGetDefaultModes, size from EvtMonitorGetPhysicalSize.
-    IDDCX_MONITOR_INFO info = {};
-    info.Size = sizeof(info);
-    DWORD monitorType = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED, size = sizeof(monitorType);
-    RegGetValueW(HKEY_LOCAL_MACHINE, LR"(SOFTWARE\Multiseat\SeatDisplay)", L"MonitorType", RRF_RT_DWORD, nullptr, &monitorType, &size);
-    info.MonitorType = (DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY)monitorType; // INDIRECT_VIRTUAL is rejected for remote monitors
-    Log("session %lu: monitor type 0x%lx", ctx->session, monitorType);
-    info.ConnectorIndex = 0;
-    info.MonitorDescription.Size = sizeof(info.MonitorDescription);
-    info.MonitorDescription.Type = IDDCX_MONITOR_DESCRIPTION_TYPE_EDID;
-    info.MonitorDescription.DataSize = 0;
-    info.MonitorDescription.pData = nullptr;
-    CoCreateGuid(&info.MonitorContainerId);
-
-    WDF_OBJECT_ATTRIBUTES attr;
-    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, MonitorContext);
-    IDARG_IN_MONITORCREATE create = {};
-    create.ObjectAttributes = &attr;
-    create.pMonitorInfo = &info;
-    IDARG_OUT_MONITORCREATE created = {};
-    NTSTATUS status = IddCxMonitorCreate(adapter, &create, &created);
-    Log("session %lu: IddCxMonitorCreate -> 0x%08lx", ctx->session, status);
-    if (!NT_SUCCESS(status)) return status;
-    MonitorContext* mctx = WdfObjectGet_MonitorContext(created.MonitorObject);
-    mctx->session = ctx->session;
-    mctx->frames = nullptr;
-
-    IDARG_OUT_MONITORARRIVAL arrival = {};
-    status = IddCxMonitorArrival(created.MonitorObject, &arrival);
-    Log("session %lu: IddCxMonitorArrival -> 0x%08lx (target %lu)", ctx->session, status, arrival.OsTargetId);
-    if (!NT_SUCCESS(status)) return status;
-
-    // A remote driver sets the session's display layout itself (knobs: ConfigWidth/ConfigHeight,
-    // ConfigDelayMs to do it later on a worker thread, SkipConfigUpdate).
-    if (Knob(L"SkipConfigUpdate", 0)) { Log("session %lu: display config update skipped", ctx->session); return STATUS_SUCCESS; }
-    struct Job { IDDCX_ADAPTER adapter; IDDCX_MONITOR monitor; ULONG session; DWORD w, h, delay; };
-    auto* job = new Job{ adapter, created.MonitorObject, ctx->session, Knob(L"ConfigWidth", kPreferred.w), Knob(L"ConfigHeight", kPreferred.h),
-                         Knob(L"ConfigDelayMs", 0) };
-    auto run = [](void* p) -> DWORD {
-        std::unique_ptr<Job> j(static_cast<Job*>(p));
-        if (j->delay) Sleep(j->delay);
-        IDDCX_DISPLAYCONFIGPATH path = {};
-        path.Size = sizeof(path);
-        path.MonitorObject = j->monitor;
-        path.Position = { 0, 0 };
-        path.Resolution = { j->w, j->h };
-        path.Rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
-        path.RefreshRate = { 60, 1 };
-        path.VSyncFreqDivider = 1;
-        path.MonitorScaleFactor = 100;
-        IDARG_IN_ADAPTERDISPLAYCONFIGUPDATE update = {};
-        update.PathCount = 1;
-        update.pPaths = &path;
-        const NTSTATUS s = IddCxAdapterDisplayConfigUpdate(j->adapter, &update);
-        Log("session %lu: IddCxAdapterDisplayConfigUpdate(%lux%lu after %lu ms) -> 0x%08lx", j->session, j->w, j->h, j->delay, s);
-        return 0;
-    };
-    if (job->delay) {
-        HANDLE t = CreateThread(nullptr, 0, run, job, 0, nullptr);
-        if (t) CloseHandle(t);
-    } else {
-        run(job);
-    }
+    // Nothing more here: the monitor and layout come with IOCTL_MSSD_CONNECT, which the provider
+    // sends from termsrv's OnDriverLoad (earlier, dxgkrnl live-dumps and termsrv drops the session).
+    Log("session %lu: adapter init finished 0x%08lx; waiting for the provider's connect", ctx->session, args->AdapterInitStatus);
     return STATUS_SUCCESS;
 }
 
+// Create the monitor and set the session's layout (inside IOCTL_MSSD_CONNECT).
+static NTSTATUS ConnectMonitor(WDFDEVICE device, const MSSD_CONNECT& req)
+{
+    DeviceContext* ctx = WdfObjectGet_DeviceContext(device);
+    if (!ctx->adapter) return STATUS_DEVICE_NOT_READY;
+    if (!ctx->monitor) {
+        IDDCX_MONITOR_INFO info = {};
+        info.Size = sizeof(info);
+        info.MonitorType = (DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY)Knob(L"MonitorType", DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED);
+        info.ConnectorIndex = 0;
+        info.MonitorDescription.Size = sizeof(info.MonitorDescription);
+        info.MonitorDescription.Type = IDDCX_MONITOR_DESCRIPTION_TYPE_EDID;
+        CoCreateGuid(&info.MonitorContainerId);
+        WDF_OBJECT_ATTRIBUTES attr;
+        WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, MonitorContext);
+        IDARG_IN_MONITORCREATE create = {};
+        create.ObjectAttributes = &attr;
+        create.pMonitorInfo = &info;
+        IDARG_OUT_MONITORCREATE created = {};
+        NTSTATUS status = IddCxMonitorCreate(ctx->adapter, &create, &created);
+        Log("session %lu: IddCxMonitorCreate -> 0x%08lx", ctx->session, status);
+        if (!NT_SUCCESS(status)) return status;
+        MonitorContext* mctx = WdfObjectGet_MonitorContext(created.MonitorObject);
+        mctx->session = ctx->session;
+        mctx->frames = nullptr;
+        IDARG_OUT_MONITORARRIVAL arrival = {};
+        status = IddCxMonitorArrival(created.MonitorObject, &arrival);
+        Log("session %lu: IddCxMonitorArrival -> 0x%08lx (target %lu)", ctx->session, status, arrival.OsTargetId);
+        if (!NT_SUCCESS(status)) return status;
+        ctx->monitor = created.MonitorObject;
+    }
+    IDDCX_DISPLAYCONFIGPATH path = {};
+    path.Size = sizeof(path);
+    path.MonitorObject = ctx->monitor;
+    path.Position = { 0, 0 };
+    path.Resolution = { req.Width, req.Height };
+    path.Rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+    path.RefreshRate = { req.RefreshHz ? req.RefreshHz : 60, 1 };
+    path.VSyncFreqDivider = 1;
+    path.MonitorScaleFactor = 100;
+    path.PhysicalWidthOverride = req.WidthMm;
+    path.PhysicalHeightOverride = req.HeightMm;
+    IDARG_IN_ADAPTERDISPLAYCONFIGUPDATE update = {};
+    update.PathCount = 1;
+    update.pPaths = &path;
+    const NTSTATUS status = IddCxAdapterDisplayConfigUpdate(ctx->adapter, &update);
+    Log("session %lu: IddCxAdapterDisplayConfigUpdate(%lux%lu) -> 0x%08lx", ctx->session, req.Width, req.Height, status);
+    return status;
+}
+
+static void EvtDeviceIoControl(WDFDEVICE device, WDFREQUEST request, size_t, size_t inLen, ULONG code)
+{
+    NTSTATUS status = STATUS_INVALID_DEVICE_REQUEST;
+    if (code == IOCTL_MSSD_CONNECT) {
+        MSSD_CONNECT* req = nullptr;
+        status = inLen >= sizeof(MSSD_CONNECT) ? WdfRequestRetrieveInputBuffer(request, sizeof(MSSD_CONNECT), (PVOID*)&req, nullptr)
+                                               : STATUS_BUFFER_TOO_SMALL;
+        if (NT_SUCCESS(status)) status = ConnectMonitor(device, *req);
+    } else {
+        Log("unknown IOCTL 0x%08lx", code);
+    }
+    WdfRequestComplete(request, status);
+}
 static NTSTATUS EvtAdapterCommitModes(IDDCX_ADAPTER, const IDARG_IN_COMMITMODES* args)
 {
     Log("commit modes: %u path(s)", args->PathCount);

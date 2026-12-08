@@ -27,7 +27,27 @@ Working: the driver loads in the seat session, the adapter starts ("Successful a
 start … Session Id N"), the monitor is created and connected, termsrv reports
 `OnDriverLoad` to the provider.
 
-**Blocked:** the session layout. `IddCxAdapterDisplayConfigUpdate` called from
+**What RdpIdd does** (IddCx trace during a real RDP connection, via the RDP shim):
+adapter caps 0xC5 (REMOTE | USE_SMALLEST_MODE | CAN_PROCESS_FP16 |
+REMOTE_ALL_TARGET_MODES_MONITOR_COMPATIBLE); nothing in `EvtIddCxAdapterInitFinished`;
+then rdpcorets (after termsrv's `OnDriverLoad`) sends IOCTLs 0x80000040, 0x80000040,
+0x80000048, 0x8000004C, 0x80000044, and inside the last one RdpIdd creates the monitor
+(`EvtIddCxAdapterQueryTargetInfo`, one target mode = the client's 2560x1440,
+`QueryTargetModes2`), calls `IddCxAdapterDisplayConfigUpdate2` (physical size override
+590x333 mm); the kernel answers SET_TIMINGS, `CommitModes2`, hardware cursor setup, frames.
+
+**Now implemented the same way:** the driver waits; the provider sends
+`IOCTL_MSSD_CONNECT` from `OnDriverLoad` (shared/include/multiseat/seatdisplay_ioctl.h)
+and the driver creates the monitor and layout inside it (accepted, "connect -> ok"). The
+provider also answers termsrv's private properties like RDP does (`{2918DB60}`,
+`{D1A771D3}`, `{EAA68A24}` -> ULONG 0). **Still:** termsrv ends the session about 70 ms after
+the layout is set (PreDisconnect reason 17, before any SET_TIMINGS; dxgkrnl shows the
+adapter start and a monitor mode set that never completes). Candidates next: the rest of
+RdpIdd's sequence (IddCx 1.10 `*2` callbacks: QueryTargetInfo, QueryTargetModes2,
+CommitModes2, DisplayConfigUpdate2; caps 0xC0 bits; one target mode), what the four
+earlier IOCTLs set up, and termsrv's own trace for reason 17.
+
+**Earlier attempt (layout set at adapter init):** `IddCxAdapterDisplayConfigUpdate` called from
 `EvtIddCxAdapterInitFinished` is accepted, then dxgkrnl captures a live dump
 (LiveKernelEvent 0x193) and termsrv disconnects the session (reason 17). Called later (on
 a thread, 3 s after), the kernel refuses `SET_DISPLAY_CONFIGURATION` (0xC0000001) and the

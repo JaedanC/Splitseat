@@ -21,6 +21,7 @@
 
 #include <multiseat/pipe.h>
 #include <multiseat/protocol.h>
+#include <multiseat/seatdisplay_ioctl.h>
 #include <multiseat/strings.h>
 #include <multiseat/wire.h>
 
@@ -359,8 +360,8 @@ public:
         d->fInheritInitialProgram = FALSE;
         d->fMouse = TRUE;
         d->ColorDepth = 32;              // WRDS uses bits per pixel here
-        d->HRes = 1024;
-        d->VRes = 768;
+        d->HRes = (USHORT)RegDword(L"SpikeSeatWidth", 1920);
+        d->VRes = (USHORT)RegDword(L"SpikeSeatHeight", 1080);
         d->ProtocolType = (USHORT)RegDword(L"SpikeProtocolType", WTS_PROTOCOL_TYPE_RDP);
         d->KeyboardLayout = 0x409;
         d->KeyboardType = 4;
@@ -587,8 +588,23 @@ public:
         Log("#%lu CreateVirtualChannel(%s, static=%d, priority %lu) -> E_NOTIMPL", n_, name ? name : "(null)", isStatic, prio);
         return E_NOTIMPL;
     }
-    STDMETHODIMP QueryProperty(GUID type, ULONG in, ULONG out, PWRDS_PROPERTY_VALUE, PWRDS_PROPERTY_VALUE) override
+    STDMETHODIMP QueryProperty(GUID type, ULONG in, ULONG out, PWRDS_PROPERTY_VALUE, PWRDS_PROPERTY_VALUE values) override
     {
+        // Private properties RDP's provider answers with ULONG 0 (seen through the RDP shim).
+        // {2918DB60-...} is asked as a session's display comes up: E_NOTIMPL there makes termsrv
+        // drop the session (reason 17) as soon as our seat display sets its layout.
+        static const GUID ulongZero[] = {
+            { 0x2918db60, 0x6cae, 0x42a8, { 0x99, 0x45, 0x81, 0x28, 0xd7, 0xdd, 0x8e, 0x71 } },
+            { 0xd1a771d3, 0x7126, 0x4f80, { 0xa7, 0x60, 0xe1, 0x33, 0x2d, 0x04, 0xff, 0x6e } },
+            { 0xeaa68a24, 0x8e37, 0x4e87, { 0x85, 0x1e, 0x53, 0xe4, 0x9a, 0x8f, 0x3a, 0x51 } },
+        };
+        for (const GUID& g : ulongZero)
+            if (IsEqualGUID(type, g) && out >= 1 && values) {
+                values[0].Type = WTS_VALUE_TYPE_ULONG;
+                values[0].u.ulVal = 0;
+                Log("#%lu QueryProperty(%s) -> ulong 0", n_, GuidText(type).c_str());
+                return S_OK;
+            }
         Log("#%lu QueryProperty(%s, in %lu, out %lu) -> E_NOTIMPL", n_, GuidText(type).c_str(), in, out);
         return E_NOTIMPL;
     }
@@ -622,6 +638,26 @@ public:
     STDMETHODIMP OnDriverLoad(ULONG session, LPCWSTR deviceInstance) override
     {
         Log("#%lu OnDriverLoad(session %lu, %s)", n_, session, Narrow(deviceInstance).c_str());
+        // The seat display driver sets the session's layout only when handed over now (as RdpIdd
+        // does for rdpcorets): open its interface and send IOCTL_MSSD_CONNECT. Not for RdpIdd.
+        if (deviceInstance && wcsstr(deviceInstance, L"MultiseatSeatDisplay")) {
+            HANDLE h = CreateFileW(deviceInstance, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h == INVALID_HANDLE_VALUE) {
+                Log("#%lu   seat display: cannot open it: error %lu", n_, GetLastError());
+            } else {
+                MSSD_CONNECT req = {};
+                req.Size = sizeof(req);
+                req.Width = RegDword(L"SpikeSeatWidth", 1920);
+                req.Height = RegDword(L"SpikeSeatHeight", 1080);
+                req.RefreshHz = 60;
+                req.WidthMm = 527;
+                req.HeightMm = 296;
+                DWORD got = 0;
+                const BOOL ok = DeviceIoControl(h, IOCTL_MSSD_CONNECT, &req, sizeof(req), nullptr, 0, &got, nullptr);
+                Log("#%lu   seat display: connect %lux%lu -> %s (error %lu)", n_, req.Width, req.Height, ok ? "ok" : "failed", ok ? 0 : GetLastError());
+                CloseHandle(h);
+            }
+        }
         return S_OK;
     }
     STDMETHODIMP OnDriverUnload(ULONG session) override { Log("#%lu OnDriverUnload(session %lu)", n_, session); return S_OK; }
@@ -710,8 +746,8 @@ private:
             c.fMouse = TRUE;
             c.fEnableWindowsKey = TRUE;
             c.ColorDepth = 32;
-            c.HRes = 1024;
-            c.VRes = 768;
+            c.HRes = (USHORT)RegDword(L"SpikeSeatWidth", 1920);
+            c.VRes = (USHORT)RegDword(L"SpikeSeatHeight", 1080);
             c.KeyboardLayout = 0x409;
             c.ProtocolType = (USHORT)RegDword(L"SpikeProtocolType", WTS_PROTOCOL_TYPE_RDP);
             wcsncpy_s(c.ProtocolName, L"MSEAT", _TRUNCATE);
