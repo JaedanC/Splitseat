@@ -316,6 +316,16 @@ void PolicyEngine::ApplyOnce()
         for (auto& si : sessions)
             if (!si.user.empty() && (EqualsI(si.user, account) || EndsWithI(si.user, "\\" + account))) seatSession[s] = (int)si.id;
     }
+    // Seats with an account nobody is signed in to: ask the server to start their session
+    // (it checks for stored credentials and the protocol provider). Once a minute at most.
+    if (seatStarter_)
+        for (int s = 0; s < kMaxSeats; ++s)
+            if (seatEnabled(s) && !cfg.seats[s].account.empty() && seatSession[s] < 0 &&
+                GetTickCount64() - lastStartAttempt_[s] > 60000) {
+                lastStartAttempt_[s] = GetTickCount64();
+                seatStarter_(s);
+            }
+
     // Session 0 is where Windows services run (e.g. ShellHWDetection opens HID
     // devices); it is never a seat, so it is always allowed. Isolation is between
     // seats' interactive sessions.
@@ -352,8 +362,11 @@ void PolicyEngine::ApplyOnce()
             if (coll >= 0 && access_.Open()) {
                 const std::string& ci = tree.nodes[coll].instanceId;
                 const int current = SessionTagOf(ci);
+                // Tag when nobody is signed in to the seat or its session is fed by the provider;
+                // untag when it is on the console; leave a (briefly) disconnected session alone.
                 const bool onConsole = seatSession[s] >= 0 && (DWORD)seatSession[s] == WTSGetActiveConsoleSessionId();
-                const bool wrong = onConsole ? current >= 0 : current < 0;
+                const bool wantTag = seatSession[s] < 0 || inputSession_[s] == seatSession[s];
+                const bool wrong = onConsole ? current >= 0 : (wantTag && current < 0);
                 if (wrong && access_.SetSessionTag(ci, onConsole ? MSAC_NO_SESSION_TAG : 0)) {
                     for (auto& d : vdevs)
                         if (d.Index == kSeatDeviceIndexBase + (ULONG)s && d.Kind == (ULONG)(keyboard ? MSVI_KIND_KEYBOARD : MSVI_KIND_MOUSE))

@@ -43,6 +43,12 @@ private:
     std::string StatusMessageLocked() const;
     bool SaveConfigLocked();
     std::string DriverStatusMessage() const;
+    bool CallerIsAdmin(const ClientPtr& c);  // elevated administrator (impersonates the pipe client)
+    // Start seat 'seat's session through the protocol provider: disconnect the console user for
+    // the sign-in (client Windows asks "another user is signed in" only at sign-in, while another
+    // user is active), raise the connection, reattach the console once the seat signed in.
+    bool StartSeatSession(int seat, std::string& error);
+    void ReattachConsole(const char* why);
 
     bool consoleMode_;
     HANDLE stop_;
@@ -53,4 +59,8 @@ private:
     std::string configText_;   // normalized (re-serialized) active config
     uint64_t revision_ = 1;
     std::unique_ptr<PolicyEngine> engine_; // drives the drivers from the active config
+    std::weak_ptr<Client> provider_;       // termsrv's protocol provider (persistent connection)
+    std::mutex startMu_;                   // one seat sign-in at a time
+    int pendingConsole_ = -1;              // console session disconnected for a seat sign-in (startMu_... see cpp)
+    int startingSeat_ = -1;
 };

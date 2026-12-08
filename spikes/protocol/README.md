@@ -135,3 +135,21 @@ brokers seat input per session), `broker.ps1`, `open_test.ps1`, `handle_dump.ps1
 `device_sds.ps1` / `device_session.ps1` (device properties), `session_shot.ps1` (UI tree /
 capture of another session's desktop, optional `-Click`), `session_input.ps1`
 (injection probe).
+
+## Service-started seat sessions
+
+The provider now keeps a control connection to MultiseatService and raises a
+connection whenever the service sends `StartSeatSession` (seat, account and
+password from the service's LSA store; see service/README.md). Findings:
+
+- LogonUI routes the client-Windows question through
+  `IWRdsProtocolLogonErrorRedirector::RedirectMessage` ('Another user is signed
+  in…', MB_YESNO | MB_DEFBUTTON2). There is no "Yes" answer: `HANDLED_DONT_SHOW`
+  moves on to the console user's consent ("Please wait for … to respond"),
+  then the attempt is dropped. The provider logs these messages and leaves
+  them to LogonUI.
+- Disconnecting the console session before the seat signs in avoids the
+  question and the consent entirely; `WTSConnectSession` puts it back once
+  the seat signed in. About 2.3 s end to end, no prompts.
+- `import_cred.ps1` moves a password stored with `spike.ps1 setcred` into the
+  service's store without displaying it.

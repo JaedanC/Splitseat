@@ -36,6 +36,7 @@ public:
     void SetConfig(const multiseat::Config& config, uint64_t revision);
     void Stop();                                   // clears routes/policies, removes seat virtual devices
     multiseat::DriverReport Report() const;
+    void Wake() { SetEvent(wake_); } // re-apply now
 
     // Make seat 'seat' (0-based) the input of session 'session': tag its virtual keyboard/mouse
     // with DEVPKEY_Device_SessionId (win32k scopes input devices by it), recreate them, open
@@ -43,6 +44,10 @@ public:
     // hands them to the session through the provider's GetInputHandles). Runs on the caller's
     // thread and takes a few seconds.
     SeatInputResult PrepareSeatInput(int seat, uint32_t session, DWORD targetPid);
+
+    // Called (on the engine thread; must not block) for an enabled seat with an account that
+    // nobody is signed in to, at most once a minute per seat. Set before Start.
+    void SetSeatStarter(std::function<void(int seat)> starter) { seatStarter_ = std::move(starter); }
 
     static constexpr ULONG kSeatDeviceIndexBase = 91; // seat 1 -> KBD91 / MOU91
 
@@ -53,6 +58,8 @@ private:
     SeatInputResult DoSeatInput(int seat, uint32_t session, DWORD pid);
 
     std::mutex jobMu_; // one PrepareSeatInput at a time
+    std::function<void(int)> seatStarter_;
+    ULONGLONG lastStartAttempt_[multiseat::kMaxSeats] = {}; // engine thread
     std::atomic<int> inputSession_[multiseat::kMaxSeats] = { -1, -1, -1, -1 }; // session fed by the seat's devices
 
     ReportCallback onReportChanged_;

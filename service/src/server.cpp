@@ -4,9 +4,13 @@
 #include <multiseat/log.h>
 #include <multiseat/wire.h>
 
+#include "seat_credentials.h"
+
 #include <algorithm>
 #include <multiseat/driver_report.h>
+#include <multiseat/strings.h>
 #include <thread>
+#include <wtsapi32.h>
 
 using namespace multiseat;
 
@@ -21,6 +25,21 @@ const char* RoleName(ClientRole r)
     case ClientRole::Provider: return "provider";
     default:                   return "client";
     }
+}
+
+// "DOMAIN\user" signed in to a session ("" if none).
+std::string SessionUser(DWORD session)
+{
+    auto query = [&](WTS_INFO_CLASS cls) {
+        LPWSTR buf = nullptr;
+        DWORD bytes = 0;
+        std::string s;
+        if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, cls, &buf, &bytes) && buf) s = Utf8(std::wstring(buf));
+        if (buf) WTSFreeMemory(buf);
+        return s;
+    };
+    const std::string user = query(WTSUserName);
+    return user.empty() ? std::string() : query(WTSDomainName) + "\\" + user;
 }
 
 // Process ID of the Remote Desktop Services service (termsrv), 0 if not running.
@@ -81,6 +100,16 @@ bool Server::Start(std::string& err)
         Writer w(MsgType::DriverStatus);
         report.Write(w);
         BroadcastToFrontends(w.data());
+    });
+    // Seats nobody is signed in to: start their session through the protocol provider.
+    engine_->SetSeatStarter([this](int seat) {
+        if (provider_.expired() || !seatcred::Has(seat)) return;
+        ++threads_;
+        std::thread([this, seat] {
+            std::string e;
+            if (!StartSeatSession(seat, e)) Log("Seat %d session not started: %s", seat + 1, e.c_str());
+            --threads_;
+        }).detach();
     });
     engine_->Start(cfg, revision_);
 
@@ -190,6 +219,12 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
             c->name = name;
         }
         Log("%s '%s' connected: pid %lu, session %lu", RoleName(role), name.c_str(), c->pid, c->session);
+        // The provider's persistent control connection receives StartSeatSession.
+        if (role == ClientRole::Provider && name == "termsrv provider control" && c->pid == TermServicePid()) {
+            std::lock_guard<std::mutex> lock(mu_);
+            provider_ = c;
+            Log("Protocol provider control connection registered");
+        }
         Writer w(MsgType::Welcome);
         w.u32(kProtocolVersion);
         w.str(kBuildVersion);
@@ -287,6 +322,48 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         SendTo(c, w.data());
         return true;
     }
+    case MsgType::SeatSessionEvent: {
+        const int seat = r.u8();
+        const uint32_t session = r.u32();
+        const auto kind = (SeatSessionEventKind)r.u8();
+        if (!r.good() || c->role != ClientRole::Provider || c->pid != TermServicePid()) return false;
+        const char* what = kind == SeatSessionEventKind::LoggedOn ? "signed in" : kind == SeatSessionEventKind::Closed ? "closed" : "failed";
+        Log("Seat %d session %lu %s", seat + 1, (unsigned long)session, what);
+        bool mine;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            mine = startingSeat_ == seat;
+        }
+        if (mine) ReattachConsole(what);
+        if (engine_) engine_->Wake(); // re-evaluate now (routes, policies)
+        return true;
+    }
+    case MsgType::SetSeatPassword:
+    case MsgType::StartSeat: {
+        const int seat = r.u8();
+        std::string password = r.type() == MsgType::SetSeatPassword ? r.str() : std::string();
+        if (!r.good()) return false;
+        std::string error;
+        if (!CallerIsAdmin(c)) error = "only an elevated administrator may do this";
+        else if (seat < 0 || seat >= kMaxSeats) error = "no such seat";
+        else if (r.type() == MsgType::SetSeatPassword) {
+            std::wstring copy = Wide(password);
+            if (seatcred::Store(seat, copy, &error)) {
+                Log("Seat %d password %s by pid %lu", seat + 1, password.empty() ? "removed" : "stored", c->pid);
+                Writer w(MsgType::Ack);
+                w.str(password.empty() ? "Password removed." : "Password stored.");
+                SendTo(c, w.data());
+            }
+            seatcred::Wipe(copy);
+            SecureZeroMemory(password.data(), password.size());
+        } else if (StartSeatSession(seat, error)) {
+            Writer w(MsgType::Ack);
+            w.str("Seat " + std::to_string(seat + 1) + " session starting.");
+            SendTo(c, w.data());
+        }
+        if (!error.empty()) SendTo(c, ErrorMessage(error));
+        return true;
+    }
     case MsgType::GetStatus: {
         std::string status;
         {
@@ -379,4 +456,116 @@ std::string Server::DriverStatusMessage() const
 bool Server::SaveConfigLocked()
 {
     return WriteFileAtomic(configPath_, configText_);
+}
+
+// ------------------------------------------------------------------ seat sessions
+
+bool Server::CallerIsAdmin(const ClientPtr& c)
+{
+    if (!ImpersonateNamedPipeClient(c->ch->handle())) return false;
+    BOOL member = FALSE;
+    SID_IDENTIFIER_AUTHORITY nt = SECURITY_NT_AUTHORITY;
+    PSID admins = nullptr;
+    if (AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &admins)) {
+        if (!CheckTokenMembership(nullptr, admins, &member)) member = FALSE;
+        FreeSid(admins);
+    }
+    RevertToSelf();
+    return member != FALSE;
+}
+
+bool Server::StartSeatSession(int seat, std::string& error)
+{
+    Config cfg;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        std::string perr;
+        ParseConfig(configText_, cfg, perr);
+    }
+    if (seat < 0 || seat >= cfg.seatCount || !cfg.seats[seat].enabled) { error = "seat " + std::to_string(seat + 1) + " is not enabled"; return false; }
+    const std::string account = cfg.seats[seat].account;
+    if (account.empty()) { error = "seat " + std::to_string(seat + 1) + " has no account"; return false; }
+    ClientPtr prov = provider_.lock();
+    if (!prov) { error = "the Multiseat protocol provider is not connected (is its WinStation installed and termsrv running?)"; return false; }
+    std::wstring password;
+    if (!seatcred::Load(seat, password)) {
+        error = "no password stored for seat " + std::to_string(seat + 1) + " (MultiseatService --set-password " + std::to_string(seat + 1) + ")";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (startingSeat_ >= 0) { seatcred::Wipe(password); error = "another seat is signing in"; return false; }
+        startingSeat_ = seat;
+    }
+    const size_t slash = account.find('\\');
+    const std::string domain = slash == std::string::npos ? "." : account.substr(0, slash);
+    const std::string user = slash == std::string::npos ? account : account.substr(slash + 1);
+
+    // Another user active on the console would make client Windows ask the seat "sign in anyway?"
+    // and the console user to agree. The check is made at sign-in only: disconnect the console
+    // session now (it keeps running) and reattach it once the seat has signed in.
+    const DWORD console = WTSGetActiveConsoleSessionId();
+    const std::string consoleUser = SessionUser(console);
+    if (!consoleUser.empty() && !EqualsI(consoleUser, account) && !EndsWithI(consoleUser, "\\" + user)) {
+        if (WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, console, TRUE)) {
+            std::lock_guard<std::mutex> lock(mu_);
+            pendingConsole_ = (int)console;
+            Log("Seat %d sign-in: console session %lu (%s) disconnected for it", seat + 1, console, consoleUser.c_str());
+        } else {
+            Log("Seat %d sign-in: cannot disconnect console session %lu (error %lu)", seat + 1, console, GetLastError());
+        }
+    }
+
+    Writer w(MsgType::StartSeatSession);
+    w.u8((uint8_t)seat);
+    w.str(user);
+    w.str(domain);
+    std::string utf8 = Utf8(password);
+    seatcred::Wipe(password);
+    w.str(utf8);
+    SecureZeroMemory(utf8.data(), utf8.size());
+    SendTo(prov, w.data());
+    Log("Seat %d sign-in started for %s\\%s", seat + 1, domain.c_str(), user.c_str());
+
+    // If the provider never reports back, give the console back anyway.
+    ++threads_;
+    std::thread([this, seat] {
+        if (WaitForSingleObject(stop_, 90000) == WAIT_TIMEOUT) {
+            bool still;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                still = startingSeat_ == seat;
+            }
+            if (still) ReattachConsole("no answer from the provider within 90 s");
+        }
+        --threads_;
+    }).detach();
+    return true;
+}
+
+void Server::ReattachConsole(const char* why)
+{
+    int session;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        session = pendingConsole_;
+        pendingConsole_ = -1;
+        startingSeat_ = -1;
+    }
+    if (session < 0) return;
+    // Not on the caller's thread: WTS calls wait for termsrv, which may still be finishing the logon.
+    ++threads_;
+    std::thread([this, session, why] {
+        for (int attempt = 1; attempt <= 10; ++attempt) {
+            if (WaitForSingleObject(stop_, 1000) == WAIT_OBJECT_0) break;
+            const DWORD console = WTSGetActiveConsoleSessionId();
+            if (console == (DWORD)session) break; // already back
+            if (WTSConnectSessionW((ULONG)session, console, const_cast<PWSTR>(L""), TRUE)) {
+                Log("Console session %d reattached to the console (%s)", session, why);
+                break;
+            }
+            Log("Reattaching console session %d failed (attempt %d, error %lu)", session, attempt, GetLastError());
+        }
+        --threads_;
+    }).detach();
 }

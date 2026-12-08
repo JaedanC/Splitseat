@@ -11,6 +11,8 @@ MultiseatService.exe --console    # development: the real service logic in a con
 MultiseatService.exe --status     # what is running: config revision, frontends, agents
 MultiseatService.exe --get        # print the active config
 MultiseatService.exe --drivers    # what the policy engine pushed to the drivers, with live counters
+MultiseatService.exe --set-password N  # store seat N's account password (elevated, prompted)
+MultiseatService.exe --start-seat N    # start seat N's session now (elevated; normally automatic)
 MultiseatService.exe --apply F    # make config file F active (validated first)
 MultiseatService.exe --install    # register + start as an auto-start Windows service (elevated)
 MultiseatService.exe --uninstall  # stop + remove it (elevated)
@@ -86,11 +88,46 @@ Known gaps: preparation waits up to 5 s for the old stacks to go; the
 reconnect path (termsrv moving an existing session to a new connection) is
 untested since the service took over; the sign-in prompt on client Windows.
 
+## Seat sessions
+
+```powershell
+MultiseatService.exe --set-password 2   # elevated: store seat 2's account password (prompted, no echo)
+MultiseatService.exe --start-seat 2     # elevated: start it now (normally automatic)
+```
+
+Passwords are LSA secrets (`L$MultiseatSeat<N>`, SYSTEM only), sent only to
+termsrv's provider when a session starts, never logged. The provider keeps a
+control connection to the service ("termsrv provider control"); the engine
+asks for a session for every enabled seat with an account that nobody is
+signed in to (at most once a minute per seat, and right away when a seat
+session closes). `Server::StartSeatSession`:
+
+1. **Console disconnect.** Client Windows allows one active user. It checks
+   only at sign-in, by asking the new user "Another user is signed in…
+   sign in anyway?" and then asking the console user to agree. So if another
+   user is active on the console, that session is disconnected first (it
+   keeps running).
+2. `StartSeatSession {seat, user, domain, password}` goes to the provider,
+   which raises a connection; termsrv creates the session and signs in
+   (input is prepared on the way, see above).
+3. On the provider's `SeatSessionEvent` (signed in / failed / closed), or
+   after 90 s, the console session is reattached (`WTSConnectSession`, as
+   `tscon` does).
+
+Verified: seat 2 signed in automatically about 1 s after the service asked,
+with no prompt; the console was back about 2.3 s after it was disconnected;
+seat 2's devices type and point into its session only; logging seat 2 off
+brings it back by itself.
+
+Known gaps: restarting the service removes the seat virtual devices, so
+running seat sessions lose input (they need a reconnect); a seat whose user
+has a disconnected session is not reconnected; the console blinks for about
+2 s whenever a seat signs in while someone is on the console.
+
 ## Still to come
 
-- Seat session creation by the service (the provider raising connections on
-  request, with the seat's account), the client-Windows sign-in prompt,
-  per-seat displays (milestone 4).
+- Reconnecting seat sessions (service restart, disconnected sessions), per-seat
+  displays (milestone 4).
 - Filters attaching to real devices (by config, not `VID_1209`), hiding
   devices from other seats' enumeration, sharing modes.
 - Change journal and dormant mode for clean disable (milestone 11).

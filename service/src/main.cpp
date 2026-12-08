@@ -141,6 +141,58 @@ bool Request(ToolConnection& t, const std::string& request, MsgType expect, std:
     }
 }
 
+// Reads a line from the console without echo.
+std::wstring ReadSecret(const wchar_t* prompt)
+{
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode = 0;
+    const bool console = GetConsoleMode(in, &mode) != 0;
+    if (!console) { // piped: one UTF-8 line from stdin
+        std::string line;
+        char ch;
+        DWORD n = 0;
+        while (ReadFile(in, &ch, 1, &n, nullptr) && n == 1 && ch != '\n') line += ch;
+        while (!line.empty() && line.back() == '\r') line.pop_back();
+        std::wstring s = Wide(line);
+        SecureZeroMemory(line.data(), line.size());
+        return s;
+    }
+    wprintf(L"%s", prompt);
+    fflush(stdout);
+    if (console) SetConsoleMode(in, (mode & ~ENABLE_ECHO_INPUT) | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT);
+    wchar_t buf[512] = {};
+    DWORD got = 0;
+    ReadConsoleW(in, buf, 511, &got, nullptr);
+    if (console) SetConsoleMode(in, mode);
+    wprintf(L"\n");
+    std::wstring s(buf, got);
+    while (!s.empty() && (s.back() == L'\r' || s.back() == L'\n')) s.pop_back();
+    SecureZeroMemory(buf, sizeof(buf));
+    return s;
+}
+
+// --set-password <seat> and --start-seat <seat> (elevated administrators).
+int RunSeatCommand(bool setPassword, const std::wstring& seatArg)
+{
+    const int seat = _wtoi(seatArg.c_str()) - 1;
+    if (seat < 0 || seat >= kMaxSeats) { printf("Seat must be 1..%d.\n", kMaxSeats); return 1; }
+    Writer w(setPassword ? MsgType::SetSeatPassword : MsgType::StartSeat);
+    w.u8((uint8_t)seat);
+    if (setPassword) {
+        std::wstring pw = ReadSecret(L"Password for the seat's account (empty = forget it): ");
+        std::string utf8 = Utf8(pw);
+        SecureZeroMemory(pw.data(), pw.size() * sizeof(wchar_t));
+        w.str(utf8);
+        SecureZeroMemory(utf8.data(), utf8.size());
+    }
+    ToolConnection t;
+    std::string reply;
+    if (!ConnectTool(t, setPassword ? "set-password" : "start-seat") || !Request(t, w.data(), MsgType::Ack, reply)) return 1;
+    Reader r(reply);
+    printf("%s\n", r.str().c_str());
+    return 0;
+}
+
 int RunGetConfig()
 {
     ToolConnection t;
@@ -283,6 +335,8 @@ void Usage()
            "  --status     show the running service's status\n"
            "  --get        print the active config\n"
            "  --drivers    driver state pushed by the policy engine, with live counters\n"
+           "  --set-password N  store seat N's account password (prompted; LSA secret; elevated)\n"
+           "  --start-seat N    start seat N's session now (elevated; normally automatic)\n"
            "  --apply F    make config file F the active config\n"
            "  --install    install and start as a Windows service (admin)\n"
            "  --uninstall  stop and remove the Windows service (admin)\n", kBuildVersion);
@@ -297,6 +351,8 @@ int wmain(int argc, wchar_t** argv)
     if (arg == L"--status") return RunStatus();
     if (arg == L"--get") return RunGetConfig();
     if (arg == L"--drivers") return RunDrivers();
+    if (arg == L"--set-password" && argc > 2) return RunSeatCommand(true, argv[2]);
+    if (arg == L"--start-seat" && argc > 2) return RunSeatCommand(false, argv[2]);
     if (arg == L"--apply" && argc > 2) return RunApply(argv[2]);
     if (arg == L"--install") return Install();
     if (arg == L"--uninstall") return Uninstall();

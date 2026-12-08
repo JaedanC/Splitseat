@@ -42,6 +42,8 @@ inline constexpr uint32_t kMaxMessageBytes = 4u << 20;
 // only answers its requests when the client process is termsrv's.
 enum class ClientRole : uint8_t { Unknown = 0, Frontend = 1, Agent = 2, Tool = 3, Provider = 4 };
 
+enum class SeatSessionEventKind : uint8_t { LoggedOn = 1, Closed = 2, Failed = 3 };
+
 enum class MsgType : uint16_t {
     // client -> service
     Hello = 1,        // u32 protocolVersion, u8 ClientRole, str clientName
@@ -53,10 +55,16 @@ enum class MsgType : uint16_t {
     // Provider only, at NotifySessionId (before termsrv asks for input handles): make seat
     // u8 seat's virtual keyboard/mouse the input of session u32 session.  -> SeatInputReply
     SeatInputRequest = 40, // u8 seat, u32 session
+    // Provider only: u8 seat, u32 session, u8 SeatSessionEventKind
+    SeatSessionEvent = 41,
+    // Tools (elevated administrators only):
+    SetSeatPassword = 32, // u8 seat, str password (stored as an LSA secret; empty = forget)  -> Ack or Error
+    StartSeat = 33,       // u8 seat: start the seat's session now                           -> Ack or Error
 
     // service -> client
     Welcome = 100,    // u32 protocolVersion, str serviceBuild, u8 consoleMode, u32 serviceSession, str configPath
     Error = 101,      // str message
+    Ack = 102,        // str message (a tool request succeeded)
     Config = 110,     // u64 revision, str configText  (sent on GetConfig and to every frontend when it changes)
     Agents = 120,     // u32 count, then per agent: u32 session, u32 pid, u64 msSinceReport, u8 hasSnapshot, [Snapshot]
     Status = 130,     // u64 configRevision, u32 frontends, u32 agents, then per agent: u32 session, u32 pid, str user, u64 msSinceReport
@@ -64,6 +72,9 @@ enum class MsgType : uint16_t {
     // u8 ok, u64 keyboard, u64 mouse, str error. The handles are already in the requesting
     // process (read handles opened from kernel mode); it owns them (GetInputHandles).
     SeatInputReply = 150,
+    // service -> provider: raise a connection that signs the seat's account in to a new session.
+    // u8 seat, str user, str domain, str password (sent only to termsrv's provider; never logged)
+    StartSeatSession = 160,
 };
 
 } // namespace multiseat

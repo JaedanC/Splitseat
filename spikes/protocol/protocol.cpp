@@ -21,6 +21,7 @@
 
 #include <multiseat/pipe.h>
 #include <multiseat/protocol.h>
+#include <multiseat/strings.h>
 #include <multiseat/wire.h>
 
 #include <atomic>
@@ -213,6 +214,51 @@ static std::wstring CollectionPdoPath(const wchar_t* tag)
     return result;
 }
 
+// ------------------------------------------------------------------ logon messages
+// LogonUI in the session routes statuses, message boxes and logon errors to the protocol
+// (they would go to the RDP client). The client-Windows "Another user is signed in ... sign in
+// anyway?" question is the one a seat must answer itself.
+static const char* ResponseName(WRDS_LOGON_ERROR_REDIRECTOR_RESPONSE r)
+{
+    switch (r) {
+    case WRDS_LOGON_ERR_NOT_HANDLED: return "NOT_HANDLED";
+    case WRDS_LOGON_ERR_HANDLED_SHOW: return "HANDLED_SHOW";
+    case WRDS_LOGON_ERR_HANDLED_DONT_SHOW: return "HANDLED_DONT_SHOW";
+    case WRDS_LOGON_ERR_HANDLED_DONT_SHOW_START_OVER: return "HANDLED_DONT_SHOW_START_OVER";
+    default: return "INVALID";
+    }
+}
+
+class LogonRedirector final : public ComObject<LogonRedirector, IWRdsProtocolLogonErrorRedirector> {
+public:
+    static constexpr const char* kName = "LogonRedirector";
+    explicit LogonRedirector(ULONG n) : n_(n) {}
+    STDMETHODIMP OnBeginPainting() override { Log("#%lu Logon: OnBeginPainting", n_); return S_OK; }
+    STDMETHODIMP RedirectStatus(LPCWSTR message, WRDS_LOGON_ERROR_REDIRECTOR_RESPONSE* r) override
+    {
+        *r = WRDS_LOGON_ERR_NOT_HANDLED;
+        Log("#%lu Logon: status '%s' -> %s", n_, Narrow(message).c_str(), ResponseName(*r));
+        return S_OK;
+    }
+    STDMETHODIMP RedirectMessage(LPCWSTR caption, LPCWSTR message, UINT type, WRDS_LOGON_ERROR_REDIRECTOR_RESPONSE* r) override
+    {
+        *r = (WRDS_LOGON_ERROR_REDIRECTOR_RESPONSE)RegDword(L"SpikeRedirectResponse", WRDS_LOGON_ERR_NOT_HANDLED);
+        Log("#%lu Logon: message '%s' / '%s' (type 0x%x) -> %s", n_, Narrow(caption).c_str(), Narrow(message).c_str(), type, ResponseName(*r));
+        return S_OK;
+    }
+    STDMETHODIMP RedirectLogonError(LONG status, LONG substatus, LPCWSTR caption, LPCWSTR message, UINT type,
+                                    WRDS_LOGON_ERROR_REDIRECTOR_RESPONSE* r) override
+    {
+        *r = WRDS_LOGON_ERR_NOT_HANDLED;
+        Log("#%lu Logon: error 0x%08lx/0x%08lx '%s' / '%s' (type 0x%x) -> %s", n_, status, substatus, Narrow(caption).c_str(),
+            Narrow(message).c_str(), type, ResponseName(*r));
+        return S_OK;
+    }
+
+private:
+    ULONG n_;
+};
+
 // ------------------------------------------------------------------ licensing
 // We stand in for the RDP client in the licensing exchange. termsrv sends licence
 // messages (SendClientLicense) and may ask for the client's reply (RequestClientLicense).
@@ -263,14 +309,42 @@ class Connection final : public ComObject<Connection, IWRdsProtocolConnection, I
 public:
     static constexpr const char* kName = "Connection";
     explicit Connection(ULONG n) : n_(n) { Log("Connection #%lu created", n_); }
-    ~Connection() override { Log("Connection #%lu destroyed", n_); }
+    ~Connection() override
+    {
+        SecureZeroMemory(password_, sizeof(password_));
+        Log("Connection #%lu destroyed", n_);
+    }
 
     IWRdsProtocolConnectionCallback* callback = nullptr;
 
+    // A connection the service asked for (StartSeatSession): the seat and its account.
+    void SetSeat(int seat, const std::wstring& user, const std::wstring& domain, const std::wstring& password)
+    {
+        seat_ = seat;
+        wcsncpy_s(user_, user.c_str(), _TRUNCATE);
+        wcsncpy_s(domain_, domain.c_str(), _TRUNCATE);
+        wcsncpy_s(password_, password.c_str(), _TRUNCATE);
+        hasCreds_ = true;
+    }
+    bool FillCredentials(WCHAR (&user)[WTS_USERNAME_LENGTH + 1], WCHAR (&domain)[WTS_DOMAIN_LENGTH + 1],
+                         WCHAR (&password)[WTS_PASSWORD_LENGTH + 1])
+    {
+        if (hasCreds_) {
+            wcsncpy_s(user, user_, _TRUNCATE);
+            wcsncpy_s(domain, domain_, _TRUNCATE);
+            wcsncpy_s(password, password_, _TRUNCATE);
+            return true;
+        }
+        if (!LoadCredential(user, password)) return false; // spike: spike.ps1 setcred
+        wcsncpy_s(domain, L".", _TRUNCATE);
+        return true;
+    }
+    int Seat() const { return seat_ >= 0 ? seat_ : (int)RegDword(L"SpikeSeat", 0) - 1; }
+
     STDMETHODIMP GetLogonErrorRedirector(IWRdsProtocolLogonErrorRedirector** pp) override
     {
-        *pp = nullptr;
-        Log("#%lu GetLogonErrorRedirector -> S_OK (none)", n_);
+        *pp = new LogonRedirector(n_);
+        Log("#%lu GetLogonErrorRedirector -> spike redirector", n_);
         return S_OK;
     }
     STDMETHODIMP AcceptConnection() override { Log("#%lu AcceptConnection", n_); return S_OK; }
@@ -280,8 +354,7 @@ public:
         ZeroMemory(d, sizeof(*d));
         d->fEnableWindowsKey = TRUE;
         // Stored seat credentials: auto-logon. None: the session shows LogonUI.
-        d->fInheritAutoLogon = LoadCredential(d->UserName, d->Password);
-        if (d->fInheritAutoLogon) wcsncpy_s(d->Domain, L".", _TRUNCATE);
+        d->fInheritAutoLogon = FillCredentials(d->UserName, d->Domain, d->Password);
         Log("#%lu   auto-logon: %s", n_, d->fInheritAutoLogon ? Narrow(d->UserName).c_str() : "no (no stored credentials)");
         d->fInheritInitialProgram = FALSE;
         d->fMouse = TRUE;
@@ -308,11 +381,10 @@ public:
     STDMETHODIMP GetUserCredentials(WRDS_USER_CREDENTIAL* c) override
     {
         ZeroMemory(c, sizeof(*c));
-        if (!LoadCredential(c->UserName, c->Password)) {
+        if (!FillCredentials(c->UserName, c->Domain, c->Password)) {
             Log("#%lu GetUserCredentials -> E_NOTIMPL (no stored credentials)", n_);
             return E_NOTIMPL;
         }
-        wcsncpy_s(c->Domain, L".", _TRUNCATE);
         Log("#%lu GetUserCredentials -> %s", n_, Narrow(c->UserName).c_str());
         return S_OK;
     }
@@ -330,7 +402,8 @@ public:
     STDMETHODIMP NotifySessionId(WRDS_SESSION_ID* s, HANDLE_PTR h) override
     {
         Log("#%lu NotifySessionId: SESSION %lu (guid %s, handle %p)", n_, s->SessionId, GuidText(s->SessionUniqueGuid).c_str(), (void*)h);
-        if (const DWORD seat = RegDword(L"SpikeSeat", 0)) RequestSeatInput(seat - 1, s->SessionId);
+        session_ = s->SessionId;
+        if (Seat() >= 0) RequestSeatInput((DWORD)Seat(), s->SessionId);
         return S_OK;
     }
 
@@ -369,6 +442,10 @@ public:
         Log("#%lu   seat input: no answer from MultiseatService", n_);
     }
     HANDLE_PTR seatKeyboard_ = 0, seatMouse_ = 0;
+    int seat_ = -1;
+    ULONG session_ = 0;
+    bool hasCreds_ = false, loggedOn_ = false;
+    WCHAR user_[WTS_USERNAME_LENGTH + 1] = {}, domain_[WTS_DOMAIN_LENGTH + 1] = {}, password_[WTS_PASSWORD_LENGTH + 1] = {};
     // RDP returns read handles on per-session Keyboard/Mouse-class stacks (terminpt + kbdclass);
     // win32k reads KEYBOARD/MOUSE_INPUT_DATA from them. Experiment: hand the session a seat's
     // own virtual keyboard/mouse instead (device paths in SpikeKeyboardDevice / SpikeMouseDevice,
@@ -450,6 +527,9 @@ public:
     STDMETHODIMP LogonNotify(HANDLE_PTR, WCHAR* user, WCHAR* domain, WRDS_SESSION_ID* s, PWRDS_CONNECTION_SETTINGS) override
     {
         Log("#%lu LogonNotify: %s\\%s signed in to session %lu", n_, Narrow(domain).c_str(), Narrow(user).c_str(), s ? s->SessionId : ~0ul);
+        loggedOn_ = true;
+        SecureZeroMemory(password_, sizeof(password_)); // signed in: not needed any more
+        if (seat_ >= 0) SendSeatEvent(seat_, s ? s->SessionId : session_, multiseat::SeatSessionEventKind::LoggedOn);
         return S_OK;
     }
     STDMETHODIMP PreDisconnect(ULONG reason) override { Log("#%lu PreDisconnect(reason %lu)", n_, reason); return S_OK; }
@@ -457,8 +537,38 @@ public:
     STDMETHODIMP Close() override
     {
         Log("#%lu Close", n_);
+        if (seat_ >= 0)
+            SendSeatEvent(seat_, session_, loggedOn_ ? multiseat::SeatSessionEventKind::Closed : multiseat::SeatSessionEventKind::Failed);
+        seat_ = -1; // once
         if (callback) { callback->Release(); callback = nullptr; }
         return S_OK;
+    }
+
+    // Tell the service, off termsrv's thread (a pipe round trip must not hold up the logon).
+    static void SendSeatEvent(int seat, ULONG session, multiseat::SeatSessionEventKind kind)
+    {
+        struct Ev { int seat; ULONG session; multiseat::SeatSessionEventKind kind; };
+        auto* ev = new Ev{ seat, session, kind };
+        HANDLE t = CreateThread(nullptr, 0, [](void* p) -> DWORD {
+            std::unique_ptr<Ev> e(static_cast<Ev*>(p));
+            DWORD err = 0;
+            auto ch = multiseat::PipeChannel::Connect(multiseat::kServicePipeName, &err);
+            if (!ch) { Log("Seat event: cannot reach MultiseatService (error %lu)", err); return 0; }
+            multiseat::Writer hello(multiseat::MsgType::Hello);
+            hello.u32(multiseat::kProtocolVersion);
+            hello.u8((uint8_t)multiseat::ClientRole::Provider);
+            hello.str("termsrv protocol provider");
+            multiseat::Writer w(multiseat::MsgType::SeatSessionEvent);
+            w.u8((uint8_t)e->seat);
+            w.u32(e->session);
+            w.u8((uint8_t)e->kind);
+            ch->Write(hello.data());
+            ch->Write(w.data());
+            std::string welcome;
+            ch->Read(welcome, nullptr, 2000); // let the service read both before we close
+            return 0;
+        }, ev, 0, nullptr);
+        if (t) CloseHandle(t); else delete ev;
     }
     STDMETHODIMP GetProtocolStatus(WRDS_PROTOCOL_STATUS* st) override
     {
@@ -558,6 +668,12 @@ public:
         AddRef(); // held by the thread
         thread_ = CreateThread(nullptr, 0, [](void* p) -> DWORD { static_cast<Listener*>(p)->Run(); static_cast<Listener*>(p)->Release(); return 0; },
                                this, 0, nullptr);
+        AddRef(); // held by the control thread
+        controlThread_ = CreateThread(nullptr, 0, [](void* p) -> DWORD {
+            static_cast<Listener*>(p)->ControlLoop();
+            static_cast<Listener*>(p)->Release();
+            return 0;
+        }, this, 0, nullptr);
         return S_OK;
     }
     STDMETHODIMP StopListen() override
@@ -566,6 +682,9 @@ public:
         Log("Listener::StopListen");
         SetEvent(stop_);
         if (thread_ && GetThreadId(thread_) != GetCurrentThreadId()) WaitForSingleObject(thread_, 5000);
+        if (controlThread_ && GetThreadId(controlThread_) != GetCurrentThreadId()) WaitForSingleObject(controlThread_, 5000);
+        if (controlThread_) CloseHandle(controlThread_);
+        controlThread_ = nullptr;
         CloseHandle(thread_);
         CloseHandle(stop_);
         CloseHandle(connectEvent_);
@@ -576,65 +695,119 @@ public:
     }
 
 private:
+    // Raise one connection: termsrv creates a session and signs the account in. seat < 0: spike
+    // trigger (credentials from spike.ps1 setcred, seat from SpikeSeat).
+    void Raise(int seat, const std::wstring& user, const std::wstring& domain, const std::wstring& password)
+    {
+        std::lock_guard<std::mutex> lock(raiseMu_);
+        if (!callback_) return;
+        auto* conn = new Connection(++count_);
+        if (seat >= 0) conn->SetSeat(seat, user, domain, password);
+        WRDS_CONNECTION_SETTINGS settings{};
+        settings.WRdsConnectionSettingLevel = WRDS_CONNECTION_SETTING_LEVEL_1;
+        {
+            auto& c = settings.WRdsConnectionSetting.WRdsConnectionSettings1;
+            c.fMouse = TRUE;
+            c.fEnableWindowsKey = TRUE;
+            c.ColorDepth = 32;
+            c.HRes = 1024;
+            c.VRes = 768;
+            c.KeyboardLayout = 0x409;
+            c.ProtocolType = (USHORT)RegDword(L"SpikeProtocolType", WTS_PROTOCOL_TYPE_RDP);
+            wcsncpy_s(c.ProtocolName, L"MSEAT", _TRUNCATE);
+            wcsncpy_s(c.ClientName, L"MULTISEAT-SEAT", _TRUNCATE);
+            c.WRdsListenerSettings.WRdsListenerSettingLevel = WRDS_LISTENER_SETTING_LEVEL_1;
+            c.WRdsListenerSettings.WRdsListenerSetting.WRdsListenerSettings1.MaxProtocolListenerConnectionCount = ULONG_MAX;
+            ListenerSecurity(c.WRdsListenerSettings.WRdsListenerSetting.WRdsListenerSettings1);
+        }
+        IWRdsProtocolConnectionCallback* cb = nullptr;
+        Log("Raising connection #%lu (seat %d): OnConnected...", count_, seat + 1);
+        HRESULT hr = callback_->OnConnected(conn, &settings, &cb);
+        Log("OnConnected -> 0x%08lx, callback %p", hr, (void*)cb);
+        if (SUCCEEDED(hr) && cb) {
+            conn->callback = cb;
+            hr = cb->OnReady();
+            Log("OnReady -> 0x%08lx", hr);
+            if (last_) last_->Release();
+            last_ = conn;
+        } else {
+            if (seat >= 0) Connection::SendSeatEvent(seat, 0, multiseat::SeatSessionEventKind::Failed);
+            conn->Release();
+        }
+    }
+
+    // Spike triggers (named events).
     void Run()
     {
-        // termsrv calls into us from COM; our own thread joins the MTA to call back.
-        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        ULONG count = 0;
-        Connection* last = nullptr;
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED); // our thread calls back into termsrv
         for (;;) {
             HANDLE waits[3] = { stop_, connectEvent_, disconnectEvent_ };
             const DWORD w = WaitForMultipleObjects(3, waits, FALSE, INFINITE);
             if (w == WAIT_OBJECT_0 + 1) {
-                auto* conn = new Connection(++count);
-                WRDS_CONNECTION_SETTINGS settings{};
-                settings.WRdsConnectionSettingLevel = WRDS_CONNECTION_SETTING_LEVEL_1;
-                {
-                    auto& c = settings.WRdsConnectionSetting.WRdsConnectionSettings1;
-                    c.fMouse = TRUE;
-                    c.fEnableWindowsKey = TRUE;
-                    c.ColorDepth = 32;
-                    c.HRes = 1024;
-                    c.VRes = 768;
-                    c.KeyboardLayout = 0x409;
-                    c.ProtocolType = (USHORT)RegDword(L"SpikeProtocolType", WTS_PROTOCOL_TYPE_RDP);
-                    wcsncpy_s(c.ProtocolName, L"MSEAT", _TRUNCATE);
-                    wcsncpy_s(c.ClientName, L"MULTISEAT-SEAT", _TRUNCATE);
-                    c.WRdsListenerSettings.WRdsListenerSettingLevel = WRDS_LISTENER_SETTING_LEVEL_1;
-                    c.WRdsListenerSettings.WRdsListenerSetting.WRdsListenerSettings1.MaxProtocolListenerConnectionCount = ULONG_MAX;
-                    ListenerSecurity(c.WRdsListenerSettings.WRdsListenerSetting.WRdsListenerSettings1);
-                }
-                IWRdsProtocolConnectionCallback* cb = nullptr;
-                Log("Raising connection #%lu: OnConnected...", count);
-                HRESULT hr = callback_->OnConnected(conn, &settings, &cb);
-                Log("OnConnected -> 0x%08lx, callback %p", hr, (void*)cb);
-                if (SUCCEEDED(hr) && cb) {
-                    conn->callback = cb;
-                    ULONG id = 0;
-                    if (SUCCEEDED(cb->GetConnectionId(&id))) Log("  connection id %lu", id);
-                    hr = cb->OnReady();
-                    Log("OnReady -> 0x%08lx", hr);
-                    if (last) last->Release();
-                    last = conn;
-                } else {
-                    conn->Release();
-                }
+                Raise(-1, L"", L"", L"");
             } else if (w == WAIT_OBJECT_0 + 2) {
-                if (last && last->callback) {
+                std::lock_guard<std::mutex> lock(raiseMu_);
+                if (last_ && last_->callback) {
                     Log("Breaking the last connection: BrokenConnection...");
-                    const HRESULT hr = last->callback->BrokenConnection(0, 0);
-                    Log("BrokenConnection -> 0x%08lx", hr);
+                    Log("BrokenConnection -> 0x%08lx", last_->callback->BrokenConnection(0, 0));
                 }
             } else {
                 break;
             }
         }
-        if (last) last->Release();
+        std::lock_guard<std::mutex> lock(raiseMu_);
+        if (last_) { last_->Release(); last_ = nullptr; }
+        CoUninitialize();
+    }
+
+    // Control connection to MultiseatService: it sends StartSeatSession for seats to sign in.
+    void ControlLoop()
+    {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        bool reported = false;
+        while (WaitForSingleObject(stop_, 0) == WAIT_TIMEOUT) {
+            DWORD err = 0;
+            auto ch = multiseat::PipeChannel::Connect(multiseat::kServicePipeName, &err);
+            if (!ch) {
+                if (!reported) Log("Control: MultiseatService not reachable (error %lu); retrying", err);
+                reported = true;
+                WaitForSingleObject(stop_, 3000);
+                continue;
+            }
+            multiseat::Writer hello(multiseat::MsgType::Hello);
+            hello.u32(multiseat::kProtocolVersion);
+            hello.u8((uint8_t)multiseat::ClientRole::Provider);
+            hello.str("termsrv provider control");
+            if (!ch->Write(hello.data())) continue;
+            Log("Control: connected to MultiseatService");
+            reported = false;
+            std::string msg;
+            while (ch->Read(msg, stop_)) {
+                multiseat::Reader r(msg);
+                if (r.type() != multiseat::MsgType::StartSeatSession) continue;
+                const int seat = r.u8();
+                const std::wstring user = Wide(r.str()), domain = Wide(r.str());
+                std::string pw = r.str();
+                std::wstring password = Wide(pw);
+                SecureZeroMemory(pw.data(), pw.size());
+                SecureZeroMemory(msg.data(), msg.size());
+                if (r.good()) {
+                    Log("Control: start seat %d session for %s\\%s", seat + 1, Narrow(domain.c_str()).c_str(), Narrow(user.c_str()).c_str());
+                    Raise(seat, user, domain, password);
+                }
+                if (!password.empty()) SecureZeroMemory(password.data(), password.size() * sizeof(wchar_t));
+            }
+            Log("Control: connection to MultiseatService closed");
+        }
         CoUninitialize();
     }
 
     std::wstring name_;
     IWRdsProtocolListenerCallback* callback_ = nullptr;
+    std::mutex raiseMu_;
+    ULONG count_ = 0;
+    Connection* last_ = nullptr;
+    HANDLE controlThread_ = nullptr;
     HANDLE thread_ = nullptr, stop_ = nullptr, connectEvent_ = nullptr, disconnectEvent_ = nullptr;
 };
 
