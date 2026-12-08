@@ -14,14 +14,15 @@
 #   .\tools\vm.ps1 restore <name>          revert to a checkpoint (the VM restarts from it)
 #
 # Requirements: the VM's OpenSSH server with the key ~/.ssh/multiseatvm.key, the host user
-# in "Hyper-V Administrators" (for ip/checkpoint/restore), and a user signed in on the VM
-# console for 'session' and 'shot'.
+# in "Hyper-V Administrators" (for ip/checkpoint/restore), and -DesktopUser signed in on the VM
+# console for 'session' and 'shot' (elevated tasks: they can use the SSH user's files).
 param(
     [Parameter(Position = 0, Mandatory)] [ValidateSet('ip', 'sync', 'build', 'run', 'session', 'shot', 'checkpoint', 'restore')] [string]$Command,
     [Parameter(Position = 1, ValueFromRemainingArguments)] [string[]]$Rest,
     [string]$VMName = 'MultiseatVM',
     [string]$SshAlias = 'multiseatvm',
-    [string]$VMUser = 'jaeca',
+    [string]$VMUser = 'jaeca',              # SSH account (owns the repo clone and scratch files)
+    [string]$DesktopUser = 'MultiseatAdmin', # account signed in on the VM console (auto-logon)
     [string]$VMRepo = 'C:\Users\jaeca\Projects\Multiseat-Claude',
     [string]$Out = "$env:TEMP\multiseat_vm_desktop.png",
     [string]$Activate,   # shot: bring the window whose title starts with this to the front first
@@ -52,7 +53,7 @@ function Start-InSession([string]$exe, [string]$arguments, [string]$taskName) {
     $workDir = if ([IO.Path]::IsPathRooted($exe)) { Split-Path $exe -Parent } else { $VMRepo }
     $argPart = if ($arguments) { "-Argument '$($arguments -replace "'", "''")'" } else { '' }
     Invoke-VM @"
-`$p = New-ScheduledTaskPrincipal -UserId '$VMUser' -LogonType Interactive -RunLevel Highest
+`$p = New-ScheduledTaskPrincipal -UserId '$DesktopUser' -LogonType Interactive -RunLevel Highest
 `$a = New-ScheduledTaskAction -Execute '$exe' $argPart -WorkingDirectory '$workDir'
 Register-ScheduledTask -TaskName '$taskName' -Action `$a -Principal `$p -Force | Out-Null
 Start-ScheduledTask -TaskName '$taskName'
