@@ -1,26 +1,48 @@
-# Does injected input reach a protocol-provider session? (VM research helper, run as SYSTEM.)
-# Starts Notepad on the target session's desktop, types into it with SendInput (SendKeys),
-# and reads the text back through UI Automation. Result: C:\ProgramData\Multiseat\spike\input.txt
-param([int]$Session = 2, [string]$Desktop = 'default', [string]$Text = 'typed into seat 2 via SendInput')
+# Does input reach a session? (VM research helper, run as SYSTEM via a scheduled task.)
+# Starts a small window with a text box in the target session, focuses it and records:
+#   - the text that arrived (keyboard input reaching the focused window)
+#   - the session's cursor position and GetLastInputInfo before/after (any input reaching the
+#     session's raw input thread, independent of which window is in the foreground)
+# Without -NoInject it types $Text itself with SendInput (SendKeys).
+param([int]$Session = 2, [string]$Desktop = 'default', [string]$Text = 'typed via SendInput',
+      [int]$Seconds = 2, [switch]$NoInject, [string]$Out = 'C:\ProgramData\Multiseat\spike\input.txt')
 $ErrorActionPreference = 'Stop'
-$out = 'C:\ProgramData\Multiseat\spike\input.txt'
-$inner = 'C:\ProgramData\Multiseat\spike\input_inner.ps1'
-Set-Content $inner @"
-Add-Type -AssemblyName System.Windows.Forms
-`$form = New-Object Windows.Forms.Form -Property @{ Text = 'Multiseat input probe'; TopMost = `$true; Width = 500; Height = 120 }
-`$box = New-Object Windows.Forms.TextBox -Property @{ Dock = 'Fill' }
-`$form.Controls.Add(`$box)
-`$timer = New-Object Windows.Forms.Timer -Property @{ Interval = 1500 }
-`$step = 0
-`$timer.Add_Tick({
-  `$script:step++
-  if (`$script:step -eq 1) { `$form.Activate(); `$box.Focus() | Out-Null; [System.Windows.Forms.SendKeys]::SendWait('$Text') }
-  else { "focused: `$(`$box.Focused)  text: [`$(`$box.Text)]" | Set-Content '$out'; `$timer.Stop(); `$form.Close() }
-})
-`$form.Add_Shown({ `$timer.Start() })
-[Windows.Forms.Application]::Run(`$form)
+$inner = "$Out.inner.ps1"
+$script = @'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -Namespace P -Name U -ReferencedAssemblies System.Drawing -MemberDefinition @"
+[DllImport("user32.dll")] public static extern bool GetCursorPos(out System.Drawing.Point p);
+[StructLayout(LayoutKind.Sequential)] public struct LII { public uint cbSize; public uint dwTime; }
+[DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LII i);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 "@
-Remove-Item $out -ErrorAction SilentlyContinue
+function Snap {
+    $pt = New-Object System.Drawing.Point; [void][P.U]::GetCursorPos([ref]$pt)
+    $l = New-Object P.U+LII; $l.cbSize = 8; [void][P.U]::GetLastInputInfo([ref]$l)
+    "cursor $($pt.X),$($pt.Y)  lastInput $($l.dwTime)  now $([Environment]::TickCount)"
+}
+$before = Snap
+$form = New-Object Windows.Forms.Form -Property @{ Text = 'Multiseat input probe'; TopMost = $true; Width = 500; Height = 120 }
+$box = New-Object Windows.Forms.TextBox -Property @{ Dock = 'Fill' }
+$form.Controls.Add($box)
+$timer = New-Object Windows.Forms.Timer -Property @{ Interval = 500 }
+$script:ticks = 0
+$timer.Add_Tick({
+    $script:ticks++
+    if ($script:ticks -eq 1) { $form.Activate(); $box.Focus() | Out-Null; __INJECT__ }
+    elseif ($script:ticks -ge __TICKS__) {
+        $fg = [P.U]::GetForegroundWindow() -eq $form.Handle
+        "focused: $($box.Focused)  foreground: $fg  text: [$($box.Text)]`n  before: $before`n  after:  $(Snap)" | Set-Content '__OUT__'
+        $timer.Stop(); $form.Close()
+    }
+})
+$form.Add_Shown({ $timer.Start() })
+[Windows.Forms.Application]::Run($form)
+'@
+$inject = if ($NoInject) { '' } else { "[System.Windows.Forms.SendKeys]::SendWait('$Text')" }
+$script = $script.Replace('__INJECT__', $inject).Replace('__TICKS__', [string][Math]::Max(2, $Seconds * 2)).Replace('__OUT__', $Out)
+Set-Content $inner $script
+Remove-Item $Out -ErrorAction SilentlyContinue
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -43,10 +65,10 @@ public static class SessionLaunch2 {
         var si = new STARTUPINFO(); si.cb = Marshal.SizeOf(si); si.lpDesktop = "winsta0\\" + desktop;
         PROCESS_INFORMATION pi;
         if (!CreateProcessAsUserW(n, null, cmd, IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, null, ref si, out pi)) return "CreateProcessAsUser " + Marshal.GetLastWin32Error();
-        WaitForSingleObject(pi.hProcess, 30000);
+        WaitForSingleObject(pi.hProcess, 120000);
         return "ok";
     }
 }
 '@
 $r = [SessionLaunch2]::Run($Session, $Desktop, "powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File $inner")
-"launch: $r" | Add-Content $out
+"launch: $r" | Add-Content $Out

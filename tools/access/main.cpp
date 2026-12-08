@@ -45,7 +45,7 @@ std::string SessionsText(ULONGLONG mask)
 {
     if (!mask) return "none";
     std::string s;
-    for (int i = 0; i < 64; ++i)
+    for (int i = 0; i < 63; ++i)
         if ((mask >> i) & 1) s += (s.empty() ? "" : ",") + std::to_string(i);
     return s;
 }
@@ -82,6 +82,9 @@ void Usage()
            "  status                          attached devices, counters, policies\n"
            "  allow <device> <sessions>       sessions: 1 | 0,2 | none | any (= no policy)\n"
            "  clear                           remove all policies\n"
+           "  session <device> <n|none>       tag the device with DEVPKEY_Device_SessionId when it is next added\n"
+           "  open-for <pid> <device>         read handle opened from kernel mode, duplicated into <pid>\n"
+           "                                  (prints its value; a seat's input source for termsrv)\n"
            "  <device>: instance ID, or a virtual device tag such as KBD01 / MOU01\n");
 }
 
@@ -104,12 +107,56 @@ int wmain(int argc, wchar_t** argv)
         printf("Filter removed and service marked for deletion; filtered devices keep it until they restart (reboot to unload).\n");
         return 0;
     }
-    if (cmd != L"status" && cmd != L"allow" && cmd != L"clear") { Usage(); return cmd == L"help" ? 0 : 1; }
+    if (cmd != L"status" && cmd != L"allow" && cmd != L"clear" && cmd != L"open-for" && cmd != L"session") { Usage(); return cmd == L"help" ? 0 : 1; }
 
     HANDLE h = OpenControl();
     if (h == INVALID_HANDLE_VALUE) return 1;
     int rc = 0;
     DWORD got = 0;
+    if (cmd == L"session") {
+        // session <device> <n|none>: DEVPKEY_Device_SessionId set when the stack is next added.
+        if (argc < 4) { Usage(); CloseHandle(h); return 1; }
+        const std::wstring instance = ResolveDevice(argv[2]);
+        MSAC_POLICY p{};
+        if (instance.empty() || instance.size() >= MSAC_MAX_ID) rc = 1;
+        else {
+            wcsncpy_s(p.InstanceId, instance.c_str(), _TRUNCATE);
+            p.AllowedSessions = wcscmp(argv[3], L"none") == 0 ? MSAC_NO_SESSION_TAG : (ULONGLONG)_wtoi(argv[3]);
+            rc = DeviceIoControl(h, IOCTL_MSAC_SET_SESSION_TAG, &p, sizeof(p), nullptr, 0, &got, nullptr) ? 0 : 1;
+            if (rc) printf("%s\n", ErrorText("Setting the session tag failed").c_str());
+            else printf("%ls: session tag %ls; applies when the device is next created or restarted.\n", instance.c_str(), argv[3]);
+        }
+        CloseHandle(h);
+        return rc;
+    }
+    if (cmd == L"open-for") {
+        // open-for <pid> <device>: kernel-mode read handle, duplicated into process <pid>; prints its value.
+        if (argc < 4) { Usage(); CloseHandle(h); return 1; }
+        const DWORD pid = (DWORD)_wtoi(argv[2]);
+        const std::wstring instance = ResolveDevice(argv[3]);
+        MSAC_POLICY p{};
+        ULONGLONG mine = 0;
+        HANDLE target = OpenProcess(PROCESS_DUP_HANDLE, FALSE, pid);
+        HANDLE dup = nullptr;
+        if (instance.empty() || instance.size() >= MSAC_MAX_ID) rc = 1;
+        else if (!target) { printf("%s\n", ErrorText("Opening the target process failed").c_str()); rc = 1; }
+        else {
+            wcsncpy_s(p.InstanceId, instance.c_str(), _TRUNCATE);
+            if (!DeviceIoControl(h, IOCTL_MSAC_OPEN_DEVICE, &p, sizeof(p), &mine, sizeof(mine), &got, nullptr)) {
+                printf("%s\n", ErrorText("Opening the device failed").c_str());
+                rc = 1;
+            } else if (!DuplicateHandle(GetCurrentProcess(), (HANDLE)(ULONG_PTR)mine, target, &dup, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) {
+                printf("%s\n", ErrorText("Duplicating the handle failed").c_str());
+                CloseHandle((HANDLE)(ULONG_PTR)mine);
+                rc = 1;
+            } else {
+                printf("%llu\n", (unsigned long long)(ULONG_PTR)dup);
+            }
+        }
+        if (target) CloseHandle(target);
+        CloseHandle(h);
+        return rc;
+    }
     if (cmd == L"status") {
         rc = Status(h);
     } else if (cmd == L"clear") {

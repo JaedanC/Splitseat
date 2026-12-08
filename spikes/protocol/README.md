@@ -62,11 +62,42 @@ Log: `C:\ProgramData\Multiseat\logs\protocol.log`. Requires
    user's session 1. **`tscon 1 /dest:console` then puts session 1 back, and
    both stay Active** (console + `multiseat#0`), checked for several minutes.
    No termsrv patching; the sequence needs a clean replacement for the prompt.
-9. **Input does not reach the provider session yet.** SendInput from a
-   process in session 2 (focused window of its own) delivers nothing, while
-   the same test on the console works (`session_input.ps1`). Our provider
-   returns no `GetInputHandles`; the session's raw input thread apparently
-   needs those handles as its input source.
+9. SendInput from inside a provider session delivers nothing while the
+   provider returns no `GetInputHandles`: the session has no input source.
+11. **What RDP does (RDP shim, `spike.ps1 shim-install`):** `GetInputHandles`
+    returns read handles (`FILE_GENERIC_READ`) on per-session devices that
+    UMBus/terminpt creates: `TERMINPUT_BUS\UMB\...&SESSION<N>KEYBOARD0`
+    (class Keyboard, so kbdclass sits on top) and `...MOUSE0`, each carrying
+    **`DEVPKEY_Device_SessionId = N`**. RDP's `Listener::GetSettings` returns
+    E_NOTIMPL (termsrv then uses the registry's security);
+    `SessionArbitrationEnumeration` returns E_NOTIMPL (termsrv arbitrates).
+12. **Seat input works the same way with Multiseat's own devices.** Recipe:
+    - win32k scopes keyboards/mice by `DEVPKEY_Device_SessionId`: the console
+      stops opening a device tagged for another session. The property is
+      volatile (reset when a device starts; keyboards cannot be disabled), so
+      the **access filter** sets it on the PDO in AddDevice from a tag table
+      (`IOCTL_MSAC_SET_SESSION_TAG`, `MultiseatAccessCtl session`), and the
+      device is recreated after tagging.
+    - kbdclass/mouclass refuse user-mode readers, even SYSTEM. The access
+      filter's `IOCTL_MSAC_OPEN_DEVICE` (`MultiseatAccessCtl open-for <pid>`)
+      opens one of *its* stacks from kernel mode in the caller's context;
+      the handle is duplicated into termsrv's svchost.
+    - `NotifySessionId(N)` arrives before `GetInputHandles`: the provider asks
+      for seat input for session N (spike: `input_helper.ps1`, a SYSTEM
+      script answering through a file; product: the service over the pipe),
+      waits about 3 s while the devices are tagged, recreated and opened, then
+      returns the handles once.
+    - Policy flag `MSAC_POLICY_INCLUDE_KERNEL` (bit 63 of AllowedSessions)
+      makes the filter check kernel-mode opens too, so the console's win32k
+      (csrss) cannot claim a seat device (set by the policy engine).
+    Result (session 10, seat2): text typed on KBD92 arrives in a focused
+    window in session 10, MOU92 moves session 10's cursor, its
+    GetLastInputInfo advances; the console sees none of it.
+13. Pitfall: on the **reconnect** path (termsrv moving a user's disconnected
+    session to a new connection) termsrv's svchost crashed with
+    STATUS_INVALID_HANDLE (strict handle checking) after our handles were
+    handed over: a handle was closed twice. New sessions are fine; reconnect
+    needs care (fresh handles per connection; never reuse values).
 10. Pitfalls hit: an empty listener security descriptor fails `OnConnected`
    with ERROR_UNKNOWN_REVISION (0x80070519); `ProtocolName` is 8 chars max
    (overflowing it crashed termsrv's svchost); termsrv reloads a registered
@@ -78,13 +109,9 @@ properties `PROPERTY_TYPE_GET_FAST_RECONNECT` and three private ones.
 
 ## Open questions (next experiments)
 
-- **Input handles.** What does RDP return from `GetInputHandles`? Plan: a shim
-  provider that wraps `UMRDPProtocolManager` (rdpcorets), forwards every call
-  and logs the handles' object names during a real RDP connection from the
-  host. Hypothesis: kbdclass/mouclass-style handles (termdd channels behind
-  `ROOT\RDP_KBD` / `ROOT\RDP_MOU`). If win32k simply reads
-  KEYBOARD/MOUSE_INPUT_DATA from them, a seat's own virtual keyboard/mouse
-  could feed its session directly.
+- **Input into the product:** move the helper's job into the service (pipe
+  request from the provider at NotifySessionId), pre-seed tags before the
+  seat devices are first created, and make the reconnect path safe (13).
 - **The sign-in prompt.** Find a supported way to avoid it (arbitration
   callbacks, the private QueryProperty GUIDs, logon order) rather than
   pressing Yes and re-attaching the console.
@@ -93,6 +120,8 @@ properties `PROPERTY_TYPE_GET_FAST_RECONNECT` and three private ones.
 - Our own IddCx driver in place of RdpIdd (pixels from session 2 come back
   black through GDI capture; display is the next half).
 
-Helpers (VM, run as SYSTEM via scheduled tasks): `session_shot.ps1` (UI tree /
+Helpers (VM, run as SYSTEM via scheduled tasks): `input_helper.ps1` (tags and
+brokers seat input per session), `broker.ps1`, `open_test.ps1`, `handle_dump.ps1`,
+`device_sds.ps1` / `device_session.ps1` (device properties), `session_shot.ps1` (UI tree /
 capture of another session's desktop, optional `-Click`), `session_input.ps1`
 (injection probe).

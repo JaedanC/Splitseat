@@ -35,11 +35,30 @@
 #define IOCTL_MSAC_SET_POLICY   MSAC_IOCTL(0, FILE_WRITE_ACCESS) /* in MSAC_POLICY                       */
 #define IOCTL_MSAC_CLEAR_POLICY MSAC_IOCTL(1, FILE_WRITE_ACCESS) /* in MSAC_POLICY (InstanceId "" = all) */
 #define IOCTL_MSAC_QUERY        MSAC_IOCTL(2, FILE_READ_ACCESS)  /* out MSAC_STATUS                      */
+/* in MSAC_POLICY (InstanceId of a filtered stack; AllowedSessions ignored), out ULONGLONG handle.
+ * Opens the device for reading from kernel mode (kbdclass/mouclass refuse user-mode readers) and
+ * returns the handle in the caller's process: the seat's input source for its session, handed to
+ * termsrv through the protocol provider (GetInputHandles) like RDP's terminpt handles. */
+#define IOCTL_MSAC_OPEN_DEVICE  MSAC_IOCTL(3, FILE_WRITE_ACCESS)
+/* in MSAC_POLICY with AllowedSessions = a session ID (MSAC_NO_SESSION_TAG removes the tag).
+ * When the stack is added, the filter sets DEVPKEY_Device_SessionId on its PDO, as RDP's
+ * terminpt keyboards/mice carry: win32k scopes keyboards/mice to sessions by it. The
+ * property is volatile and reset when a device starts, so it must be in place before the
+ * device is (re)created. */
+#define IOCTL_MSAC_SET_SESSION_TAG MSAC_IOCTL(4, FILE_WRITE_ACCESS)
+#define MSAC_NO_SESSION_TAG        (~0ull)
 
 typedef struct _MSAC_POLICY {
     WCHAR InstanceId[MSAC_MAX_ID];   /* device instance ID of the attached stack (e.g. the HID collection) */
     ULONGLONG AllowedSessions;       /* bit n: session n may open the device from user mode */
 } MSAC_POLICY;
+
+/* Flag in AllowedSessions (bit 63; session 63 is never a seat): check kernel-mode opens too.
+ * For seat virtual keyboards/mice: kbdclass allows one reader, so the console session's
+ * win32k (which opens every keyboard from kernel mode, in csrss of its session) must not
+ * claim a seat's device; the seat's session gets it through the protocol provider. */
+#define MSAC_POLICY_INCLUDE_KERNEL (1ull << 63)
+#define MSAC_SESSION_MASK          (~MSAC_POLICY_INCLUDE_KERNEL)
 
 typedef struct _MSAC_DEVICE_STATUS {
     WCHAR InstanceId[MSAC_MAX_ID];

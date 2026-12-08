@@ -15,6 +15,9 @@
 #include <wtsprotocol.h>
 #include <wtsapi32.h>
 #include <dpapi.h>
+#include <winternl.h>
+#include <setupapi.h>
+#include <cfgmgr32.h>
 
 #include <atomic>
 #include <cstdio>
@@ -181,6 +184,31 @@ private:
     std::atomic<ULONG> refs_{ 1 };
 };
 
+static std::string HandleInfo(HANDLE_PTR h); // RDP shim section
+
+// \\?\GLOBALROOT path of the PDO of the HID collection whose parent is the vinput node
+// VHF\HID_DEVICE_SYSTEM_VHF\...&<tag> (PDO names change whenever the device is recreated).
+static std::wstring CollectionPdoPath(const wchar_t* tag)
+{
+    const std::wstring suffix = std::wstring(L"&") + tag;
+    HDEVINFO set = SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+    if (set == INVALID_HANDLE_VALUE) return {};
+    std::wstring result;
+    SP_DEVINFO_DATA dev{ sizeof(dev) };
+    for (DWORD i = 0; result.empty() && SetupDiEnumDeviceInfo(set, i, &dev); ++i) {
+        DEVINST parent = 0;
+        wchar_t parentId[MAX_DEVICE_ID_LEN] = {};
+        if (CM_Get_Parent(&parent, dev.DevInst, 0) != CR_SUCCESS || CM_Get_Device_IDW(parent, parentId, MAX_DEVICE_ID_LEN, 0) != CR_SUCCESS) continue;
+        const size_t n = wcslen(parentId);
+        if (wcsncmp(parentId, L"VHF\\", 4) != 0 || n < suffix.size() || _wcsicmp(parentId + n - suffix.size(), suffix.c_str()) != 0) continue;
+        wchar_t pdo[256] = {};
+        if (SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_PHYSICAL_DEVICE_OBJECT_NAME, nullptr, (BYTE*)pdo, sizeof(pdo), nullptr))
+            result = std::wstring(LR"(\\?\GLOBALROOT)") + pdo;
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return result;
+}
+
 // ------------------------------------------------------------------ licensing
 // We stand in for the RDP client in the licensing exchange. termsrv sends licence
 // messages (SendClientLicense) and may ask for the client's reply (RequestClientLicense).
@@ -298,12 +326,98 @@ public:
     STDMETHODIMP NotifySessionId(WRDS_SESSION_ID* s, HANDLE_PTR h) override
     {
         Log("#%lu NotifySessionId: SESSION %lu (guid %s, handle %p)", n_, s->SessionId, GuidText(s->SessionUniqueGuid).c_str(), (void*)h);
+        if (RegDword(L"SpikeInputHelper", 0)) RequestSeatInput(s->SessionId);
         return S_OK;
     }
+
+    // Spike stand-in for asking the service: the session ID is known now, before GetInputHandles.
+    // A SYSTEM helper (input_helper.ps1) tags the seat's devices with the session, recreates them,
+    // opens them from kernel mode into this process and answers with the handle values.
+    void RequestSeatInput(ULONG session)
+    {
+        const wchar_t* req = LR"(C:\ProgramData\Multiseat\logs\input_request.txt)";
+        const wchar_t* resp = LR"(C:\ProgramData\Multiseat\logs\input_response.txt)";
+        DeleteFileW(resp);
+        char text[64];
+        const int n = snprintf(text, sizeof(text), "%lu %lu", session, GetCurrentProcessId());
+        HANDLE f = CreateFileW(req, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        if (f == INVALID_HANDLE_VALUE) { Log("#%lu   input request: cannot write: error %lu", n_, GetLastError()); return; }
+        DWORD w;
+        WriteFile(f, text, (DWORD)n, &w, nullptr);
+        CloseHandle(f);
+        Log("#%lu   input request for session %lu sent; waiting for the helper", n_, session);
+        for (int i = 0; i < 200; ++i) { // 20 s
+            Sleep(100);
+            f = CreateFileW(resp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (f == INVALID_HANDLE_VALUE) continue;
+            char buf[128] = {};
+            DWORD got = 0;
+            ReadFile(f, buf, sizeof(buf) - 1, &got, nullptr);
+            CloseHandle(f);
+            unsigned long long k = 0, m = 0;
+            if (sscanf_s(buf, "%llu %llu", &k, &m) == 2) {
+                seatKeyboard_ = (HANDLE_PTR)k;
+                seatMouse_ = (HANDLE_PTR)m;
+                DeleteFileW(resp);
+                Log("#%lu   helper answered after %d ms: keyboard %s, mouse %s", n_, (i + 1) * 100, HandleInfo(seatKeyboard_).c_str(),
+                    HandleInfo(seatMouse_).c_str());
+                return;
+            }
+        }
+        Log("#%lu   input helper did not answer", n_);
+    }
+    HANDLE_PTR seatKeyboard_ = 0, seatMouse_ = 0;
+    // RDP returns read handles on per-session Keyboard/Mouse-class stacks (terminpt + kbdclass);
+    // win32k reads KEYBOARD/MOUSE_INPUT_DATA from them. Experiment: hand the session a seat's
+    // own virtual keyboard/mouse instead (device paths in SpikeKeyboardDevice / SpikeMouseDevice,
+    // e.g. \\?\GLOBALROOT\Device\0000002a = the HID collection PDO of KBD92).
     STDMETHODIMP GetInputHandles(HANDLE_PTR* kbd, HANDLE_PTR* mouse, HANDLE_PTR* beep) override
     {
         *kbd = *mouse = *beep = 0;
-        Log("#%lu GetInputHandles -> none", n_);
+        auto open = [&](const wchar_t* value, const char* what) -> HANDLE_PTR {
+            // A handle a SYSTEM broker already put into this process (MultiseatAccessCtl open-for):
+            // kbdclass/mouclass only accept readers opened from kernel mode. One use each.
+            const std::wstring handleValue = std::wstring(value) + L"Handle";
+            ULONGLONG brokered = 0;
+            DWORD hsize = sizeof(brokered);
+            if (RegGetValueW(HKEY_LOCAL_MACHINE, kWinStationKey, handleValue.c_str(), RRF_RT_QWORD, nullptr, &brokered, &hsize) == ERROR_SUCCESS && brokered) {
+                HKEY k;
+                if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kWinStationKey, 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
+                    RegDeleteValueW(k, handleValue.c_str());
+                    RegCloseKey(k);
+                }
+                Log("#%lu   %s: brokered %s", n_, what, HandleInfo((HANDLE_PTR)brokered).c_str());
+                return (HANDLE_PTR)brokered;
+            }
+            wchar_t tag[64] = {};
+            DWORD size = sizeof(tag);
+            if (RegGetValueW(HKEY_LOCAL_MACHINE, kWinStationKey, value, RRF_RT_REG_SZ, nullptr, tag, &size) != ERROR_SUCCESS || !tag[0]) {
+                Log("#%lu   %s: none configured", n_, what);
+                return 0;
+            }
+            const std::wstring path = CollectionPdoPath(tag);
+            if (path.empty()) {
+                Log("#%lu   %s: no HID collection under a VHF node ending '&%s'", n_, what, Narrow(tag).c_str());
+                return 0;
+            }
+            HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h == INVALID_HANDLE_VALUE) {
+                Log("#%lu   %s: cannot open %s: error %lu", n_, what, Narrow(path.c_str()).c_str(), GetLastError());
+                return 0;
+            }
+            Log("#%lu   %s: %s", n_, what, HandleInfo((HANDLE_PTR)h).c_str());
+            return (HANDLE_PTR)h;
+        };
+        if (seatKeyboard_ || seatMouse_) { // from the input helper; handed over exactly once
+            *kbd = seatKeyboard_;
+            *mouse = seatMouse_;
+            seatKeyboard_ = seatMouse_ = 0;
+            Log("#%lu GetInputHandles -> seat keyboard %p, mouse %p (helper)", n_, (void*)*kbd, (void*)*mouse);
+            return S_OK;
+        }
+        *kbd = open(L"SpikeKeyboardDevice", "keyboard");
+        *mouse = open(L"SpikeMouseDevice", "mouse");
+        Log("#%lu GetInputHandles -> keyboard %p, mouse %p", n_, (void*)*kbd, (void*)*mouse);
         return S_OK;
     }
     STDMETHODIMP GetVideoHandle(HANDLE_PTR* video) override
@@ -320,10 +434,16 @@ public:
     }
     STDMETHODIMP SessionArbitrationEnumeration(HANDLE_PTR, BOOL singlePerUser, ULONG*, ULONG* count) override
     {
-        Log("#%lu SessionArbitrationEnumeration(singleSessionPerUser=%d, capacity %lu) -> 0 (always a new session)", n_, singlePerUser,
+        // RDP's provider returns E_NOTIMPL and lets termsrv arbitrate (reconnect the user's
+        // disconnected session when single-session-per-user is on). SpikeNewSessionAlways=1: 0 sessions.
+        if (RegDword(L"SpikeNewSessionAlways", 0)) {
+            Log("#%lu SessionArbitrationEnumeration(singleSessionPerUser=%d) -> 0 (always a new session)", n_, singlePerUser);
+            if (count) *count = 0;
+            return S_OK;
+        }
+        Log("#%lu SessionArbitrationEnumeration(singleSessionPerUser=%d, capacity %lu) -> E_NOTIMPL (termsrv arbitrates)", n_, singlePerUser,
             count ? *count : 0);
-        if (count) *count = 0;
-        return S_OK;
+        return E_NOTIMPL;
     }
     STDMETHODIMP LogonNotify(HANDLE_PTR, WCHAR* user, WCHAR* domain, WRDS_SESSION_ID* s, PWRDS_CONNECTION_SETTINGS) override
     {
@@ -554,7 +674,302 @@ public:
     STDMETHODIMP Uninitialize() override { Log("Manager::Uninitialize"); return S_OK; }
 };
 
+// ================================================================== RDP shim
+// Registered as RDP-Tcp's LoadableProtocol_Object in place of rdpcorets'
+// UMRDPProtocolManager: wraps the real provider, forwards everything, and logs
+// what RDP hands termsrv (above all the input handles, as kernel object names).
+
+// {B56D28E7-BFA0-4E55-B5E1-2525FD26DBC9}
+static const CLSID CLSID_MultiseatRdpShim = { 0xb56d28e7, 0xbfa0, 0x4e55, { 0xb5, 0xe1, 0x25, 0x25, 0xfd, 0x26, 0xdb, 0xc9 } };
+// UMRDPProtocolManager (rdpcorets.dll)
+static const CLSID CLSID_UMRDPProtocolManager = { 0x5828227c, 0x20cf, 0x4408, { 0xb7, 0x3f, 0x73, 0xab, 0x70, 0xb8, 0x84, 0x9f } };
+
+// "type name, granted access" for any handle in this process.
+static std::string HandleInfo(HANDLE_PTR hp)
+{
+    const HANDLE h = (HANDLE)hp;
+    if (!h) return "null";
+    using NtQueryObjectFn = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
+    static auto query = (NtQueryObjectFn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryObject");
+    char result[700];
+    struct { ULONG Attributes; ACCESS_MASK GrantedAccess; ULONG HandleCount, PointerCount, Reserved[10]; } basic{};
+    query(h, 0 /*ObjectBasicInformation*/, &basic, sizeof(basic), nullptr);
+    alignas(8) BYTE typeBuf[1024] = {};
+    std::string type = "?";
+    if (query(h, 2 /*ObjectTypeInformation*/, typeBuf, sizeof(typeBuf), nullptr) >= 0) {
+        auto* us = (UNICODE_STRING*)typeBuf;
+        type = Narrow(std::wstring(us->Buffer, us->Length / 2).c_str());
+    }
+    // Name queries on some file objects (pipes) can block: ask on a helper thread.
+    struct Ctx { HANDLE h; NtQueryObjectFn q; alignas(8) BYTE buf[2048]; LONG st; } *ctx = new Ctx{ h, query, {}, -1 };
+    HANDLE t = CreateThread(nullptr, 0, [](void* p) -> DWORD { auto* c = (Ctx*)p; c->st = c->q(c->h, 1 /*ObjectNameInformation*/, c->buf, sizeof(c->buf), nullptr); return 0; },
+                            ctx, 0, nullptr);
+    std::string name = "(name query timed out)";
+    if (t && WaitForSingleObject(t, 1000) == WAIT_OBJECT_0) {
+        auto* us = (UNICODE_STRING*)ctx->buf;
+        name = ctx->st >= 0 ? (us->Length ? Narrow(std::wstring(us->Buffer, us->Length / 2).c_str()) : std::string("(unnamed)")) : "(name query failed)";
+        delete ctx;
+    } // else: leak the context; the thread may still write to it
+    if (t) CloseHandle(t);
+    snprintf(result, sizeof(result), "%p %s '%s' access 0x%lx", (void*)h, type.c_str(), name.c_str(), basic.GrantedAccess);
+    return result;
+}
+
+template <class Iface>
+class Shim : public Iface {
+public:
+    explicit Shim(Iface* inner, const char* name) : inner_(inner), name_(name) { ++g_objects; }
+    virtual ~Shim() { inner_->Release(); --g_objects; }
+    STDMETHODIMP_(ULONG) AddRef() override { return ++refs_; }
+    STDMETHODIMP_(ULONG) Release() override
+    {
+        const ULONG r = --refs_;
+        if (!r) delete this;
+        return r;
+    }
+    STDMETHODIMP QueryInterface(REFIID iid, void** out) override
+    {
+        if (IsEqualIID(iid, IID_IUnknown) || IsEqualIID(iid, __uuidof(Iface))) {
+            *out = static_cast<Iface*>(this);
+            AddRef();
+            return S_OK;
+        }
+        // Everything else goes to the real object (termsrv then talks to it directly).
+        const HRESULT hr = inner_->QueryInterface(iid, out);
+        Log("[rdp] %s::QueryInterface(%s) -> 0x%08lx (forwarded)", name_, IidName(iid).c_str(), hr);
+        return hr;
+    }
+
+protected:
+    Iface* inner_;
+    const char* name_;
+    std::atomic<ULONG> refs_{ 1 };
+};
+
+#define FWD(call, fmt, ...)                                                  \
+    do {                                                                     \
+        const HRESULT hr_ = inner_->call;                                    \
+        Log("[rdp] #%lu " fmt " -> 0x%08lx", n_, ##__VA_ARGS__, hr_);         \
+        return hr_;                                                          \
+    } while (0)
+
+class ShimConnection final : public Shim<IWRdsProtocolConnection> {
+public:
+    ShimConnection(IWRdsProtocolConnection* inner, ULONG n) : Shim(inner, "Connection"), n_(n) {}
+
+    STDMETHODIMP GetLogonErrorRedirector(IWRdsProtocolLogonErrorRedirector** pp) override { FWD(GetLogonErrorRedirector(pp), "GetLogonErrorRedirector"); }
+    STDMETHODIMP AcceptConnection() override { FWD(AcceptConnection(), "AcceptConnection"); }
+    STDMETHODIMP GetClientData(WRDS_CLIENT_DATA* d) override
+    {
+        const HRESULT hr = inner_->GetClientData(d);
+        Log("[rdp] #%lu GetClientData -> 0x%08lx: protocol type %u name '%s', %ux%u %u bpp, autologon %d, keyboard layout 0x%lx type %lu, fMouse %d, perf 0x%lx",
+            n_, hr, d->ProtocolType, Narrow(d->ProtocolName).c_str(), d->HRes, d->VRes, d->ColorDepth, d->fInheritAutoLogon, d->KeyboardLayout,
+            d->KeyboardType, d->fMouse, d->PerformanceFlags);
+        return hr;
+    }
+    STDMETHODIMP GetClientMonitorData(UINT* count, UINT* primary) override
+    {
+        const HRESULT hr = inner_->GetClientMonitorData(count, primary);
+        Log("[rdp] #%lu GetClientMonitorData -> 0x%08lx: %u monitors, primary %u", n_, hr, *count, *primary);
+        return hr;
+    }
+    STDMETHODIMP GetUserCredentials(WRDS_USER_CREDENTIAL* c) override
+    {
+        const HRESULT hr = inner_->GetUserCredentials(c);
+        Log("[rdp] #%lu GetUserCredentials -> 0x%08lx (user '%s', password not logged)", n_, hr, SUCCEEDED(hr) ? Narrow(c->UserName).c_str() : "");
+        return hr;
+    }
+    STDMETHODIMP GetLicenseConnection(IWRdsProtocolLicenseConnection** pp) override { FWD(GetLicenseConnection(pp), "GetLicenseConnection"); }
+    STDMETHODIMP AuthenticateClientToSession(WRDS_SESSION_ID* s) override { FWD(AuthenticateClientToSession(s), "AuthenticateClientToSession(session %lu)", s->SessionId); }
+    STDMETHODIMP NotifySessionId(WRDS_SESSION_ID* s, HANDLE_PTR h) override
+    {
+        Log("[rdp] #%lu NotifySessionId(session %lu, handle %s)", n_, s->SessionId, HandleInfo(h).c_str());
+        FWD(NotifySessionId(s, h), "NotifySessionId");
+    }
+    STDMETHODIMP GetInputHandles(HANDLE_PTR* kbd, HANDLE_PTR* mouse, HANDLE_PTR* beep) override
+    {
+        const HRESULT hr = inner_->GetInputHandles(kbd, mouse, beep);
+        Log("[rdp] #%lu GetInputHandles -> 0x%08lx", n_, hr);
+        Log("[rdp]     keyboard: %s", HandleInfo(*kbd).c_str());
+        Log("[rdp]     mouse:    %s", HandleInfo(*mouse).c_str());
+        Log("[rdp]     beep:     %s", HandleInfo(*beep).c_str());
+        return hr;
+    }
+    STDMETHODIMP GetVideoHandle(HANDLE_PTR* video) override
+    {
+        const HRESULT hr = inner_->GetVideoHandle(video);
+        Log("[rdp] #%lu GetVideoHandle -> 0x%08lx: %s", n_, hr, HandleInfo(*video).c_str());
+        return hr;
+    }
+    STDMETHODIMP ConnectNotify(ULONG session) override { FWD(ConnectNotify(session), "ConnectNotify(session %lu)", session); }
+    STDMETHODIMP IsUserAllowedToLogon(ULONG session, HANDLE_PTR token, WCHAR* domain, WCHAR* user) override
+    {
+        FWD(IsUserAllowedToLogon(session, token, domain, user), "IsUserAllowedToLogon(session %lu, %s\\%s)", session, Narrow(domain).c_str(), Narrow(user).c_str());
+    }
+    STDMETHODIMP SessionArbitrationEnumeration(HANDLE_PTR token, BOOL single, ULONG* ids, ULONG* count) override
+    {
+        const ULONG capacity = count ? *count : 0;
+        const HRESULT hr = inner_->SessionArbitrationEnumeration(token, single, ids, count);
+        std::string list;
+        for (ULONG i = 0; SUCCEEDED(hr) && ids && count && i < *count && i < capacity; ++i) list += " " + std::to_string(ids[i]);
+        Log("[rdp] #%lu SessionArbitrationEnumeration(single %d, capacity %lu) -> 0x%08lx: count %lu [%s ]", n_, single, capacity, hr, count ? *count : 0, list.c_str());
+        return hr;
+    }
+    STDMETHODIMP LogonNotify(HANDLE_PTR token, WCHAR* user, WCHAR* domain, WRDS_SESSION_ID* s, PWRDS_CONNECTION_SETTINGS cs) override
+    {
+        FWD(LogonNotify(token, user, domain, s, cs), "LogonNotify(%s\\%s, session %lu)", Narrow(domain).c_str(), Narrow(user).c_str(), s ? s->SessionId : ~0ul);
+    }
+    STDMETHODIMP PreDisconnect(ULONG reason) override { FWD(PreDisconnect(reason), "PreDisconnect(%lu)", reason); }
+    STDMETHODIMP DisconnectNotify() override { FWD(DisconnectNotify(), "DisconnectNotify"); }
+    STDMETHODIMP Close() override { FWD(Close(), "Close"); }
+    STDMETHODIMP GetProtocolStatus(WRDS_PROTOCOL_STATUS* st) override { return inner_->GetProtocolStatus(st); }
+    STDMETHODIMP GetLastInputTime(ULONG64* t) override { return inner_->GetLastInputTime(t); }
+    STDMETHODIMP SetErrorInfo(ULONG err) override { FWD(SetErrorInfo(err), "SetErrorInfo(%lu)", err); }
+    STDMETHODIMP CreateVirtualChannel(CHAR* name, BOOL isStatic, ULONG prio, ULONG_PTR* ch) override
+    {
+        const HRESULT hr = inner_->CreateVirtualChannel(name, isStatic, prio, ch);
+        Log("[rdp] #%lu CreateVirtualChannel(%s, static %d, prio %lu) -> 0x%08lx: %s", n_, name ? name : "", isStatic, prio, hr,
+            SUCCEEDED(hr) ? HandleInfo(*ch).c_str() : "-");
+        return hr;
+    }
+    STDMETHODIMP QueryProperty(GUID type, ULONG in, ULONG out, PWRDS_PROPERTY_VALUE pin, PWRDS_PROPERTY_VALUE pout) override
+    {
+        const HRESULT hr = inner_->QueryProperty(type, in, out, pin, pout);
+        std::string value;
+        if (SUCCEEDED(hr) && pout && out)
+            for (ULONG i = 0; i < out; ++i) {
+                char b[160];
+                const auto& v = pout[i];
+                if (v.Type == WTS_VALUE_TYPE_ULONG) snprintf(b, sizeof(b), " ulong %lu", v.u.ulVal);
+                else if (v.Type == WTS_VALUE_TYPE_STRING) snprintf(b, sizeof(b), " string '%s'", Narrow(v.u.strVal.pstrVal).c_str());
+                else if (v.Type == WTS_VALUE_TYPE_GUID) snprintf(b, sizeof(b), " guid %s", GuidText(v.u.guidVal).c_str());
+                else snprintf(b, sizeof(b), " type %u", v.Type);
+                value += b;
+            }
+        Log("[rdp] #%lu QueryProperty(%s, in %lu, out %lu) -> 0x%08lx%s", n_, GuidText(type).c_str(), in, out, hr, value.c_str());
+        return hr;
+    }
+    STDMETHODIMP GetShadowConnection(IWRdsProtocolShadowConnection** pp) override { FWD(GetShadowConnection(pp), "GetShadowConnection"); }
+    STDMETHODIMP NotifyCommandProcessCreated(ULONG session) override { FWD(NotifyCommandProcessCreated(session), "NotifyCommandProcessCreated(%lu)", session); }
+
+private:
+    ULONG n_;
+};
+
+class ShimListenerCallback final : public Shim<IWRdsProtocolListenerCallback> {
+public:
+    explicit ShimListenerCallback(IWRdsProtocolListenerCallback* inner) : Shim(inner, "ListenerCallback") {}
+    STDMETHODIMP OnConnected(IWRdsProtocolConnection* conn, PWRDS_CONNECTION_SETTINGS s, IWRdsProtocolConnectionCallback** cb) override
+    {
+        static std::atomic<ULONG> count{ 0 };
+        const ULONG n = ++count;
+        conn->AddRef();
+        auto* shim = new ShimConnection(conn, n);
+        const auto& c = s->WRdsConnectionSetting.WRdsConnectionSettings1;
+        Log("[rdp] #%lu OnConnected: level %d, protocol type %u '%s', %ux%u, client '%s' %s, listener SD %lu bytes", n,
+            (int)s->WRdsConnectionSettingLevel, c.ProtocolType, Narrow(c.ProtocolName).c_str(), c.HRes, c.VRes, Narrow(c.ClientName).c_str(),
+            Narrow(c.ClientAddress).c_str(), c.WRdsListenerSettings.WRdsListenerSetting.WRdsListenerSettings1.SecurityDescriptorSize);
+        const HRESULT hr = inner_->OnConnected(shim, s, cb);
+        Log("[rdp] #%lu OnConnected -> 0x%08lx", n, hr);
+        shim->Release();
+        return hr;
+    }
+};
+
+class ShimListener final : public Shim<IWRdsProtocolListener> {
+public:
+    explicit ShimListener(IWRdsProtocolListener* inner) : Shim(inner, "Listener") {}
+    STDMETHODIMP GetSettings(WRDS_LISTENER_SETTING_LEVEL level, PWRDS_LISTENER_SETTINGS s) override
+    {
+        const HRESULT hr = inner_->GetSettings(level, s);
+        Log("[rdp] Listener::GetSettings -> 0x%08lx: max %lu, SD %lu bytes", hr, s->WRdsListenerSetting.WRdsListenerSettings1.MaxProtocolListenerConnectionCount,
+            s->WRdsListenerSetting.WRdsListenerSettings1.SecurityDescriptorSize);
+        return hr;
+    }
+    STDMETHODIMP StartListen(IWRdsProtocolListenerCallback* cb) override
+    {
+        cb->AddRef();
+        auto* shim = new ShimListenerCallback(cb);
+        const HRESULT hr = inner_->StartListen(shim);
+        Log("[rdp] Listener::StartListen -> 0x%08lx", hr);
+        shim->Release();
+        return hr;
+    }
+    STDMETHODIMP StopListen() override
+    {
+        const HRESULT hr = inner_->StopListen();
+        Log("[rdp] Listener::StopListen -> 0x%08lx", hr);
+        return hr;
+    }
+};
+
+class ShimManager final : public Shim<IWRdsProtocolManager> {
+public:
+    explicit ShimManager(IWRdsProtocolManager* inner) : Shim(inner, "Manager") {}
+    STDMETHODIMP Initialize(IWRdsProtocolSettings* s, PWRDS_SETTINGS ws) override
+    {
+        const HRESULT hr = inner_->Initialize(s, ws);
+        Log("[rdp] Manager::Initialize -> 0x%08lx", hr);
+        return hr;
+    }
+    STDMETHODIMP CreateListener(WCHAR* name, IWRdsProtocolListener** out) override
+    {
+        IWRdsProtocolListener* real = nullptr;
+        const HRESULT hr = inner_->CreateListener(name, &real);
+        Log("[rdp] Manager::CreateListener(%s) -> 0x%08lx", Narrow(name).c_str(), hr);
+        *out = SUCCEEDED(hr) && real ? new ShimListener(real) : real;
+        return hr;
+    }
+    STDMETHODIMP NotifyServiceStateChange(WRDS_SERVICE_STATE* st) override { return inner_->NotifyServiceStateChange(st); }
+    STDMETHODIMP NotifySessionOfServiceStart(WRDS_SESSION_ID* s) override { return inner_->NotifySessionOfServiceStart(s); }
+    STDMETHODIMP NotifySessionOfServiceStop(WRDS_SESSION_ID* s) override { return inner_->NotifySessionOfServiceStop(s); }
+    STDMETHODIMP NotifySessionStateChange(WRDS_SESSION_ID* s, ULONG e) override
+    {
+        Log("[rdp] Manager::NotifySessionStateChange(session %lu, event %lu)", s ? s->SessionId : ~0ul, e);
+        return inner_->NotifySessionStateChange(s, e);
+    }
+    STDMETHODIMP NotifySettingsChange(PWRDS_SETTINGS s) override { return inner_->NotifySettingsChange(s); }
+    STDMETHODIMP Uninitialize() override
+    {
+        const HRESULT hr = inner_->Uninitialize();
+        Log("[rdp] Manager::Uninitialize -> 0x%08lx", hr);
+        return hr;
+    }
+};
+#undef FWD
+
 // ------------------------------------------------------------------ class factory / exports
+class ShimFactory final : public IClassFactory {
+public:
+    STDMETHODIMP QueryInterface(REFIID iid, void** out) override
+    {
+        if (IsEqualIID(iid, IID_IUnknown) || IsEqualIID(iid, IID_IClassFactory)) { *out = this; return S_OK; }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return 2; }
+    STDMETHODIMP_(ULONG) Release() override { return 1; }
+    STDMETHODIMP CreateInstance(IUnknown* outer, REFIID iid, void** out) override
+    {
+        *out = nullptr;
+        if (outer) return CLASS_E_NOAGGREGATION;
+        IWRdsProtocolManager* real = nullptr;
+        const HRESULT hr = CoCreateInstance(CLSID_UMRDPProtocolManager, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWRdsProtocolManager), (void**)&real);
+        Log("[rdp] shim: creating the real UMRDPProtocolManager -> 0x%08lx", hr);
+        if (FAILED(hr)) return hr;
+        auto* m = new ShimManager(real);
+        const HRESULT qi = m->QueryInterface(iid, out);
+        m->Release();
+        return qi;
+    }
+    STDMETHODIMP LockServer(BOOL lock) override
+    {
+        lock ? ++g_locks : --g_locks;
+        return S_OK;
+    }
+};
+static ShimFactory g_shimFactory;
+
 class Factory final : public IClassFactory {
 public:
     STDMETHODIMP QueryInterface(REFIID iid, void** out) override
@@ -585,6 +1000,7 @@ static Factory g_factory;
 
 STDAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void** out)
 {
+    if (IsEqualCLSID(clsid, CLSID_MultiseatRdpShim)) return g_shimFactory.QueryInterface(iid, out);
     if (!IsEqualCLSID(clsid, CLSID_MultiseatProtocolManager)) return CLASS_E_CLASSNOTAVAILABLE;
     return g_factory.QueryInterface(iid, out);
 }

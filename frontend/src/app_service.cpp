@@ -196,7 +196,7 @@ void App::DrawDrivers()
     };
     auto sessionsText = [](uint64_t mask) {
         std::string s;
-        for (int i = 0; i < 64; ++i)
+        for (int i = 0; i < 63; ++i)
             if ((mask >> i) & 1) s += (s.empty() ? "" : ",") + std::to_string(i);
         return s.empty() ? std::string("none") : s;
     };

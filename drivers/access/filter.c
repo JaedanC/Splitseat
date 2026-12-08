@@ -30,6 +30,7 @@ EVT_WDF_DRIVER_DEVICE_ADD MsacEvtDeviceAdd;
 EVT_WDF_OBJECT_CONTEXT_CLEANUP MsacEvtFilterCleanup;
 EVT_WDFDEVICE_WDM_IRP_PREPROCESS MsacEvtCreatePreprocess;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL MsacEvtControlIoctl;
+EVT_WDF_IO_IN_CALLER_CONTEXT MsacEvtControlInCallerContext;
 
 typedef struct _MSAC_FILTER_CONTEXT {
     WCHAR InstanceId[MSAC_MAX_ID];
@@ -47,6 +48,7 @@ typedef struct _MSAC_POLICY_SLOT {
 
 static KSPIN_LOCK g_PolicyLock;
 static MSAC_POLICY_SLOT g_Policies[MSAC_MAX_POLICIES];
+static MSAC_POLICY_SLOT g_SessionTags[MSAC_MAX_POLICIES]; /* AllowedSessions = session ID (g_PolicyLock) */
 
 static WDFWAITLOCK g_DevicesLock;     /* guards g_Devices and g_ControlDevice */
 static WDFCOLLECTION g_Devices;       /* attached filter devices */
@@ -137,6 +139,8 @@ static NTSTATUS MsacCreateControlDevice(_In_ WDFDRIVER driver)
     WdfDeviceInitSetExclusive(init, FALSE);
     status = WdfDeviceInitAssignName(init, &ntName);
     if (!NT_SUCCESS(status)) { WdfDeviceInitFree(init); return status; }
+    /* IOCTL_MSAC_OPEN_DEVICE creates a handle in the caller's process: needs its context. */
+    WdfDeviceInitSetIoInCallerContextCallback(init, MsacEvtControlInCallerContext);
 
     status = WdfDeviceCreate(&init, WDF_NO_OBJECT_ATTRIBUTES, &control);
     if (!NT_SUCCESS(status)) { if (init) WdfDeviceInitFree(init); return status; }
@@ -199,6 +203,27 @@ NTSTATUS MsacEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
     }
     WdfObjectDelete(instance);
 
+    /* Session tag: DEVPKEY_Device_SessionId on the PDO before the stack starts. */
+    {
+        KIRQL irql;
+        ULONG i;
+        ULONG session = 0;
+        BOOLEAN tagged = FALSE;
+        KeAcquireSpinLock(&g_PolicyLock, &irql);
+        for (i = 0; i < MSAC_MAX_POLICIES; ++i)
+            if (g_SessionTags[i].Used && wcscmp(g_SessionTags[i].Policy.InstanceId, ctx->InstanceId) == 0) {
+                session = (ULONG)g_SessionTags[i].Policy.AllowedSessions;
+                tagged = TRUE;
+                break;
+            }
+        KeReleaseSpinLock(&g_PolicyLock, irql);
+        if (tagged) {
+            const NTSTATUS s = IoSetDevicePropertyData(WdfDeviceWdmGetPhysicalDevice(device), &DEVPKEY_Device_SessionId, LOCALE_NEUTRAL, 0,
+                                                       DEVPROP_TYPE_UINT32, sizeof(session), &session);
+            KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL, "MultiseatAccess: %ws tagged with session %lu: 0x%08x\n", ctx->InstanceId, session, s));
+        }
+    }
+
     WdfWaitLockAcquire(g_DevicesLock, NULL);
     status = WdfCollectionAdd(g_Devices, device);
     if (NT_SUCCESS(status) && !g_ControlDevice) {
@@ -230,9 +255,11 @@ NTSTATUS MsacEvtCreatePreprocess(_In_ WDFDEVICE Device, _Inout_ PIRP Irp)
     ULONG session = 0;
     ULONGLONG allowed;
 
-    if (Irp->RequestorMode == UserMode && NT_SUCCESS(IoGetRequestorSessionId(Irp, &session)) &&
-        MsacLookupPolicy(ctx->InstanceId, &allowed)) {
-        const BOOLEAN ok = session < 64 && (allowed & (1ull << session)) != 0;
+    /* User-mode opens are always checked; kernel-mode opens only with MSAC_POLICY_INCLUDE_KERNEL
+     * (and only when they come from a process with a session, e.g. win32k in csrss). */
+    if (NT_SUCCESS(IoGetRequestorSessionId(Irp, &session)) && MsacLookupPolicy(ctx->InstanceId, &allowed) &&
+        (Irp->RequestorMode == UserMode || (allowed & MSAC_POLICY_INCLUDE_KERNEL))) {
+        const BOOLEAN ok = session < 63 && (allowed & MSAC_SESSION_MASK & (1ull << session)) != 0;
         if (!ok) {
             InterlockedIncrement(&ctx->Denied);
             InterlockedExchange(&ctx->LastDeniedSession, (LONG)session);
@@ -249,6 +276,76 @@ NTSTATUS MsacEvtCreatePreprocess(_In_ WDFDEVICE Device, _Inout_ PIRP Irp)
 }
 
 /* ------------------------------------------------------------------ control IOCTLs */
+
+/* IOCTL_MSAC_OPEN_DEVICE, in the caller's context (PASSIVE_LEVEL): open a filtered stack's PDO
+ * for reading from kernel mode; the handle goes into the caller's handle table. Only stacks
+ * this filter is attached to (Multiseat's own devices) can be opened. */
+static NTSTATUS MsacOpenDevice(_In_ WDFREQUEST Request, _Out_ size_t* info)
+{
+    MSAC_POLICY* in;
+    ULONGLONG* out;
+    WDFDEVICE target = NULL;
+    ULONG i, n;
+    NTSTATUS status;
+    WCHAR pdoName[128];
+    ULONG len = 0;
+    UNICODE_STRING name;
+    OBJECT_ATTRIBUTES oa;
+    IO_STATUS_BLOCK iosb;
+    HANDLE h = NULL;
+
+    *info = 0;
+    status = WdfRequestRetrieveInputBuffer(Request, sizeof(MSAC_POLICY), (PVOID*)&in, NULL);
+    if (!NT_SUCCESS(status)) return status;
+    status = WdfRequestRetrieveOutputBuffer(Request, sizeof(ULONGLONG), (PVOID*)&out, NULL);
+    if (!NT_SUCCESS(status)) return status;
+    in->InstanceId[MSAC_MAX_ID - 1] = 0;
+    MsacUpcase(in->InstanceId, MSAC_MAX_ID);
+
+    WdfWaitLockAcquire(g_DevicesLock, NULL);
+    n = WdfCollectionGetCount(g_Devices);
+    for (i = 0; i < n && !target; ++i) {
+        WDFDEVICE d = (WDFDEVICE)WdfCollectionGetItem(g_Devices, i);
+        if (wcscmp(MsacGetFilterContext(d)->InstanceId, in->InstanceId) == 0) {
+            target = d;
+            WdfObjectReference(target);
+        }
+    }
+    WdfWaitLockRelease(g_DevicesLock);
+    if (!target) return STATUS_NO_SUCH_DEVICE;
+
+    status = IoGetDeviceProperty(WdfDeviceWdmGetPhysicalDevice(target), DevicePropertyPhysicalDeviceObjectName,
+                                 sizeof(pdoName) - sizeof(WCHAR), pdoName, &len);
+    WdfObjectDereference(target);
+    if (!NT_SUCCESS(status)) return status;
+    pdoName[min(len / sizeof(WCHAR), RTL_NUMBER_OF(pdoName) - 1)] = 0;
+    RtlInitUnicodeString(&name, pdoName);
+    /* No OBJ_KERNEL_HANDLE: the handle belongs to the calling process. ZwCreateFile runs with
+     * previous mode KernelMode, so kbdclass treats it like win32k's own open. */
+    InitializeObjectAttributes(&oa, &name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    status = ZwCreateFile(&h, FILE_GENERIC_READ, &oa, &iosb, NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, 0, NULL, 0);
+    if (!NT_SUCCESS(status)) return status;
+    *out = (ULONGLONG)(ULONG_PTR)h;
+    *info = sizeof(ULONGLONG);
+    return STATUS_SUCCESS;
+}
+
+VOID MsacEvtControlInCallerContext(_In_ WDFDEVICE Device, _In_ WDFREQUEST Request)
+{
+    WDF_REQUEST_PARAMETERS params;
+    WDF_REQUEST_PARAMETERS_INIT(&params);
+    WdfRequestGetParameters(Request, &params);
+    if (params.Type == WdfRequestTypeDeviceControl && params.Parameters.DeviceIoControl.IoControlCode == IOCTL_MSAC_OPEN_DEVICE) {
+        size_t info = 0;
+        const NTSTATUS status = MsacOpenDevice(Request, &info);
+        WdfRequestCompleteWithInformation(Request, status, info);
+        return;
+    }
+    {
+        const NTSTATUS status = WdfDeviceEnqueueRequest(Device, Request);
+        if (!NT_SUCCESS(status)) WdfRequestComplete(Request, status);
+    }
+}
 
 VOID MsacEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t OutputBufferLength,
                          _In_ size_t InputBufferLength, _In_ ULONG IoControlCode)
@@ -297,6 +394,32 @@ VOID MsacEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
                 g_Policies[i].Used = FALSE;
         KeReleaseSpinLock(&g_PolicyLock, irql);
         status = STATUS_SUCCESS;
+        break;
+    }
+    case IOCTL_MSAC_SET_SESSION_TAG: {
+        MSAC_POLICY* in;
+        LONG slot = -1;
+        status = WdfRequestRetrieveInputBuffer(Request, sizeof(*in), (PVOID*)&in, NULL);
+        if (!NT_SUCCESS(status)) break;
+        in->InstanceId[MSAC_MAX_ID - 1] = 0;
+        MsacUpcase(in->InstanceId, MSAC_MAX_ID);
+        if (!in->InstanceId[0]) { status = STATUS_INVALID_PARAMETER; break; }
+        status = STATUS_SUCCESS;
+        KeAcquireSpinLock(&g_PolicyLock, &irql);
+        for (i = 0; i < MSAC_MAX_POLICIES; ++i) {
+            if (g_SessionTags[i].Used && wcscmp(g_SessionTags[i].Policy.InstanceId, in->InstanceId) == 0) { slot = (LONG)i; break; }
+            if (!g_SessionTags[i].Used && slot < 0) slot = (LONG)i;
+        }
+        if (in->AllowedSessions == MSAC_NO_SESSION_TAG) {
+            if (slot >= 0 && g_SessionTags[slot].Used && wcscmp(g_SessionTags[slot].Policy.InstanceId, in->InstanceId) == 0)
+                g_SessionTags[slot].Used = FALSE;
+        } else if (slot >= 0) {
+            g_SessionTags[slot].Used = TRUE;
+            g_SessionTags[slot].Policy = *in;
+        } else {
+            status = STATUS_INSUFFICIENT_RESOURCES;
+        }
+        KeReleaseSpinLock(&g_PolicyLock, irql);
         break;
     }
     case IOCTL_MSAC_QUERY: {

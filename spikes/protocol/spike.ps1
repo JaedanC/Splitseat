@@ -8,13 +8,17 @@
 #   spike.ps1 disconnect      signal Global\MultiseatProtocolDisconnect (break the last one)
 #   spike.ps1 state           sessions, the WinStation, the last lines of the log
 #   spike.ps1 uninstall       remove the WinStation and the COM class, restart termsrv
+#   spike.ps1 shim-install <dll>  RDP-Tcp loads the shim (wraps rdpcorets, logs '[rdp]' lines);
+#                             opens the RDP firewall rules. shim-uninstall restores both.
 param(
-    [Parameter(Position = 0, Mandatory)] [ValidateSet('install', 'setcred', 'clearcred', 'connect', 'disconnect', 'state', 'uninstall')] [string]$Command,
+    [Parameter(Position = 0, Mandatory)] [ValidateSet('install', 'setcred', 'clearcred', 'connect', 'disconnect', 'state', 'uninstall', 'shim-install', 'shim-uninstall')] [string]$Command,
     [Parameter(Position = 1)] [string]$Dll
 )
 $ErrorActionPreference = 'Stop'
 $clsid = '{2D3F3AB7-54D6-4DE8-AD1B-A10A5D0753BA}'
+$shimClsid = '{B56D28E7-BFA0-4E55-B5E1-2525FD26DBC9}'
 $ts = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
+$rdp = "$ts\WinStations\RDP-Tcp"
 $ws = "$ts\WinStations\Multiseat"
 $logDir = 'C:\ProgramData\Multiseat\logs'
 $log = "$logDir\protocol.log"
@@ -35,6 +39,38 @@ function Signal([string]$name) {
 }
 
 switch ($Command) {
+    'shim-install' {
+        # RDP-Tcp loads our shim, which wraps rdpcorets' real provider and logs what it returns.
+        if (-not $Dll) { throw 'usage: spike.ps1 shim-install <path to MultiseatProtocol.dll>' }
+        $target = 'C:\Program Files\Multiseat\MultiseatProtocol.dll'
+        $source = (Resolve-Path $Dll).Path
+        New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
+        Stop-Service TermService -Force
+        Copy-Item $source $target -Force
+        $k = "Registry::HKEY_CLASSES_ROOT\CLSID\$shimClsid"
+        New-Item -Force "$k\InprocServer32" | Out-Null
+        Set-ItemProperty $k '(default)' 'Multiseat RDP shim (spike)'
+        Set-ItemProperty "$k\InprocServer32" '(default)' $target
+        Set-ItemProperty "$k\InprocServer32" 'ThreadingModel' 'Both'
+        $original = (Get-ItemProperty $rdp).LoadableProtocol_Object
+        if (-not (Get-ItemProperty $rdp).MultiseatOriginalProtocol) { Set-ItemProperty $rdp MultiseatOriginalProtocol $original }
+        Set-ItemProperty $rdp LoadableProtocol_Object $shimClsid
+        Enable-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue
+        Start-Service TermService
+        Start-Sleep 3
+        "RDP-Tcp now loads the shim (original $((Get-ItemProperty $rdp).MultiseatOriginalProtocol)); firewall open for RDP. TermService: $((Get-Service TermService).Status)"
+    }
+    'shim-uninstall' {
+        $original = (Get-ItemProperty $rdp).MultiseatOriginalProtocol
+        if ($original) {
+            Set-ItemProperty $rdp LoadableProtocol_Object $original
+            Remove-ItemProperty $rdp MultiseatOriginalProtocol
+        }
+        Remove-Item "Registry::HKEY_CLASSES_ROOT\CLSID\$shimClsid" -Recurse -Force -ErrorAction SilentlyContinue
+        Disable-NetFirewallRule -DisplayGroup 'Remote Desktop' -ErrorAction SilentlyContinue
+        Restart-TermService
+        "RDP-Tcp restored to $original; RDP firewall rules disabled."
+    }
     'install' {
         if (-not $Dll) { throw 'usage: spike.ps1 install <path to MultiseatProtocol.dll>' }
         # termsrv's svchost loads the DLL: copy it somewhere stable it can read.

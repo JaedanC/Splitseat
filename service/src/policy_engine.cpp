@@ -210,7 +210,7 @@ void PolicyEngine::ApplyOnce()
             Subtree(tree, (int)i, nodes);
             for (int n : nodes) {
                 const std::string& id = tree.nodes[n].instanceId;
-                policies[id] = seatMask(s);
+                policies[id] = seatMask(s) | MSAC_POLICY_INCLUDE_KERNEL; // the console's win32k must not claim it
                 owners[id] = { "", s };
                 labels[id] = "Seat " + std::to_string(s + 1) + " virtual " + (keyboard ? "keyboard" : "mouse");
                 seatVirtual.insert(id);
