@@ -2,6 +2,8 @@
 # Used by the service, the seat agent and the frontend.
 add_library(multiseat_core STATIC
   src/config.cpp
+  src/driver_report.cpp
+  src/filter_clients.cpp
   src/log.cpp
   src/pipe.cpp
   src/snapshot.cpp

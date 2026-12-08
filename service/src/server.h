@@ -1,6 +1,8 @@
 // The service's pipe server: owns the active config, tracks connected
 // frontends and seat agents, relays agent ground truth to frontends.
 #pragma once
+#include "policy_engine.h"
+
 #include <multiseat/pipe.h>
 #include <multiseat/snapshot.h>
 
@@ -40,6 +42,7 @@ private:
     std::string AgentsMessageLocked() const;
     std::string StatusMessageLocked() const;
     bool SaveConfigLocked();
+    std::string DriverStatusMessage() const;
 
     bool consoleMode_;
     HANDLE stop_;
@@ -49,4 +52,5 @@ private:
     std::string configPath_;
     std::string configText_;   // normalized (re-serialized) active config
     uint64_t revision_ = 1;
+    std::unique_ptr<PolicyEngine> engine_; // drives the drivers from the active config
 };

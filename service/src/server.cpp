@@ -5,6 +5,7 @@
 #include <multiseat/wire.h>
 
 #include <algorithm>
+#include <multiseat/driver_report.h>
 #include <thread>
 
 using namespace multiseat;
@@ -58,6 +59,14 @@ bool Server::Start(std::string& err)
     }
     configText_ = SerializeConfig(cfg);
 
+    // The policy engine turns the config into driver state and reports back.
+    engine_ = std::make_unique<PolicyEngine>([this](const DriverReport& report) {
+        Writer w(MsgType::DriverStatus);
+        report.Write(w);
+        BroadcastToFrontends(w.data());
+    });
+    engine_->Start(cfg, revision_);
+
     DWORD e = 0;
     HANDLE first = PipeChannel::CreateServerInstance(kServicePipeName, true, &e);
     if (first == INVALID_HANDLE_VALUE) {
@@ -74,6 +83,7 @@ bool Server::Start(std::string& err)
 
 void Server::Stop()
 {
+    if (engine_) engine_->Stop(); // drivers back to pass-through first
     SetEvent(stop_);
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -181,6 +191,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
             }
             SendTo(c, cfg);
             SendTo(c, agents);
+            SendTo(c, DriverStatusMessage());
         }
         return true;
     }
@@ -215,8 +226,8 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
             Log("Config revision %llu applied by pid %lu (%zu assigned devices)", (unsigned long long)revision_, c->pid, cfg.assigned.size());
             broadcast = ConfigMessageLocked();
         }
-        // Later milestones: push routing/access policy to the drivers here.
         BroadcastToFrontends(broadcast);
+        if (engine_) engine_->SetConfig(cfg, revision_); // routes, access policies, seat virtual devices
         return true;
     }
     case MsgType::AgentReport: {
@@ -234,6 +245,9 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         BroadcastToFrontends(agents);
         return true;
     }
+    case MsgType::GetDriverStatus:
+        SendTo(c, DriverStatusMessage());
+        return true;
     case MsgType::GetStatus: {
         std::string status;
         {
@@ -313,6 +327,13 @@ std::string Server::StatusMessageLocked() const
         w.str(a->hasSnapshot ? a->snapshot.user : std::string());
         w.u64(a->hasSnapshot ? now - a->lastReport : 0);
     }
+    return w.data();
+}
+
+std::string Server::DriverStatusMessage() const
+{
+    Writer w(MsgType::DriverStatus);
+    (engine_ ? engine_->Report() : DriverReport{}).Write(w);
     return w.data();
 }
 

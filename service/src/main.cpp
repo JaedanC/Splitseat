@@ -3,6 +3,7 @@
 //   MultiseatService.exe --console    run in this console (development; no install needed)
 //   MultiseatService.exe --status     ask a running service/console instance for its status
 //   MultiseatService.exe --get        print the active config
+//   MultiseatService.exe --drivers    driver state pushed by the policy engine (routes, policies, counters)
 //   MultiseatService.exe --apply F    make config file F the active config
 //   MultiseatService.exe --install    register + start as a Windows service (admin)
 //   MultiseatService.exe --uninstall  stop + remove the Windows service (admin)
@@ -10,6 +11,8 @@
 #include "server.h"
 
 #include <multiseat/config.h>
+#include <multiseat/driver_report.h>
+#include <multiseat/input_ioctl.h>
 #include <multiseat/log.h>
 #include <multiseat/strings.h>
 #include <multiseat/wire.h>
@@ -166,6 +169,43 @@ int RunApply(const std::wstring& file)
     return 0;
 }
 
+int RunDrivers()
+{
+    ToolConnection t;
+    std::string msg;
+    if (!ConnectTool(t, "drivers") || !Request(t, Writer(MsgType::GetDriverStatus).data(), MsgType::DriverStatus, msg)) return 1;
+    Reader r(msg);
+    DriverReport rep;
+    if (!rep.Read(r)) { printf("Malformed driver report.\n"); return 1; }
+    auto ok = [](bool b, const std::string& e) { return b ? std::string("ok") : "unavailable: " + e; };
+    printf("Config revision %llu\n", (unsigned long long)rep.configRevision);
+    printf("  virtual input: %s\n  input filter:  %s\n  access filter: %s\n", ok(rep.vinputOk, rep.vinputError).c_str(),
+           ok(rep.inputOk, rep.inputError).c_str(), ok(rep.accessOk, rep.accessError).c_str());
+    for (auto& s : rep.seats)
+        printf("Seat %u: session %s\n    keyboard %s\n    mouse    %s\n", s.seat + 1, s.session >= 0 ? std::to_string(s.session).c_str() : "(none)",
+               s.keyboardInstance.empty() ? "(missing)" : s.keyboardInstance.c_str(), s.mouseInstance.empty() ? "(missing)" : s.mouseInstance.c_str());
+    printf("Filtered devices: %zu\n", rep.devices.size());
+    for (auto& d : rep.devices) {
+        printf("  %s%s\n    %s\n", d.label.c_str(), d.seat >= 0 ? (" [seat " + std::to_string(d.seat + 1) + "]").c_str() : "", d.instanceId.c_str());
+        if (d.inputFiltered) {
+            const char* mode = d.routeMode == MSIN_MODE_DROP ? "drop" : d.routeMode == MSIN_MODE_REDIRECT ? "redirect" : "pass";
+            printf("    route %s%s%s  packets %u (passed %u, dropped %u, redirected %u, failed %u)\n", mode,
+                   d.routeMode == MSIN_MODE_REDIRECT ? " -> " : "", d.routeMode == MSIN_MODE_REDIRECT ? d.routeTarget.c_str() : "",
+                   d.packets, d.passed, d.dropped, d.redirected, d.redirectFailed);
+        }
+        if (d.accessFiltered) {
+            std::string sessions;
+            for (int i = 0; i < 64; ++i)
+                if ((d.allowedSessions >> i) & 1) sessions += (sessions.empty() ? "" : ",") + std::to_string(i);
+            printf("    access %s  opens allowed %u, denied %u\n",
+                   d.hasPolicy ? ("sessions " + (sessions.empty() ? std::string("none") : sessions)).c_str() : "unrestricted",
+                   d.opensAllowed, d.opensDenied);
+        }
+    }
+    for (auto& n : rep.notes) printf("Note: %s\n", n.c_str());
+    return 0;
+}
+
 int RunStatus()
 {
     ToolConnection t;
@@ -242,6 +282,7 @@ void Usage()
            "  --console    run in this console (development)\n"
            "  --status     show the running service's status\n"
            "  --get        print the active config\n"
+           "  --drivers    driver state pushed by the policy engine, with live counters\n"
            "  --apply F    make config file F the active config\n"
            "  --install    install and start as a Windows service (admin)\n"
            "  --uninstall  stop and remove the Windows service (admin)\n", kBuildVersion);
@@ -255,6 +296,7 @@ int wmain(int argc, wchar_t** argv)
     if (arg == L"--console") return RunConsole();
     if (arg == L"--status") return RunStatus();
     if (arg == L"--get") return RunGetConfig();
+    if (arg == L"--drivers") return RunDrivers();
     if (arg == L"--apply" && argc > 2) return RunApply(argv[2]);
     if (arg == L"--install") return Install();
     if (arg == L"--uninstall") return Uninstall();

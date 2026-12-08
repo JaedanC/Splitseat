@@ -73,6 +73,7 @@ void App::Frame()
     DrawSessions();
     DrawObjects();
     DrawNetwork();
+    DrawDrivers();
     DrawConfigReport();
     DrawMonitorIdentify();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
@@ -101,6 +102,7 @@ void App::BuildDefaultLayout(ImGuiID dockspace)
     ImGui::DockBuilderDockWindow("Sessions", right);
     ImGui::DockBuilderDockWindow("Global Objects", right);
     ImGui::DockBuilderDockWindow("Network", right);
+    ImGui::DockBuilderDockWindow("Drivers", right);
     ImGui::DockBuilderFinish(dockspace);
 }
 

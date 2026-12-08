@@ -1,0 +1,48 @@
+// User-mode clients for the access filter (drivers/access) and the input
+// filter (drivers/input). Used by the service's policy engine.
+#pragma once
+#include <multiseat/access_ioctl.h>
+#include <multiseat/input_ioctl.h>
+
+#include <memory>
+#include <string>
+
+namespace multiseat {
+
+// Shared base: one control-device handle, opened on demand. The control
+// devices only exist while their filter is attached to at least one device.
+class FilterClient {
+public:
+    explicit FilterClient(const wchar_t* path) : path_(path) {}
+    ~FilterClient();
+    FilterClient(const FilterClient&) = delete;
+    FilterClient& operator=(const FilterClient&) = delete;
+    bool Open();                       // false: not installed / nothing attached / access denied
+    void Close();
+    bool IsOpen() const { return h_ != INVALID_HANDLE_VALUE; }
+    const std::string& LastError() const { return error_; }
+
+protected:
+    bool Ioctl(DWORD code, const void* in, DWORD inLen, void* out, DWORD outLen);
+    HANDLE h_ = INVALID_HANDLE_VALUE;
+    const wchar_t* path_;
+    std::string error_;
+};
+
+class AccessClient : public FilterClient {
+public:
+    AccessClient() : FilterClient(MSAC_USER_PATH) {}
+    bool SetPolicy(const std::string& instanceId, unsigned long long allowedSessions);
+    bool ClearPolicy(const std::string& instanceId);   // "" = all
+    std::unique_ptr<MSAC_STATUS> Query();
+};
+
+class InputClient : public FilterClient {
+public:
+    InputClient() : FilterClient(MSIN_USER_PATH) {}
+    bool SetRoute(const std::string& instanceId, ULONG mode, const std::string& targetInstanceId = {});
+    bool ClearRoute(const std::string& instanceId);    // "" = all
+    std::unique_ptr<MSIN_STATUS> Query();
+};
+
+} // namespace multiseat

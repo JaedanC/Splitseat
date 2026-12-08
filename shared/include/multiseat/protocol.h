@@ -47,6 +47,7 @@ enum class MsgType : uint16_t {
     SetConfig = 11,   // str configText                -> Config broadcast, or Error
     AgentReport = 20, // Snapshot                      (agents only)
     GetStatus = 30,   // (empty)                       -> Status
+    GetDriverStatus = 31, // (empty)                   -> DriverStatus
 
     // service -> client
     Welcome = 100,    // u32 protocolVersion, str serviceBuild, u8 consoleMode, u32 serviceSession, str configPath
@@ -54,6 +55,7 @@ enum class MsgType : uint16_t {
     Config = 110,     // u64 revision, str configText  (sent on GetConfig and to every frontend when it changes)
     Agents = 120,     // u32 count, then per agent: u32 session, u32 pid, u64 msSinceReport, u8 hasSnapshot, [Snapshot]
     Status = 130,     // u64 configRevision, u32 frontends, u32 agents, then per agent: u32 session, u32 pid, str user, u64 msSinceReport
+    DriverStatus = 140, // DriverReport (sent to frontends when it changes, and on GetDriverStatus)
 };
 
 } // namespace multiseat

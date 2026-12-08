@@ -10,6 +10,7 @@ its clients over `\\.\pipe\multiseat.service` (protocol in
 MultiseatService.exe --console    # development: the real service logic in a console, no install
 MultiseatService.exe --status     # what is running: config revision, frontends, agents
 MultiseatService.exe --get        # print the active config
+MultiseatService.exe --drivers    # what the policy engine pushed to the drivers, with live counters
 MultiseatService.exe --apply F    # make config file F active (validated first)
 MultiseatService.exe --install    # register + start as an auto-start Windows service (elevated)
 MultiseatService.exe --uninstall  # stop + remove it (elevated)
@@ -31,9 +32,36 @@ with `--console`.
 - Pipe security: SYSTEM, Administrators and the owner have full access;
   interactive users (every seat) may connect; remote clients are refused.
 
+## Policy engine: config -> drivers
+
+`policy_engine.cpp` re-applies the active config on every change and every
+3 seconds (catching hot-plug and logons), pushing only differences:
+
+1. Each enabled seat gets its own **virtual keyboard and mouse** (vinput,
+   indices 91-94: seat 1 = `KBD91` / `MOU91`). Disabled seats' are removed.
+2. Each **assigned** device's keyboard/mouse collections get an **input route**
+   into its seat's virtual keyboard/mouse (Passthrough: no redirect).
+3. Assigned devices and seat virtual devices get an **access policy**: openable
+   from the seat's session (matched by its account) plus session 0, where
+   Windows services run (ShellHWDetection and friends open HID devices). A seat
+   nobody is signed in to: no user session.
+4. **Fail closed:** Windows delivers keyboard/mouse input to the console session
+   only, so a seat that is not on the console has its input dropped rather than
+   handed to whoever is. Per-session delivery is the session-creation milestone.
+5. A `DriverReport` (routes, policies, live counters, notes) goes to every
+   frontend when it changes (frontend: **Drivers** window; CLI: `--drivers`).
+
+Stopping the service clears every route and policy and removes the seat
+virtual devices: the drivers return to pass-through.
+
+Shared modes other than Exclusive/Passthrough are reported as "not implemented
+yet" and treated as Exclusive. Unassigned devices are left alone. v1 filters
+only attach to Multiseat's virtual devices (`VID_1209`).
+
 ## Still to come
 
-- Device database, hot-plug (`CM_Register_Notification`), and pushing routing /
-  access policy to the drivers over IOCTLs (marked in `server.cpp`).
+- Per-session input delivery and seat session creation (milestone 4).
+- Filters attaching to real devices (by config, not `VID_1209`), hiding
+  devices from other seats' enumeration, sharing modes.
 - Seat session creation and credential-provider auto-logon (milestone 4).
 - Change journal and dormant mode for clean disable (milestone 11).

@@ -25,6 +25,7 @@ void ServiceClient::Disconnect(const char* why)
     connected_ = false;
     hasConfig = false;
     agents.clear();
+    hasDriverReport = false;
     {
         std::lock_guard<std::mutex> lock(inboxMutex_);
         inbox_.clear();
@@ -109,6 +110,15 @@ void ServiceClient::Apply(const std::string& msg, double now)
         if (r.good()) {
             agents = std::move(list);
             agentsReceivedAt = now;
+        }
+        break;
+    }
+    case MsgType::DriverStatus: {
+        multiseat::DriverReport rep;
+        if (rep.Read(r)) {
+            driverReport = std::move(rep);
+            hasDriverReport = true;
+            driverReportAt = now;
         }
         break;
     }

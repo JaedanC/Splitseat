@@ -4,6 +4,9 @@
 #include "rawinput.h"
 #include "ui_common.h"
 
+#include <imgui_internal.h> // first-use docking
+#include <multiseat/input_ioctl.h>
+
 #include <multiseat/strings.h>
 
 #include <shellapi.h>
@@ -154,6 +157,122 @@ void App::DrawAgentsTable()
         ImGui::PopID();
     }
     ImGui::EndTable();
+}
+
+// ============================================================== drivers
+
+void App::DrawDrivers()
+{
+    if (ImGuiWindow* neighbour = ImGui::FindWindowByName("Network"); neighbour && neighbour->DockId)
+        ImGui::SetNextWindowDockID(neighbour->DockId, ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin("Drivers")) { ImGui::End(); return; }
+    if (!service_.Connected()) {
+        ImGui::TextColored(kDim, "Not connected to the service. The service's policy engine drives the drivers.");
+        ImGui::End();
+        return;
+    }
+    if (!service_.hasDriverReport) {
+        ImGui::TextColored(kDim, "Waiting for the service's first driver report...");
+        ImGui::End();
+        return;
+    }
+    const multiseat::DriverReport& rep = service_.driverReport;
+    ImGui::TextColored(kDim, "What the service pushed for config revision %llu, with live counters.", (unsigned long long)rep.configRevision);
+    auto status = [&](const char* name, bool ok, const std::string& err) {
+        ImGui::TextUnformatted(name);
+        ImGui::SameLine(ImGui::GetFontSize() * 8);
+        if (ok) ImGui::TextColored(kGood, "ok");
+        else ImGui::TextColored(kWarn, "unavailable: %s", err.c_str());
+    };
+    status("Virtual input", rep.vinputOk, rep.vinputError);
+    status("Input filter", rep.inputOk, rep.inputError);
+    status("Access filter", rep.accessOk, rep.accessError);
+
+    // Names for route targets.
+    auto labelOf = [&](const std::string& inst) -> std::string {
+        for (auto& d : rep.devices)
+            if (d.instanceId == inst && !d.label.empty()) return d.label;
+        return inst;
+    };
+    auto sessionsText = [](uint64_t mask) {
+        std::string s;
+        for (int i = 0; i < 64; ++i)
+            if ((mask >> i) & 1) s += (s.empty() ? "" : ",") + std::to_string(i);
+        return s.empty() ? std::string("none") : s;
+    };
+
+    ImGui::SeparatorText("Seats");
+    if (ImGui::BeginTable("drvseats", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Seat");
+        ImGui::TableSetupColumn("Session");
+        ImGui::TableSetupColumn("Virtual keyboard");
+        ImGui::TableSetupColumn("Virtual mouse");
+        ImGui::TableHeadersRow();
+        for (auto& s : rep.seats) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            if (s.seat < multiseat::kMaxSeats) SeatBadge(seats_[s.seat].name.c_str(), seats_[s.seat].color, true);
+            ImGui::TableNextColumn();
+            if (s.session >= 0) ImGui::Text("%d", s.session); else ImGui::TextColored(kDim, "not signed in");
+            ImGui::TableNextColumn();
+            ImGui::TextColored(s.keyboardInstance.empty() ? kWarn : kGood, "%s", s.keyboardInstance.empty() ? "missing" : "present");
+            if (!s.keyboardInstance.empty()) ImGui::SetItemTooltip("%s", s.keyboardInstance.c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextColored(s.mouseInstance.empty() ? kWarn : kGood, "%s", s.mouseInstance.empty() ? "missing" : "present");
+            if (!s.mouseInstance.empty()) ImGui::SetItemTooltip("%s", s.mouseInstance.c_str());
+        }
+        ImGui::EndTable();
+    }
+
+    ImGui::SeparatorText("Filtered devices");
+    static bool showAll = false;
+    ImGui::Checkbox("Show every filtered stack", &showAll);
+    ImGui::SetItemTooltip("By default only keyboard/mouse collections (where input is routed) are listed.");
+    if (ImGui::BeginTable("drvdevs", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Device", ImGuiTableColumnFlags_WidthStretch, 2.2f);
+        ImGui::TableSetupColumn("Seat", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("Route", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        ImGui::TableSetupColumn("Packets", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+        ImGui::TableSetupColumn("Access", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        ImGui::TableHeadersRow();
+        for (auto& d : rep.devices) {
+            if (!showAll && !d.inputFiltered) continue;
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(d.label.empty() ? d.instanceId.c_str() : d.label.c_str());
+            ImGui::SetItemTooltip("%s", d.instanceId.c_str());
+            ImGui::TableNextColumn();
+            if (d.seat >= 0 && d.seat < multiseat::kMaxSeats) SeatBadge(seats_[d.seat].name.c_str(), seats_[d.seat].color, !d.seatVirtual);
+            else ImGui::TextDisabled("-");
+            ImGui::TableNextColumn();
+            if (!d.inputFiltered) ImGui::TextDisabled("-");
+            else if (d.routeMode == MSIN_MODE_REDIRECT) ImGui::Text("-> %s", labelOf(d.routeTarget).c_str());
+            else if (d.routeMode == MSIN_MODE_DROP) ImGui::TextColored(kWarn, "dropped");
+            else ImGui::TextColored(kDim, "pass");
+            ImGui::TableNextColumn();
+            if (d.inputFiltered) {
+                ImGui::Text("%u", d.packets);
+                ImGui::SetItemTooltip("passed %u, dropped %u, redirected %u, redirect failed %u", d.passed, d.dropped, d.redirected, d.redirectFailed);
+            } else {
+                ImGui::TextDisabled("-");
+            }
+            ImGui::TableNextColumn();
+            if (!d.accessFiltered) ImGui::TextDisabled("-");
+            else if (!d.hasPolicy) ImGui::TextColored(kDim, "unrestricted");
+            else ImGui::Text("sessions %s", sessionsText(d.allowedSessions).c_str());
+            if (d.accessFiltered)
+                ImGui::SetItemTooltip("user-mode opens allowed %u, denied %u%s", d.opensAllowed, d.opensDenied,
+                                      d.hasPolicy ? "\nSession 0 (Windows services) is always allowed." : "");
+        }
+        ImGui::EndTable();
+    }
+    if (!rep.notes.empty()) {
+        ImGui::SeparatorText("Notes");
+        ImGui::PushTextWrapPos(0.0f);
+        for (auto& n : rep.notes) ImGui::TextColored(kWarn, "%s", n.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::End();
 }
 
 // ============================================================== ground truth

@@ -3,6 +3,7 @@
 // applies them, so all state below is only touched on the UI thread.
 #pragma once
 #include <multiseat/pipe.h>
+#include <multiseat/driver_report.h>
 #include <multiseat/snapshot.h>
 
 #include <atomic>
@@ -38,6 +39,9 @@ public:
     uint64_t configRevision = 0;
     std::string configText;
     std::vector<AgentInfo> agents;
+    bool hasDriverReport = false;
+    multiseat::DriverReport driverReport; // what the service pushed to the drivers, with live counters
+    double driverReportAt = 0;
     double agentsReceivedAt = 0;
     std::string lastError;       // last Error message from the service
     double lastErrorAt = -100;

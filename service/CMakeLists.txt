@@ -1,7 +1,8 @@
 add_executable(multiseat_service
   src/main.cpp
-  src/server.cpp)
-target_link_libraries(multiseat_service PRIVATE multiseat_core)
+  src/server.cpp
+  src/policy_engine.cpp)
+target_link_libraries(multiseat_service PRIVATE multiseat_core multiseat_probes)
 set_target_properties(multiseat_service PROPERTIES
   OUTPUT_NAME "MultiseatService"
   FOLDER "service"

@@ -111,7 +111,17 @@ $(($deleted | ForEach-Object { "Remove-Item -LiteralPath '$($_ -replace "'", "''
 "@
         if ($Command -eq 'build') {
             $flag = if ($Drivers) { '-Drivers' } else { '' }
-            Invoke-VM "Set-Location '$VMRepo'; .\build.ps1 $flag 2>&1 | Select-String -Pattern 'error|warning|Built|Driver packages|failed'"
+            # An installed MultiseatService locks its exe (and the frontend its own): stop them around
+            # the build. Stopping the service also returns the drivers to pass-through.
+            Invoke-VM @"
+Set-Location '$VMRepo'
+`$svc = Get-Service MultiseatService -ErrorAction SilentlyContinue
+`$wasRunning = `$svc -and `$svc.Status -eq 'Running'
+if (`$wasRunning) { Stop-Service MultiseatService; 'MultiseatService stopped for the build' }
+Get-Process MultiseatFrontend, MultiseatAgent -ErrorAction SilentlyContinue | Stop-Process -Force
+.\build.ps1 $flag 2>&1 | Select-String -Pattern 'error|warning|Built|Driver packages|failed'
+if (`$wasRunning) { Start-Service MultiseatService; 'MultiseatService restarted' }
+"@
         }
     }
     'run' { Invoke-VM "Set-Location '$VMRepo'; $($Rest -join ' ')" }

@@ -115,6 +115,7 @@ private:
     int SeatForAgent(const AgentInfo& a) const;
     const AgentInfo* AgentForSeat(int seat) const;
     void DrawAgentsTable();
+    void DrawDrivers();
     void DrawSeenFromAgent(int seat, const AgentInfo& a);
     void DrawSeenLocal(int seat);
 
