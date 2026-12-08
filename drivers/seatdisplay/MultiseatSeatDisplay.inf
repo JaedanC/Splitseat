@@ -1,0 +1,67 @@
+; MultiseatSeatDisplay: display adapter of a seat's session (UMDF indirect display driver,
+; IddCx remote session driver). termsrv creates SWD\RemoteDisplayEnum\MultiseatSeatDisplay&SessionId_N
+; for seat sessions; modelled on Windows' rdpidd.inf. Test-signed, test machines only.
+[Version]
+Signature   = "$Windows NT$"
+Class       = Display
+ClassGUID   = {4D36E968-E325-11CE-BFC1-08002BE10318}
+ClassVer    = 2.0
+Provider    = %ManufacturerName%
+CatalogFile = MultiseatSeatDisplay.cat
+DriverVer   =
+PnpLockdown = 1
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...17134
+
+[Standard.NT$ARCH$.10.0...17134]
+%DeviceName% = SeatDisplay_Install, MultiseatSeatDisplay
+
+[SourceDisksFiles]
+MultiseatSeatDisplay.dll = 1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[DestinationDirs]
+UMDriverCopy = 13
+
+[SeatDisplay_Install.NT]
+CopyFiles = UMDriverCopy
+Include   = wudfrd.inf
+Needs     = WUDFRD.NT
+
+[SeatDisplay_Install.NT.hw]
+AddReg  = SeatDisplay_HardwareDeviceSettings
+Include = wudfrd.inf
+Needs   = WUDFRD.NT.HW
+
+[SeatDisplay_Install.NT.Services]
+Include = wudfrd.inf
+Needs   = WUDFRD.NT.Services
+
+[SeatDisplay_Install.NT.Wdf]
+UmdfService                = MultiseatSeatDisplay, SeatDisplay_Install
+UmdfServiceOrder           = MultiseatSeatDisplay
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfHostProcessSharing     = ProcessSharingDisabled
+
+[SeatDisplay_Install]
+UmdfLibraryVersion = $UMDFVERSION$
+ServiceBinary      = %13%\MultiseatSeatDisplay.dll
+; The class extension's binding name is IddCx0102 whatever IddCx version the driver is built for
+; (the version is negotiated at run time; only Versions\1\2 = IddCx0102 is registered).
+UmdfExtensions     = IddCx0102
+
+[UMDriverCopy]
+MultiseatSeatDisplay.dll
+
+[SeatDisplay_HardwareDeviceSettings]
+HKR,, "UpperFilters", %REG_MULTI_SZ%, "IndirectKmd"
+HKR,, Security, , "D:P(A;;GA;;;WD)"
+
+[Strings]
+ManufacturerName = "Multiseat"
+DiskName         = "Multiseat seat display installation disk"
+DeviceName       = "Multiseat seat display"
+REG_MULTI_SZ     = 0x00010000
