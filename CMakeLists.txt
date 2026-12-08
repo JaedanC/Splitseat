@@ -48,15 +48,19 @@ add_subdirectory(service)   # MultiseatService.exe (session 0, owns the pipe)
 add_subdirectory(agent)     # MultiseatAgent.exe (one per seat session)
 add_subdirectory(frontend)  # MultiseatFrontend.exe
 add_subdirectory(tools/vinput) # MultiseatVInputCtl.exe (virtual keyboard/mouse control)
+add_subdirectory(tools/access) # MultiseatAccessCtl.exe (device-access filter control)
 
 # Kernel drivers are WDK MSBuild projects. They join the Visual Studio solution
 # when the WDK is installed; with Ninja, build them via `build.ps1 -Drivers`.
 # km\ntddk.h ships only with the WDK (vhf.h alone is in the SDK's shared folder).
 file(GLOB MULTISEAT_WDK_VHF "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Include/*/km/ntddk.h")
 if(MULTISEAT_WDK_VHF AND CMAKE_GENERATOR MATCHES "Visual Studio")
-  include_external_msproject(MultiseatVInput ${CMAKE_SOURCE_DIR}/drivers/vinput/MultiseatVInput.vcxproj
-    TYPE 8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942 PLATFORM x64)
-  set_target_properties(MultiseatVInput PROPERTIES FOLDER "drivers")
+  file(GLOB MULTISEAT_DRIVER_PROJECTS "${CMAKE_SOURCE_DIR}/drivers/*/*.vcxproj")
+  foreach(proj ${MULTISEAT_DRIVER_PROJECTS})
+    get_filename_component(name ${proj} NAME_WE)
+    include_external_msproject(${name} ${proj} TYPE 8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942 PLATFORM x64)
+    set_target_properties(${name} PROPERTIES FOLDER "drivers")
+  endforeach()
 elseif(NOT MULTISEAT_WDK_VHF)
   message(STATUS "WDK not found: drivers are skipped (see drivers/README.md)")
 endif()

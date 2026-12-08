@@ -5,9 +5,9 @@ is a bluescreen.
 
 | Driver | Kind | Milestone | Status |
 | --- | --- | --- | --- |
-| `vinput/` Virtual keyboards and mice (VHF) | KMDF | 6 (and test tool now) | written, builds once the WDK is installed |
-| Input filter (kbdclass / mouclass / HID upper filter) | KMDF | 2 | — |
-| Device-access filter (deny IRP_MJ_CREATE by session) | KMDF | 3 | — |
+| `vinput/` Virtual keyboards and mice (VHF) | KMDF | 6 (and test tool now) | working in the VM |
+| `access/` Device-access filter (deny user-mode opens by session) | KMDF | 3 | v1 working in the VM (virtual devices only) |
+| Input filter + router (kbdclass / mouclass) | KMDF | 2 | next |
 | Virtual gamepad bus, IddCx display, PortCls audio | KMDF/UMDF | 6–8 | — |
 | WFP callout (bind/connect redirect by user SID) | KMDF | 9 | — |
 
@@ -43,6 +43,36 @@ MultiseatVInputCtl list
 MultiseatVInputCtl destroy all
 MultiseatVInputCtl uninstall
 ```
+
+## access: device-access filter
+
+`MultiseatAccess.sys` is a class upper filter for Keyboard, Mouse and
+HIDClass, placed after kbdclass/mouclass so it sees every open of those
+stacks. v1 **attaches only to devices whose hardware IDs contain `VID_1209`**
+(Multiseat's virtual devices) and declines everything else, so real input
+devices are never touched.
+
+On an attached stack, a **user-mode** `IRP_MJ_CREATE` from a session not in
+the device's policy fails with `STATUS_ACCESS_DENIED`. That blocks
+DirectInput / HID / XInput-style direct opens from another seat. Devices
+without a policy are unrestricted (dormant), and **kernel-mode opens are
+always allowed**: win32k's raw input thread opens keyboards and mice that
+way, so this filter does *not* stop Raw Input or window messages reaching
+another session. Routing those per seat is the input filter's job.
+
+```powershell
+MultiseatAccessCtl install build\drivers\Debug\MultiseatAccess.sys  # then recreate/restart target devices
+MultiseatAccessCtl status                  # attached devices, allowed/denied counters, policies
+MultiseatAccessCtl allow KBD02 1           # only session 1 may open KBD02's HID collection
+MultiseatAccessCtl allow KBD02 any         # remove the policy
+MultiseatAccessCtl clear
+MultiseatAccessCtl uninstall               # reboot to unload completely
+```
+
+Verified in the VM with the agent probing from session 0 (SSH) and session 1
+(console): a device restricted to one session reports `DENIED, error 5` in
+the other, while its keystrokes still arrive through Raw Input (expected,
+see above). Policies are held in memory until the service pushes them.
 
 ## One-time setup
 

@@ -36,7 +36,8 @@ function Invoke-VM([string]$script) {
     # Exit with the last native program's exit code, not PowerShell's $? (which a
     # harmless -ErrorAction SilentlyContinue would turn into a failure).
     # All streams (errors, Write-Host) are folded into plain text: otherwise they come back as CLIXML.
-    $wrapped = "`$ProgressPreference = 'SilentlyContinue'`n& {`n$script`n} *>&1 | ForEach-Object { `"`$_`" }`nif (`$LASTEXITCODE) { exit `$LASTEXITCODE } else { exit 0 }"
+    # A thrown error escapes the redirection, so it is caught and printed too.
+    $wrapped = "`$ProgressPreference = 'SilentlyContinue'`ntry { & {`n$script`n} *>&1 | ForEach-Object { `"`$_`" } } catch { `"ERROR: `$_`"; exit 1 }`nif (`$LASTEXITCODE) { exit `$LASTEXITCODE } else { exit 0 }"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrapped))
     ssh -o ConnectTimeout=10 $SshAlias "powershell -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand $encoded"
     if ($LASTEXITCODE) { throw "VM command failed (exit $LASTEXITCODE)" }
