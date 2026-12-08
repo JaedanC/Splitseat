@@ -7,7 +7,7 @@ is a bluescreen.
 | --- | --- | --- | --- |
 | `vinput/` Virtual keyboards and mice (VHF) | KMDF | 6 (and test tool now) | working in the VM |
 | `access/` Device-access filter (deny user-mode opens by session) | KMDF | 3 | v1 working in the VM (virtual devices only) |
-| Input filter + router (kbdclass / mouclass) | KMDF | 2 | next |
+| `input/` Input filter + in-kernel router (below kbdclass / mouclass) | KMDF | 2 | v1 working in the VM (virtual devices only) |
 | Virtual gamepad bus, IddCx display, PortCls audio | KMDF/UMDF | 6–8 | — |
 | WFP callout (bind/connect redirect by user SID) | KMDF | 9 | — |
 
@@ -73,6 +73,39 @@ Verified in the VM with the agent probing from session 0 (SSH) and session 1
 (console): a device restricted to one session reports `DENIED, error 5` in
 the other, while its keystrokes still arrive through Raw Input (expected,
 see above). Policies are held in memory until the service pushes them.
+
+## input: input filter and router
+
+`MultiseatInput.sys` is a class upper filter for Keyboard and Mouse listed
+**first** in UpperFilters, so it sits between the port driver (kbdhid,
+mouhid...) and kbdclass/mouclass: the kbfiltr/moufiltr position. It hooks the
+class connect IOCTL, so every input packet passes through it tagged with the
+device that produced it, and a per-device route decides:
+
+| Route | Effect |
+| --- | --- |
+| pass (default) | delivered as normal |
+| drop | delivered to nobody |
+| redirect → device | delivered through another device's class callback, so it appears to come from that device (a physical device feeding a seat's virtual device) |
+
+Redirects are same-kind only and fail closed (dropped, counted) if the
+target is missing or a different kind; they call the target's class
+callback directly, so routes cannot loop. v1 attaches only to `VID_1209`
+devices. Routes are in memory until the service pushes them.
+
+```powershell
+MultiseatInputCtl install build\drivers\Debug\MultiseatInput.sys   # then recreate/restart target devices
+MultiseatInputCtl status                  # per device: kind, route, packets passed/dropped/redirected
+MultiseatInputCtl route KBD02 drop
+MultiseatInputCtl route KBD02 to KBD01
+MultiseatInputCtl route KBD02 pass
+MultiseatInputCtl clear
+```
+
+Verified in the VM with `MultiseatAgent --listen` (counts Raw Input per
+source device in the console session): with no route KBD02's keystrokes
+arrive as KBD02; with `drop` they vanish; with `to KBD01` they arrive as
+KBD01; a mouse redirected to a keyboard delivers nothing.
 
 ## One-time setup
 

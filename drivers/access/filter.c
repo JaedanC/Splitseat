@@ -13,7 +13,9 @@
  * filter's job, not this one's. No policy for a device = no restriction.
  *
  * Policies live in a small global table (spin lock), set through an
- * admin-only control device that exists while any device is attached. */
+ * admin-only control device that exists while any device is attached.
+ * IDs are upper-cased when stored and compared with wcscmp: code under the
+ * spin lock runs at DISPATCH_LEVEL, where locale-aware _wcsicmp is unsafe. */
 #include <ntifs.h> /* IoGetRequestorSessionId / IoGetRequestorProcessId (includes ntddk.h) */
 #include <wdf.h>
 #include <wdmsec.h>
@@ -85,7 +87,7 @@ static BOOLEAN MsacLookupPolicy(_In_z_ const WCHAR* instanceId, _Out_ ULONGLONG*
     *allowed = 0;
     KeAcquireSpinLock(&g_PolicyLock, &irql);
     for (i = 0; i < MSAC_MAX_POLICIES; ++i) {
-        if (g_Policies[i].Used && _wcsicmp(g_Policies[i].Policy.InstanceId, instanceId) == 0) {
+        if (g_Policies[i].Used && wcscmp(g_Policies[i].Policy.InstanceId, instanceId) == 0) {
             *allowed = g_Policies[i].Policy.AllowedSessions;
             found = TRUE;
             break;
@@ -272,7 +274,7 @@ VOID MsacEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
         status = STATUS_INSUFFICIENT_RESOURCES;
         KeAcquireSpinLock(&g_PolicyLock, &irql);
         for (i = 0; i < MSAC_MAX_POLICIES; ++i) {
-            if (g_Policies[i].Used && _wcsicmp(g_Policies[i].Policy.InstanceId, in->InstanceId) == 0) { freeSlot = (LONG)i; break; }
+            if (g_Policies[i].Used && wcscmp(g_Policies[i].Policy.InstanceId, in->InstanceId) == 0) { freeSlot = (LONG)i; break; }
             if (!g_Policies[i].Used && freeSlot < 0) freeSlot = (LONG)i;
         }
         if (freeSlot >= 0) {
@@ -288,9 +290,10 @@ VOID MsacEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
         status = WdfRequestRetrieveInputBuffer(Request, sizeof(*in), (PVOID*)&in, NULL);
         if (!NT_SUCCESS(status)) break;
         in->InstanceId[MSAC_MAX_ID - 1] = 0;
+        MsacUpcase(in->InstanceId, MSAC_MAX_ID);
         KeAcquireSpinLock(&g_PolicyLock, &irql);
         for (i = 0; i < MSAC_MAX_POLICIES; ++i)
-            if (g_Policies[i].Used && (!in->InstanceId[0] || _wcsicmp(g_Policies[i].Policy.InstanceId, in->InstanceId) == 0))
+            if (g_Policies[i].Used && (!in->InstanceId[0] || wcscmp(g_Policies[i].Policy.InstanceId, in->InstanceId) == 0))
                 g_Policies[i].Used = FALSE;
         KeReleaseSpinLock(&g_PolicyLock, irql);
         status = STATUS_SUCCESS;
