@@ -60,8 +60,8 @@ only attach to Multiseat's virtual devices (`VID_1209`).
 
 ## Still to come
 
-- Per-session input delivery and seat session creation (milestone 4).
+- Per-session input delivery, seat session creation and credential-provider
+  auto-logon (milestone 4).
 - Filters attaching to real devices (by config, not `VID_1209`), hiding
   devices from other seats' enumeration, sharing modes.
-- Seat session creation and credential-provider auto-logon (milestone 4).
 - Change journal and dormant mode for clean disable (milestone 11).

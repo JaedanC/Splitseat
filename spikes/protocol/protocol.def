@@ -1,0 +1,4 @@
+LIBRARY MultiseatProtocol
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

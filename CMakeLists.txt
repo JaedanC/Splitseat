@@ -50,6 +50,7 @@ add_subdirectory(frontend)  # MultiseatFrontend.exe
 add_subdirectory(tools/vinput) # MultiseatVInputCtl.exe (virtual keyboard/mouse control)
 add_subdirectory(tools/access) # MultiseatAccessCtl.exe (device-access filter control)
 add_subdirectory(tools/input)  # MultiseatInputCtl.exe (input filter / router control)
+add_subdirectory(spikes/protocol) # MultiseatProtocol.dll (research: session creation via a protocol provider)
 
 # Kernel drivers are WDK MSBuild projects. They join the Visual Studio solution
 # when the WDK is installed; with Ninja, build them via `build.ps1 -Drivers`.
