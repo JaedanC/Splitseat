@@ -119,12 +119,15 @@ void Displays(Snapshot& s)
 {
     IDXGIFactory1* factory = nullptr;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return;
+    // Stop on any failure, not just DXGI_ERROR_NOT_FOUND: without a desktop
+    // (e.g. an agent started over SSH or before logon) enumeration fails with
+    // other errors and leaves the out-pointer null.
     IDXGIAdapter1* adapter = nullptr;
-    for (UINT a = 0; factory->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+    for (UINT a = 0; SUCCEEDED(factory->EnumAdapters1(a, &adapter)) && adapter; ++a) {
         DXGI_ADAPTER_DESC1 ad{};
         adapter->GetDesc1(&ad);
         IDXGIOutput* out = nullptr;
-        for (UINT o = 0; adapter->EnumOutputs(o, &out) != DXGI_ERROR_NOT_FOUND; ++o) {
+        for (UINT o = 0; SUCCEEDED(adapter->EnumOutputs(o, &out)) && out; ++o) {
             DXGI_OUTPUT_DESC od{};
             out->GetDesc(&od);
             char line[512];

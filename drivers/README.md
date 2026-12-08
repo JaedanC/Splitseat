@@ -1,15 +1,145 @@
 # drivers/ — kernel and UMDF drivers
 
-Not started. Needs the WDK and a test-signing VM with a kernel debugger (milestone 1).
+Develop and load drivers **in a test VM**, never on your main PC: a driver bug
+is a bluescreen.
 
-| Driver | Kind | Milestone |
+| Driver | Kind | Milestone | Status |
+| --- | --- | --- | --- |
+| `vinput/` Virtual keyboards and mice (VHF) | KMDF | 6 (and test tool now) | written, builds once the WDK is installed |
+| Input filter (kbdclass / mouclass / HID upper filter) | KMDF | 2 | — |
+| Device-access filter (deny IRP_MJ_CREATE by session) | KMDF | 3 | — |
+| Virtual gamepad bus, IddCx display, PortCls audio | KMDF/UMDF | 6–8 | — |
+| WFP callout (bind/connect redirect by user SID) | KMDF | 9 | — |
+
+## vinput: virtual keyboards and mice
+
+`MultiseatVInput.sys` is a root-enumerated KMDF driver. Using the Virtual HID
+Framework it creates, on request, separate HID keyboards and mice, each with
+its own device node and instance ID (`HID\VID_1209&PID_0001...KBD01`). In a VM
+that has no USB passthrough, they are the devices we pin to seats; later they
+are the virtual devices each seat sees in routed mode.
+
+`MultiseatVInputCtl.exe` (built with the rest of the solution) installs and
+drives it. The control interface is admin-only, so run it elevated:
+
+```powershell
+MultiseatVInputCtl install MultiseatVInput.inf   # creates Root\MultiseatVInput and installs the driver
+MultiseatVInputCtl demo                          # keyboard types into Notepad, mouse draws a square
+MultiseatVInputCtl create keyboard 1             # -> id
+MultiseatVInputCtl create mouse 2                # -> id
+MultiseatVInputCtl type 1 "hello"
+MultiseatVInputCtl key 1 win+r
+MultiseatVInputCtl move 2 200 -50
+MultiseatVInputCtl click 2 right
+MultiseatVInputCtl list
+MultiseatVInputCtl destroy all
+MultiseatVInputCtl uninstall
+```
+
+## One-time setup
+
+### 1. Windows Driver Kit (host)
+
+Visual Studio's *Windows driver development* option only adds the MSBuild
+integration; the **kit itself is a separate install**, and its version must
+match your Visual Studio:
+
+| Visual Studio | WDK + SDK | winget |
 | --- | --- | --- |
-| Input filter (kbdclass / mouclass / HID upper filter; Interception as reference) | KMDF | 2 |
-| Device-access filter (deny IRP_MJ_CREATE by `IoGetRequestorSessionId`, hide from enumeration) | KMDF | 3 |
-| Virtual keyboard/mouse (VHF) and gamepad bus (ViGEm-style) | KMDF | 6 |
-| Virtual display (IddCx) | UMDF | 7 |
-| Virtual audio endpoint (PortCls) | KMDF | 8 |
-| WFP callout: ALE bind/connect redirect by user SID | KMDF | 9 |
-| Process-creation callback for per-seat job objects (optional) | KMDF | 10 |
+| 2026 (MSBuild 18) | **10.0.28000** | `Microsoft.WindowsSDK.10.0.28000`, `Microsoft.WindowsWDK.10.0.28000` |
+| 2022 (MSBuild 17) | 10.0.26100 | `Microsoft.WindowsSDK.10.0.26100`, `Microsoft.WindowsWDK.10.0.26100` |
 
-Filters stay dormant (pass-through) whenever the service is stopped or has no config.
+(WDK 10.0.26100 only ships `Microsoft.DriverKit.Build.Tasks.17.0.dll`; with
+VS 2026 the build fails with MSB4062 asking for `...Tasks.18.0.dll`.)
+
+Install both kits silently (elevated):
+`winget install --id Microsoft.WindowsSDK.10.0.28000 --silent` then
+`winget install --id Microsoft.WindowsWDK.10.0.28000 --silent`.
+
+Check: `.\build.ps1 -Drivers` builds `build\drivers\Debug\MultiseatVInput\`
+(sys, inf, cat), test-signed with the WDK test certificate
+(`build\drivers\Debug\MultiseatVInput.cer`).
+
+### 2. Hyper-V (host)
+
+Windows 11 Pro includes it. Elevated PowerShell, then reboot:
+
+```powershell
+Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All
+```
+
+This also provides the virtual switch needed later for DHCP per seat.
+
+### 3. Test VM
+
+1. Download the Windows 11 ISO (microsoft.com/software-download/windows11).
+2. Hyper-V Manager → *New* → *Virtual Machine*: **Generation 2**, 8 GB RAM,
+   64 GB disk, network *Default Switch*, install from the ISO. Before first
+   boot: *Settings → Security*: keep **Secure Boot** on and tick **Enable
+   Trusted Platform Module** (Windows 11 setup requires both); *Processor*: 4.
+3. Install **Windows 11 Pro** (matching the target; activation is not needed
+   for testing).
+4. Shut the VM down, *Settings → Security* → untick **Secure Boot** (test
+   signing does not work with it on), start it, and in an elevated prompt
+   inside the VM:
+   ```
+   bcdedit /set testsigning on
+   ```
+   Reboot ("Test Mode" appears on the desktop).
+5. Optional kernel debugging (recommended): inside the VM
+   `bcdedit /debug on` and
+   `bcdedit /dbgsettings net hostip:<host IP on the Default Switch> port:50000`
+   (note the key it prints), reboot, then on the host WinDbg →
+   *Attach to kernel* → *Net* with that port and key.
+6. Take a **checkpoint** ("clean, test signing on") so a bad driver is a
+   one-click revert.
+
+**Testing input:** use a *basic* session (View → untick *Enhanced session*).
+Enhanced session delivers input over RDP, which bypasses the paths we test.
+
+### 4. Working with the VM from the host: `tools\vm.ps1`
+
+With the VM's OpenSSH server (key `~/.ssh/multiseatvm.key`, alias
+`multiseatvm`) and your host account in *Hyper-V Administrators*:
+
+```powershell
+.\tools\vm.ps1 ip                  # after a host restart: find the VM's new IP, update the SSH alias
+.\tools\vm.ps1 build -Drivers      # copy uncommitted changes into the VM's clone and build there
+.\tools\vm.ps1 run 'build\debug\bin\MultiseatVInputCtl.exe list'
+.\tools\vm.ps1 session build\debug\bin\MultiseatFrontend.exe   # start on the VM desktop
+.\tools\vm.ps1 shot                # screenshot of the VM desktop
+.\tools\vm.ps1 checkpoint "before filter driver"; .\tools\vm.ps1 restore "before filter driver"
+```
+
+Programs started with `session` cannot take the foreground (Windows blocks
+focus stealing), so input tests should target a window explicitly.
+
+### 5. Deploy to the VM
+
+Build in the VM (or copy `build\drivers\Debug\MultiseatVInput\` and the
+user-mode tools in), then, elevated:
+
+```powershell
+# Trust the WDK test certificate once, so installs need no prompt (test machines only)
+certutil -addstore Root build\drivers\Debug\MultiseatVInput.cer
+certutil -addstore TrustedPublisher build\drivers\Debug\MultiseatVInput.cer
+build\debug\bin\MultiseatVInputCtl install build\drivers\Debug\MultiseatVInput\MultiseatVInput.inf
+```
+
+To update the driver: `MultiseatVInputCtl destroy all`, `uninstall`, rebuild,
+`install` again.
+
+**After a bugcheck**, registry changes from the last minute or so may be lost
+(they had not been flushed): re-check that the certificate is still trusted
+and the device installed. Analyse the dump with
+`kd -z C:\Windows\MEMORY.DMP -c "!analyze -v;q"` (kernel dumps are enabled
+in the VM; minidumps are in `C:\Windows\Minidump`).
+
+### Lessons from the first run
+
+- Every VHF child has the same device ID (`VHF\HID_DEVICE_SYSTEM_VHF`); only
+  `VHF_CONFIG.InstanceID` keeps them apart, and its length must **include the
+  NUL**. Two equal instance IDs are a duplicate PDO: bugcheck 0xCA, arg 1.
+  The driver now refuses a repeated kind + index.
+
+For extra checking: `verifier /standard /driver MultiseatVInput.sys`, reboot.

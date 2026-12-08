@@ -254,9 +254,9 @@ void App::DrawSeenLocal(int seat)
     for (auto& [h, st] : g_rawInput.devices) {
         const int idx = tree_.Find(st.instanceId);
         const Feed f = idx >= 0 ? EffectiveFeed(idx) : Feed{};
-        const char* name = idx >= 0 ? tree_.nodes[idx].name.c_str() : st.instanceId.c_str();
-        if (f.Feeds(seat)) ImGui::BulletText("%s  %s", st.type.c_str(), name);
-        else ImGui::TextColored(kBad, "  LEAK %s  %s  (%s)", st.type.c_str(), name,
+        const std::string name = idx >= 0 ? DisplayName(PhysicalRoot(idx)) : st.instanceId;
+        if (f.Feeds(seat)) ImGui::BulletText("%s  %s", st.type.c_str(), name.c_str());
+        else ImGui::TextColored(kBad, "  LEAK %s  %s  (%s)", st.type.c_str(), name.c_str(),
                                 f.owner >= 0 ? ("assigned to " + seats_[f.owner].name).c_str() : "unassigned");
     }
     if (g_rawInput.devices.empty()) ImGui::TextColored(kDim, "  no input yet");

@@ -78,8 +78,11 @@ int App::PhysicalRoot(int idx) const
         const DeviceNode& pn = tree_.nodes[p];
         if (IsContainer(pn.kind)) break;
         const std::string& pid = pn.instanceId;
+        // VHF\ = Virtual HID Framework children (our virtual keyboards/mice): the HID
+        // collection belongs to the VHF node, which is the "device".
         const bool sameDevice = StartsWith(pid, "USB\\") || StartsWith(pid, "HID\\") || StartsWith(pid, "HDAUDIO\\") ||
-                                StartsWith(pid, "BTHENUM\\") || StartsWith(pid, "BTHLEDEVICE\\") || StartsWith(pid, "BTHLE\\");
+                                StartsWith(pid, "BTHENUM\\") || StartsWith(pid, "BTHLEDEVICE\\") || StartsWith(pid, "BTHLE\\") ||
+                                StartsWith(pid, "VHF\\");
         if (!sameDevice) break;
         cur = p;
     }
@@ -131,7 +134,7 @@ void App::RebuildPhysicalModel()
     for (auto& [n, f] : functions_) {
         if (placed.count(n)) continue;
         const std::string& id = nodes[n].instanceId;
-        (StartsWith(id, "SWD\\") || StartsWith(id, "ROOT\\") ? virtualPhysical_ : otherPhysical_).push_back(n);
+        (StartsWith(id, "SWD\\") || StartsWith(id, "ROOT\\") || StartsWith(id, "VHF\\") ? virtualPhysical_ : otherPhysical_).push_back(n);
     }
     auto byKind = [&](int a, int b) {
         const int ka = (int)PrimaryKind(functions_[a]), kb = (int)PrimaryKind(functions_[b]);
@@ -145,6 +148,14 @@ std::string App::DisplayName(int idx) const
 {
     const DeviceNode& n = tree_.nodes[idx];
     if (n.kind == DeviceKind::RootHub) return "Root hub";
+    // Multiseat's own virtual devices: VHF\HID_DEVICE_SYSTEM_VHF\...&KBD01 / &MOU01.
+    if (StartsWith(n.instanceId, "VHF\\")) {
+        const size_t amp = n.instanceId.find_last_of('&');
+        const std::string tag = amp == std::string::npos ? n.instanceId : n.instanceId.substr(amp + 1);
+        if (tag.size() == 5 && StartsWith(tag, "KBD")) return "Multiseat virtual keyboard " + tag.substr(3);
+        if (tag.size() == 5 && StartsWith(tag, "MOU")) return "Multiseat virtual mouse " + tag.substr(3);
+        return "Virtual HID device (" + tag + ")";
+    }
     std::string base = !n.product.empty() && !IsGenericName(n.product) ? n.product : n.name;
     if (IsGenericName(base)) {
         // Look a couple of levels down for a better product string (composite devices).

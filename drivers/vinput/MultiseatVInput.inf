@@ -1,0 +1,67 @@
+;
+; MultiseatVInput.inf - Multiseat virtual keyboards and mice (KMDF + Virtual HID Framework)
+;
+; Root-enumerated. Install with:  MultiseatVInputCtl.exe install MultiseatVInput.inf   (elevated)
+;
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ManufacturerName%
+CatalogFile = MultiseatVInput.cat
+DriverVer   =
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+MultiseatVInput.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NT$ARCH$.10.0...16299
+
+[Standard.NT$ARCH$.10.0...16299]
+%DeviceDesc% = MultiseatVInput_Device, Root\MultiseatVInput
+
+[MultiseatVInput_Device.NT]
+CopyFiles = MultiseatVInput_CopyFiles
+
+[MultiseatVInput_CopyFiles]
+MultiseatVInput.sys
+
+[MultiseatVInput_Device.NT.HW]
+AddReg = MultiseatVInput_HW_AddReg
+
+[MultiseatVInput_HW_AddReg]
+; The Virtual HID Framework must sit below us to create the HID children.
+HKR,,"LowerFilters",0x00010000,"vhf"
+; Only SYSTEM and Administrators may open the control interface: creating a
+; virtual keyboard is an input-injection capability.
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+
+[MultiseatVInput_Device.NT.Services]
+AddService = MultiseatVInput,%SPSVCINST_ASSOCSERVICE%,MultiseatVInput_Service
+
+[MultiseatVInput_Service]
+DisplayName   = %ServiceName%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\MultiseatVInput.sys
+
+[MultiseatVInput_Device.NT.Wdf]
+KmdfService = MultiseatVInput, MultiseatVInput_WdfSection
+
+[MultiseatVInput_WdfSection]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+SPSVCINST_ASSOCSERVICE = 0x00000002
+ManufacturerName       = "Multiseat"
+DiskName               = "Multiseat Virtual Input Installation Disk"
+DeviceDesc             = "Multiseat Virtual Input Bus"
+ServiceName            = "Multiseat Virtual Input"

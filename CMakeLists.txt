@@ -47,4 +47,16 @@ add_subdirectory(probes)    # multiseat_probes: device/system probes
 add_subdirectory(service)   # MultiseatService.exe (session 0, owns the pipe)
 add_subdirectory(agent)     # MultiseatAgent.exe (one per seat session)
 add_subdirectory(frontend)  # MultiseatFrontend.exe
-# drivers/ needs the WDK and a test-signing VM (see drivers/README.md).
+add_subdirectory(tools/vinput) # MultiseatVInputCtl.exe (virtual keyboard/mouse control)
+
+# Kernel drivers are WDK MSBuild projects. They join the Visual Studio solution
+# when the WDK is installed; with Ninja, build them via `build.ps1 -Drivers`.
+file(GLOB MULTISEAT_WDK_VHF "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Include/*/shared/vhf.h"
+                            "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Include/*/km/vhf.h")
+if(MULTISEAT_WDK_VHF AND CMAKE_GENERATOR MATCHES "Visual Studio")
+  include_external_msproject(MultiseatVInput ${CMAKE_SOURCE_DIR}/drivers/vinput/MultiseatVInput.vcxproj
+    TYPE 8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942 PLATFORM x64)
+  set_target_properties(MultiseatVInput PROPERTIES FOLDER "drivers")
+elseif(NOT MULTISEAT_WDK_VHF)
+  message(STATUS "WDK not found: drivers are skipped (see drivers/README.md)")
+endif()

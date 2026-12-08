@@ -6,12 +6,14 @@
 #   .\build.ps1 -Run               # build then launch the frontend
 #   .\build.ps1 -Sln               # generate build\vs\Multiseat.slnx (Debug + Release) and open it
 #   .\build.ps1 -Sln -Build        # ...and build both configurations first
+#   .\build.ps1 -Drivers           # build the kernel drivers (WDK) -> build\drivers\<Config>\
 param(
     [ValidateSet('debug', 'release')] [string]$Preset = 'debug',
     [switch]$Run,
     [switch]$Sln,
     [switch]$Build,
-    [switch]$NoOpen
+    [switch]$NoOpen,
+    [switch]$Drivers
 )
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -21,6 +23,28 @@ if (-not (Test-Path "$root/third_party/imgui/imgui.h")) {
 }
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+
+if ($Drivers) {
+    # Drivers need a Visual Studio instance with the WDK's kernel-mode toolset.
+    $toolsetInstance = $null
+    foreach ($inst in (& $vswhere -all -products * -property installationPath)) {
+        if (Get-ChildItem "$inst\MSBuild\Microsoft\VC\*\Platforms\x64\PlatformToolsets\WindowsKernelModeDriver10.0" -ErrorAction SilentlyContinue) {
+            $toolsetInstance = $inst; break
+        }
+    }
+    if (-not $toolsetInstance) {
+        throw "No Visual Studio instance has the Windows Driver Kit toolset. Install the WDK (see drivers/README.md)."
+    }
+    $msbuild = Get-ChildItem "$toolsetInstance\MSBuild\Current\Bin\amd64\MSBuild.exe" | Select-Object -First 1
+    $config = if ($Preset -eq 'release') { 'Release' } else { 'Debug' }
+    foreach ($proj in Get-ChildItem "$root\drivers\*\*.vcxproj") {
+        Write-Host "Building $($proj.Name) ($config) with $toolsetInstance"
+        & $msbuild.FullName $proj.FullName /p:Configuration=$config /p:Platform=x64 /m /nologo /v:minimal
+        if ($LASTEXITCODE) { throw "Driver build failed: $($proj.Name)" }
+    }
+    Write-Host "Driver packages: $root\build\drivers\$config\"
+    return
+}
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw 'Visual Studio with the C++ x64 toolset was not found.' }
 
