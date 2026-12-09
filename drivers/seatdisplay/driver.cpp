@@ -5,9 +5,10 @@
 // session. This UMDF indirect display driver (IddCx 1.4, remote session driver) gives the
 // session one virtual monitor and receives every frame of its desktop through a swap chain.
 //
-// v0 (this file): proves the frames arrive by saving the latest one as a bitmap every two
-// seconds: %ProgramData%\Multiseat\logs\seat_session<N>.bmp. Next: hand frames to the
-// compositor that shows them on a physical monitor.
+// Each frame is copied (GPU to GPU) into a ring of shared textures for the compositor, which
+// shows it on a physical monitor (shared/include/multiseat/seatframes.h; tools/seatview).
+// Knob SaveFrames=1 also saves the latest frame as a bitmap every two seconds:
+// %ProgramData%\Multiseat\logs\seat_session<N>.bmp.
 #include <windows.h>
 #include <initguid.h> // DEVPKEY_Device_InstanceId
 #include <devpkey.h>
@@ -18,7 +19,10 @@
 #include <dxgi1_5.h>
 #include <wrl/client.h>
 
+#include <sddl.h>
+
 #include <multiseat/seatdisplay_ioctl.h>
+#include <multiseat/seatframes.h>
 
 #include <cstdio>
 #include <cwchar>
@@ -115,9 +119,135 @@ static IDDCX_TARGET_MODE TargetMode(const Mode& m)
     return t;
 }
 
+// ------------------------------------------------------------------ frame publishing
+// Hands each frame to the compositor (shared/include/multiseat/seatframes.h): a GPU copy into
+// one of MSSF_RING shared textures, then Latest/FrameCount in the shared header and the event.
+class FramePublisher {
+public:
+    explicit FramePublisher(ULONG session) : session_(session)
+    {
+        // SYSTEM, administrators and the UMDF host's account get everything; interactive users
+        // (the compositor runs in the console session) may map the header, wait on the event
+        // and open the textures. TODO: narrow to the compositor's account once the service
+        // launches it.
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;LS)(A;;GA;;;OW)(A;;GA;;;IU)",
+                                                                 SDDL_REVISION_1, &sd, nullptr))
+            sd_ = sd;
+        SECURITY_ATTRIBUTES sa = { sizeof(sa), sd_, FALSE };
+        wchar_t name[96];
+        swprintf_s(name, MSSF_SECTION_FMT, session_);
+        section_ = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, sizeof(MSSF_HEADER), name);
+        if (!section_) { Log("session %lu: cannot create %ls: error %lu", session_, name, GetLastError()); return; }
+        header_ = static_cast<MSSF_HEADER*>(MapViewOfFile(section_, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(MSSF_HEADER)));
+        swprintf_s(name, MSSF_EVENT_FMT, session_);
+        event_ = CreateEventW(&sa, FALSE, FALSE, name);
+        if (!header_ || !event_) { Log("session %lu: cannot create the frame header/event: error %lu", session_, GetLastError()); return; }
+        header_->Session = session_;
+        header_->Version = MSSF_VERSION;
+        header_->RingSize = MSSF_RING;
+        InterlockedExchange(&header_->Latest, -1);
+        header_->Magic = MSSF_MAGIC;
+        Log("session %lu: publishing frames as %ls", session_, name);
+    }
+    ~FramePublisher()
+    {
+        if (header_) { InterlockedExchange(&header_->Latest, -1); UnmapViewOfFile(header_); }
+        for (auto& t : ring_) { if (t.handle) CloseHandle(t.handle); }
+        if (event_) CloseHandle(event_);
+        if (section_) CloseHandle(section_);
+        if (sd_) LocalFree(sd_);
+    }
+
+    // Copy one frame into the ring and announce it. Never waits for the compositor.
+    void Publish(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* frame, LUID adapter)
+    {
+        if (!header_) return;
+        D3D11_TEXTURE2D_DESC d;
+        frame->GetDesc(&d);
+        if (!ring_[0].tex || d.Width != width_ || d.Height != height_ || d.Format != format_) {
+            if (!CreateRing(device, d, adapter)) return;
+        }
+        const ULONG i = next_;
+        Slot& s = ring_[i];
+        if (s.mutex->AcquireSync(0, 0) != S_OK) { InterlockedIncrement64(&header_->Dropped); return; }
+        context->CopyResource(s.tex.Get(), frame);
+        s.mutex->ReleaseSync(0);
+        next_ = (i + 1) % MSSF_RING;
+        LARGE_INTEGER qpc;
+        QueryPerformanceCounter(&qpc);
+        InterlockedExchange64(&header_->PublishQpc, qpc.QuadPart);
+        InterlockedExchange(&header_->Latest, (LONG)i);
+        InterlockedIncrement64(&header_->FrameCount);
+        SetEvent(event_);
+    }
+
+private:
+    struct Slot {
+        ComPtr<ID3D11Texture2D> tex;
+        ComPtr<IDXGIKeyedMutex> mutex;
+        HANDLE handle = nullptr;
+    };
+
+    bool CreateRing(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& frame, LUID adapter)
+    {
+        InterlockedExchange(&header_->Latest, -1);
+        for (auto& t : ring_) { if (t.handle) CloseHandle(t.handle); t = Slot(); }
+        // Unique across driver host restarts, so the compositor never reopens stale names.
+        static volatile LONG counter = 0;
+        const ULONG gen = ((GetTickCount() << 8) | (InterlockedIncrement(&counter) & 0xFF)) & 0x7FFFFFFF;
+        D3D11_TEXTURE2D_DESC t = {};
+        t.Width = frame.Width;
+        t.Height = frame.Height;
+        t.MipLevels = 1;
+        t.ArraySize = 1;
+        t.Format = frame.Format;
+        t.SampleDesc = { 1, 0 };
+        t.Usage = D3D11_USAGE_DEFAULT;
+        t.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        t.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+        SECURITY_ATTRIBUTES sa = { sizeof(sa), sd_, FALSE };
+        for (ULONG i = 0; i < MSSF_RING; ++i) {
+            Slot& s = ring_[i];
+            HRESULT hr = device->CreateTexture2D(&t, nullptr, &s.tex);
+            ComPtr<IDXGIResource1> res;
+            if (SUCCEEDED(hr)) hr = s.tex.As(&res);
+            if (SUCCEEDED(hr)) hr = s.tex.As(&s.mutex);
+            wchar_t name[96];
+            swprintf_s(name, MSSF_TEXTURE_FMT, session_, gen, i);
+            if (SUCCEEDED(hr)) hr = res->CreateSharedHandle(&sa, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, name, &s.handle);
+            if (FAILED(hr)) {
+                Log("session %lu: cannot create shared frame texture %lu: 0x%08lx", session_, i, hr);
+                for (auto& x : ring_) { if (x.handle) CloseHandle(x.handle); x = Slot(); }
+                width_ = 0;
+                return false;
+            }
+        }
+        width_ = frame.Width; height_ = frame.Height; format_ = frame.Format;
+        next_ = 0;
+        header_->Width = width_;
+        header_->Height = height_;
+        header_->Format = (ULONG)format_;
+        header_->Adapter = adapter;
+        MemoryBarrier();
+        InterlockedExchange(&header_->Generation, (LONG)gen);
+        Log("session %lu: shared frame ring %ux%u format %d, generation %lu", session_, width_, height_, (int)format_, gen);
+        return true;
+    }
+
+    ULONG session_;
+    PSECURITY_DESCRIPTOR sd_ = nullptr;
+    HANDLE section_ = nullptr, event_ = nullptr;
+    MSSF_HEADER* header_ = nullptr;
+    Slot ring_[MSSF_RING];
+    UINT width_ = 0, height_ = 0;
+    DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
+    ULONG next_ = 0;
+};
+
 // ------------------------------------------------------------------ frames
-// One per assigned swap chain: a thread that takes every frame and, for now, saves one as a
-// bitmap every two seconds.
+// One per assigned swap chain: a thread that takes every frame, publishes it to the
+// compositor and (knob SaveFrames=1) saves one as a bitmap every two seconds.
 class FrameProcessor {
 public:
     FrameProcessor(IDDCX_SWAPCHAIN swapChain, HANDLE nextSurface, LUID renderAdapter, ULONG session)
@@ -165,6 +295,8 @@ private:
         HRESULT hr = IddCxSwapChainSetDevice(swapChain_, &set);
         if (FAILED(hr)) { Log("session %lu: IddCxSwapChainSetDevice failed 0x%08lx", session_, hr); return; }
         Log("session %lu: receiving frames", session_);
+        FramePublisher publisher(session_);
+        const bool save = Knob(L"SaveFrames", 0) != 0;
         ULONGLONG nextSave = 0, frames = 0;
         for (;;) {
             IDARG_OUT_RELEASEANDACQUIREBUFFER buffer = {};
@@ -179,7 +311,10 @@ private:
             ComPtr<IDXGIResource> surface;
             surface.Attach(buffer.MetaData.pSurface);
             ++frames;
-            if (GetTickCount64() >= nextSave) {
+            ComPtr<ID3D11Texture2D> tex;
+            if (SUCCEEDED(surface.As(&tex))) publisher.Publish(device_.Get(), context_.Get(), tex.Get(), adapterLuid_);
+            if (frames == 1 || frames % 3600 == 0) Log("session %lu: %llu frames", session_, frames);
+            if (save && GetTickCount64() >= nextSave) {
                 nextSave = GetTickCount64() + 2000;
                 SaveFrame(surface.Get(), frames);
             }
