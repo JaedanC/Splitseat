@@ -47,6 +47,51 @@ RdpIdd's sequence (IddCx 1.10 `*2` callbacks: QueryTargetInfo, QueryTargetModes2
 CommitModes2, DisplayConfigUpdate2; caps 0xC0 bits; one target mode), what the four
 earlier IOCTLs set up, and termsrv's own trace for reason 17.
 
+**SOLVED 2026-12-09: `IDDCX_ADAPTER_CAPS.MaxDisplayPipelineRate` was 0.** With a
+kernel debugger on the VM (KDNET) the failing request was traced to IndirectKmd
+`INDIRECT_DEVICE::EnumVidPnCofuncModality` returning STATUS_UNSUCCESSFUL (its source line
+0x151): it offers only source modes whose required bandwidth fits the adapter's budget
+(`adapter+0x390`, from MaxDisplayPipelineRate), and with 0 none fit. Earlier requests had a
+pinned source mode and skipped that check, which is why only the broker's
+`ApplyDisplayState` request failed. RdpIdd sets it to ~0 (unlimited); we now do too (knob
+`NoPipelineRate=1` restores 0). Result: seat 2 runs on MultiseatSeatDisplay, the swap chain
+delivers 1920x1080 frames (rendered on the Basic Render Driver in the VM) and the driver
+saves them as `seat_session<N>.bmp`. A first swap chain may end with 0x887a0026
+(DXGI_ERROR_ACCESS_LOST) during the initial mode commits; the next one is kept.
+
+Note: the first session after installing a new driver package can miss the hand-over
+(the new devnode is installed and restarted once, and termsrv never calls OnDriverLoad);
+the next session works.
+
+**Who actually rejects it (traced 2026-12-08):** not termsrv. The chain, from ETW
+(DxgKrnl, Kernel-PnP, DispBroker*, `Microsoft.Windows.Graphics.DxgDiagnostics`
+{221d444c-d07e-4fde-b425-15b746cf535b}) and the public PDBs of dxgkrnl / DispBroker /
+win32kbase:
+
+1. `IddCxAdapterDisplayConfigUpdate` -> IddCx escape 0x2 -> dxgkrnl does not apply it; it
+   caches it per session (`DXGSESSIONDATA` "cached IDD display config request").
+2. When the session's display broker (DispBroker.Desktop.dll inside the session's
+   **dwm.exe**) connects, dxgkrnl re-sends it (`SendCachedIddDisplayConfigRequest`, ALPC msg
+   0x120000). The broker's `RemoteSessionHandler::ApplyDisplayState` calls
+   `DisplayState::FunctionalizeCore` -> win32u `FunctionalizeDisplayConfig`, which fails:
+   DispBroker logs "Failed to functionalize topology" (displaystate.cpp 435, 0xD0000001).
+3. dxgkrnl logs (AzureTriage) "Failed to re-send IDD display config request in session N,
+   Status 0xC0000001" and fails the adapter (PnP problem 43, ProblemStatus 0) -> termsrv's
+   IddStateMachine `DeviceHasProblem` -> PreDisconnect reason 17.
+4. In dxgkrnl, `CCD_TOPOLOGY::FunctionalizeWorker` (remote-session branch) logs the
+   FUNCTIONALIZE_PACKET "begin" (1 path, target 256 on our adapter) but never a BML packet:
+   it fails inside `BmlGetPathModalityForAdapter` before mode matching. Candidates: the
+   session check there (caller session's terminal LUID from win32k
+   `DxgkCddEngIsRemoteConnection`, UserSessionState+0xdbd0, must equal the adapter's
+   +0x130c) or `CreateClientVidPn` / `BmlPreparePathOrderAndVidPn`. Static reading can't
+   tell which; next step is a kernel debugger on the VM (KDNET) to break there.
+
+Ruled out on the way (each tested): missing EDID (now supplied: "MSE0001" monitor appears),
+monitor type (OTHER 0xFFFFFFFF like RdpIdd: same result), the provider closing its device
+handle (now kept until OnDriverUnload, like rdpcorets: same result). RdpIdd itself
+(RdpIdd.dll + PDB) uses the IddCx 1.10 `*2` callbacks, monitor type OTHER, EDID only when
+the client sends one, and talks to rdpcorets over file read/write, not IOCTLs.
+
 **Why (as far as can be seen):** reason 17 is `ERRINFO_CLOSE_STACK_ON_DRIVER_FAILURE`,
 "the display driver in the remote session started successfully, but due to internal
 failures was not usable by the remoting stack". termsrv's public symbols show a private

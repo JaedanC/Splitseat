@@ -387,6 +387,11 @@ static NTSTATUS EvtD0Entry(WDFDEVICE device, WDF_POWER_DEVICE_STATE)
     // IddCx requires remote session drivers to set USE_SMALLEST_MODE too.
     caps.Flags = (IDDCX_ADAPTER_FLAGS)knob(L"Flags", IDDCX_ADAPTER_FLAGS_REMOTE_SESSION_DRIVER | IDDCX_ADAPTER_FLAGS_USE_SMALLEST_MODE);
     caps.MaxMonitorsSupported = knob(L"MaxMonitors", 1);
+    // The adapter's display bandwidth budget. Left at 0, IndirectKmd's EnumVidPnCofuncModality
+    // finds every mode too expensive once the session's display broker asks for an unpinned
+    // source mode and fails with STATUS_UNSUCCESSFUL (line 0x151), which kills the adapter
+    // (termsrv reason 17). RdpIdd sets "unlimited" too. Knob NoPipelineRate=1 restores 0.
+    caps.MaxDisplayPipelineRate = knob(L"NoPipelineRate", 0) ? 0 : ~0ull;
     caps.EndPointDiagnostics.Size = sizeof(caps.EndPointDiagnostics);
     caps.EndPointDiagnostics.GammaSupport = IDDCX_FEATURE_IMPLEMENTATION_NONE;
     caps.EndPointDiagnostics.TransmissionType = (IDDCX_TRANSMISSION_TYPE)knob(L"TransmissionType", IDDCX_TRANSMISSION_TYPE_WIRED_OTHER);
@@ -424,6 +429,42 @@ static NTSTATUS EvtAdapterInitFinished(IDDCX_ADAPTER adapter, const IDARG_IN_ADA
     return STATUS_SUCCESS;
 }
 
+// The monitor's EDID. Without one the kernel's monitor handling fails the device with
+// STATUS_MONITOR_NO_DESCRIPTOR (0xC01D0001) as soon as the layout is applied (problem code 43,
+// termsrv then drops the session with ERRINFO_CLOSE_STACK_ON_DRIVER_FAILURE).
+// EDID 1.4: manufacturer "MSE", digital, 527x296 mm, preferred timing 1920x1080@60 (148.5 MHz).
+static const BYTE* SeatEdid()
+{
+    static BYTE edid[128] = {
+        0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,             // header
+        0x36, 0x65, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00,             // "MSE", product 1, serial 1
+        0x01, 0x24, 0x01, 0x04,                                     // week 1 of 2026, EDID 1.4
+        0xA5, 0x35, 0x1E, 0x78, 0x06,                               // digital 8 bpc, 53x30 cm, gamma 2.2, sRGB + preferred timing
+        0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54, // chromaticity (sRGB)
+        0x00, 0x00, 0x00,                                           // established timings
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,             // standard timings (unused)
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        // detailed timing: 1920x1080@60, 148.5 MHz, 527x296 mm
+        0x02, 0x3A, 0x80, 0x18, 0x71, 0x38, 0x2D, 0x40, 0x58, 0x2C, 0x45, 0x00, 0x0F, 0x28, 0x21, 0x00, 0x00, 0x1E,
+        // monitor name "Multiseat"
+        0x00, 0x00, 0x00, 0xFC, 0x00, 'M', 'u', 'l', 't', 'i', 's', 'e', 'a', 't', 0x0A, 0x20, 0x20, 0x20,
+        // range limits: 30-75 Hz vertical, 30-80 kHz horizontal, 160 MHz
+        0x00, 0x00, 0x00, 0xFD, 0x00, 0x1E, 0x4B, 0x1E, 0x50, 0x10, 0x00, 0x0A, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+        // dummy descriptor
+        0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, // no extensions
+        0x00, // checksum, computed below
+    };
+    static bool done = false;
+    if (!done) {
+        BYTE sum = 0;
+        for (int i = 0; i < 127; ++i) sum = (BYTE)(sum + edid[i]);
+        edid[127] = (BYTE)(0x100 - sum);
+        done = true;
+    }
+    return edid;
+}
+
 // Create the monitor and set the session's layout (inside IOCTL_MSSD_CONNECT).
 static NTSTATUS ConnectMonitor(WDFDEVICE device, const MSSD_CONNECT& req)
 {
@@ -436,6 +477,10 @@ static NTSTATUS ConnectMonitor(WDFDEVICE device, const MSSD_CONNECT& req)
         info.ConnectorIndex = 0;
         info.MonitorDescription.Size = sizeof(info.MonitorDescription);
         info.MonitorDescription.Type = IDDCX_MONITOR_DESCRIPTION_TYPE_EDID;
+        if (!Knob(L"NoEdid", 0)) {
+            info.MonitorDescription.DataSize = 128;
+            info.MonitorDescription.pData = const_cast<BYTE*>(SeatEdid());
+        }
         CoCreateGuid(&info.MonitorContainerId);
         WDF_OBJECT_ATTRIBUTES attr;
         WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, MonitorContext);

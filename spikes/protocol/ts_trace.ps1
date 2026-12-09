@@ -6,7 +6,7 @@ Remove-Item $etl, $xml -ErrorAction SilentlyContinue
 $ws = 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\Multiseat'
 $prev = (Get-ItemProperty $ws).SpikeIddHardwareId
 Set-ItemProperty $ws SpikeIddHardwareId $Hwid
-$providers = '{C76BAA63-AE81-421C-B425-340B4B24157F}', '{5D896912-022D-40AA-A3A8-4FA5515C76D7}', '{F1394DE0-32C7-4A76-A6DE-B245E48F4615}',
+$providers = '{5283d5f6-65b5-425f-a30b-f16c057d6b57}', '{C76BAA63-AE81-421C-B425-340B4B24157F}', '{5D896912-022D-40AA-A3A8-4FA5515C76D7}', '{F1394DE0-32C7-4A76-A6DE-B245E48F4615}',
              '{966CD1C0-3F69-42AD-9877-517DCE8462B4}', '{9E9BBA3C-2E38-40CB-99F4-9E8281425164}', '{DBE9B383-7CF3-4331-91CC-A3CB16A3B538}'
 logman stop tstrace -ets 2>$null | Out-Null
 logman create trace tstrace -ets -o $etl -bs 512 -nb 32 64 -p $providers[0] 0xffffffffffffffff 0x5 | Out-Null

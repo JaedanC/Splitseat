@@ -313,6 +313,7 @@ public:
     ~Connection() override
     {
         SecureZeroMemory(password_, sizeof(password_));
+        CloseDisplay();
         Log("Connection #%lu destroyed", n_);
     }
 
@@ -655,16 +656,33 @@ public:
                 DWORD got = 0;
                 const BOOL ok = DeviceIoControl(h, IOCTL_MSSD_CONNECT, &req, sizeof(req), nullptr, 0, &got, nullptr);
                 Log("#%lu   seat display: connect %lux%lu -> %s (error %lu)", n_, req.Width, req.Height, ok ? "ok" : "failed", ok ? 0 : GetLastError());
-                CloseHandle(h);
+                // Keep the handle for the session, like rdpcorets does with RdpIdd's: test whether
+                // closing it is what fails the adapter.
+                if (RegDword(L"SpikeKeepDisplayHandle", 1)) {
+                    CloseDisplay();
+                    display_ = h;
+                } else {
+                    CloseHandle(h);
+                }
             }
         }
         return S_OK;
     }
-    STDMETHODIMP OnDriverUnload(ULONG session) override { Log("#%lu OnDriverUnload(session %lu)", n_, session); return S_OK; }
+    STDMETHODIMP OnDriverUnload(ULONG session) override
+    {
+        Log("#%lu OnDriverUnload(session %lu)", n_, session);
+        CloseDisplay();
+        return S_OK;
+    }
+    void CloseDisplay()
+    {
+        if (display_ != INVALID_HANDLE_VALUE) { CloseHandle(display_); display_ = INVALID_HANDLE_VALUE; }
+    }
     STDMETHODIMP EnableWddmIdd(BOOL enabled) override { Log("#%lu EnableWddmIdd(%d)", n_, enabled); return S_OK; }
 
 private:
     ULONG n_;
+    HANDLE display_ = INVALID_HANDLE_VALUE;
 };
 
 // ------------------------------------------------------------------ listener
