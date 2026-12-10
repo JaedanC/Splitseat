@@ -5,6 +5,7 @@
 #include <multiseat/wire.h>
 
 #include "seat_credentials.h"
+#include <multiseat/seatdisplay_ioctl.h>
 #include "probes.h"
 
 #include <algorithm>
@@ -374,6 +375,31 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         if (!error.empty()) SendTo(c, ErrorMessage(error));
         return true;
     }
+    case MsgType::SetSeatMonitors: {
+        const int seat = r.u8();
+        const int count = r.u8();
+        MSSD_SET_MONITORS req = {};
+        req.Size = sizeof(req);
+        req.Count = (ULONG)std::clamp(count, 0, MSSD_MAX_MONITORS);
+        for (int k = 0; k < count; ++k) {
+            const uint32_t w = r.u32(), h = r.u32();
+            if (k < MSSD_MAX_MONITORS) { req.Monitors[k].Width = w; req.Monitors[k].Height = h; req.Monitors[k].RefreshHz = 60; }
+        }
+        if (!r.good()) return false;
+        std::string error;
+        if (!CallerIsAdmin(c) && c->session != WTSGetActiveConsoleSessionId()) error = "only an administrator or the console user may change seat monitors";
+        else if (!active_) error = "Multiseat is off";
+        else if (seat < 0 || seat >= kMaxSeats || req.Count < 1) error = "bad request";
+        else error = SetSeatMonitors(seat, req);
+        if (error.empty()) {
+            Writer w(MsgType::Ack);
+            w.str("ok");
+            SendTo(c, w.data());
+        } else {
+            SendTo(c, ErrorMessage(error));
+        }
+        return true;
+    }
     case MsgType::SetActive: {
         const bool on = r.u8() != 0;
         if (!r.good()) return false;
@@ -487,6 +513,34 @@ std::string Server::DriverStatusMessage() const
     Writer w(MsgType::DriverStatus);
     (engine_ ? engine_->Report() : DriverReport{}).Write(w);
     return w.data();
+}
+
+// Send the seat's monitor list to the seat display of its session (session 0 may open it).
+std::string Server::SetSeatMonitors(int seat, const MSSD_SET_MONITORS& req)
+{
+    Config cfg;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        std::string err;
+        ParseConfig(configText_, cfg, err);
+    }
+    const std::string& account = cfg.seats[seat].account;
+    uint32_t session = 0;
+    for (auto& si : EnumerateSessions())
+        if (si.id != 0 && !account.empty() && (EqualsI(si.user, account) || EndsWithI(si.user, "\\" + account))) session = si.id;
+    if (!session) return "seat " + std::to_string(seat + 1) + " has no session";
+    wchar_t path[160];
+    swprintf_s(path, L"\\\\?\\SWD#RemoteDisplayEnum#MultiseatSeatDisplay&SessionId_%04lu#%s", (unsigned long)session, MSSD_INTERFACE_GUID_TEXT);
+    HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return "cannot open seat " + std::to_string(seat + 1) + "'s display: error " + std::to_string(GetLastError());
+    DWORD got = 0;
+    const BOOL ok = DeviceIoControl(h, IOCTL_MSSD_SET_MONITORS, (void*)&req, sizeof(req), nullptr, 0, &got, nullptr);
+    const DWORD err = ok ? 0 : GetLastError();
+    CloseHandle(h);
+    std::string desc;
+    for (ULONG k = 0; k < req.Count; ++k) desc += (k ? " + " : "") + std::to_string(req.Monitors[k].Width) + "x" + std::to_string(req.Monitors[k].Height);
+    Log("Seat %d (session %lu) monitors %s%s", seat + 1, (unsigned long)session, desc.c_str(), ok ? "" : (" failed: error " + std::to_string(err)).c_str());
+    return ok ? std::string() : "seat display refused the monitors: error " + std::to_string(err);
 }
 
 std::string Server::ActiveMessage() const

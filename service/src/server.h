@@ -54,6 +54,7 @@ private:
     void SetActive(bool on, const char* why);
     void SignOutSeats();
     std::string ActiveMessage() const;
+    std::string SetSeatMonitors(int seat, const struct _MSSD_SET_MONITORS& req); // "" or the error
 
     bool consoleMode_;
     HANDLE stop_;

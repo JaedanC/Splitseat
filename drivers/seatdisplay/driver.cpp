@@ -24,6 +24,7 @@
 #include <multiseat/seatdisplay_ioctl.h>
 #include <multiseat/seatframes.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cwchar>
 #include <memory>
@@ -124,7 +125,7 @@ static IDDCX_TARGET_MODE TargetMode(const Mode& m)
 // one of MSSF_RING shared textures, then Latest/FrameCount in the shared header and the event.
 class FramePublisher {
 public:
-    explicit FramePublisher(ULONG session) : session_(session)
+    FramePublisher(ULONG session, ULONG monitor) : session_(session), monitor_(monitor)
     {
         // SYSTEM, administrators and the UMDF host's account get everything; interactive users
         // (the compositor runs in the console session) may map the header, wait on the event
@@ -136,14 +137,15 @@ public:
             sd_ = sd;
         SECURITY_ATTRIBUTES sa = { sizeof(sa), sd_, FALSE };
         wchar_t name[96];
-        swprintf_s(name, MSSF_SECTION_FMT, session_);
+        swprintf_s(name, MSSF_SECTION_FMT, session_, monitor_);
         section_ = CreateFileMappingW(INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, sizeof(MSSF_HEADER), name);
         if (!section_) { Log("session %lu: cannot create %ls: error %lu", session_, name, GetLastError()); return; }
         header_ = static_cast<MSSF_HEADER*>(MapViewOfFile(section_, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(MSSF_HEADER)));
-        swprintf_s(name, MSSF_EVENT_FMT, session_);
+        swprintf_s(name, MSSF_EVENT_FMT, session_, monitor_);
         event_ = CreateEventW(&sa, FALSE, FALSE, name);
         if (!header_ || !event_) { Log("session %lu: cannot create the frame header/event: error %lu", session_, GetLastError()); return; }
         header_->Session = session_;
+        header_->Monitor = monitor_;
         header_->Version = MSSF_VERSION;
         header_->RingSize = MSSF_RING;
         InterlockedExchange(&header_->Latest, -1);
@@ -214,7 +216,7 @@ private:
             if (SUCCEEDED(hr)) hr = s.tex.As(&res);
             if (SUCCEEDED(hr)) hr = s.tex.As(&s.mutex);
             wchar_t name[96];
-            swprintf_s(name, MSSF_TEXTURE_FMT, session_, gen, i);
+            swprintf_s(name, MSSF_TEXTURE_FMT, session_, monitor_, gen, i);
             if (SUCCEEDED(hr)) hr = res->CreateSharedHandle(&sa, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, name, &s.handle);
             if (FAILED(hr)) {
                 Log("session %lu: cannot create shared frame texture %lu: 0x%08lx", session_, i, hr);
@@ -235,7 +237,7 @@ private:
         return true;
     }
 
-    ULONG session_;
+    ULONG session_, monitor_;
     PSECURITY_DESCRIPTOR sd_ = nullptr;
     HANDLE section_ = nullptr, event_ = nullptr;
     MSSF_HEADER* header_ = nullptr;
@@ -250,8 +252,8 @@ private:
 // compositor and (knob SaveFrames=1) saves one as a bitmap every two seconds.
 class FrameProcessor {
 public:
-    FrameProcessor(IDDCX_SWAPCHAIN swapChain, HANDLE nextSurface, LUID renderAdapter, ULONG session)
-        : swapChain_(swapChain), nextSurface_(nextSurface), adapterLuid_(renderAdapter), session_(session),
+    FrameProcessor(IDDCX_SWAPCHAIN swapChain, HANDLE nextSurface, LUID renderAdapter, ULONG session, ULONG monitor)
+        : swapChain_(swapChain), nextSurface_(nextSurface), adapterLuid_(renderAdapter), session_(session), monitor_(monitor),
           stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
     {
         thread_ = CreateThread(nullptr, 0, [](void* p) -> DWORD { static_cast<FrameProcessor*>(p)->Run(); return 0; }, this, 0, nullptr);
@@ -295,7 +297,7 @@ private:
         HRESULT hr = IddCxSwapChainSetDevice(swapChain_, &set);
         if (FAILED(hr)) { Log("session %lu: IddCxSwapChainSetDevice failed 0x%08lx", session_, hr); return; }
         Log("session %lu: receiving frames", session_);
-        FramePublisher publisher(session_);
+        FramePublisher publisher(session_, monitor_);
         const bool save = Knob(L"SaveFrames", 0) != 0;
         ULONGLONG nextSave = 0, frames = 0;
         for (;;) {
@@ -363,7 +365,7 @@ private:
         fh.bfOffBits = sizeof(fh) + sizeof(ih);
         fh.bfSize = fh.bfOffBits + bytes;
         wchar_t path[MAX_PATH];
-        swprintf_s(path, LR"(C:\ProgramData\Multiseat\logs\seat_session%lu.bmp)", session_);
+        swprintf_s(path, LR"(C:\ProgramData\Multiseat\logs\seat_session%lu_%lu.bmp)", session_, monitor_);
         HANDLE f = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
         if (f != INVALID_HANDLE_VALUE) {
             DWORD w;
@@ -381,7 +383,7 @@ private:
     IDDCX_SWAPCHAIN swapChain_;
     HANDLE nextSurface_;
     LUID adapterLuid_;
-    ULONG session_;
+    ULONG session_, monitor_;
     HANDLE stop_, thread_ = nullptr;
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext> context_;
@@ -390,17 +392,33 @@ private:
     DXGI_FORMAT stagingFormat_ = DXGI_FORMAT_UNKNOWN;
 };
 
-// ------------------------------------------------------------------ device / adapter / monitor
+// ------------------------------------------------------------------ device / adapter / monitors
+// A seat can have up to MSSD_MAX_MONITORS monitors (IOCTL_MSSD_SET_MONITORS from the
+// compositor's layout); the provider's connect creates the first one. Each is offered exactly
+// its requested size as a mode and the monitors are arranged left to right as one desktop.
+struct SeatMonitor {
+    IDDCX_MONITOR object = nullptr;
+    MSSD_MONITOR want = { 1920, 1080, 60, 0, 0 };
+};
+
+struct SeatState {
+    std::mutex mu; // IOCTLs and mode queries come on different threads
+    SeatMonitor monitors[MSSD_MAX_MONITORS];
+    ULONG count = 0;
+};
+
 struct DeviceContext {
     IDDCX_ADAPTER adapter;
-    IDDCX_MONITOR monitor;
     ULONG session;
     bool adapterStarted;
+    SeatState* state; // owned; freed in EvtDeviceCleanup
 };
 WDF_DECLARE_CONTEXT_TYPE(DeviceContext);
 
 struct MonitorContext {
     ULONG session;
+    ULONG index;      // the seat monitor (0 = primary)
+    WDFDEVICE device;
     FrameProcessor* frames;
 };
 WDF_DECLARE_CONTEXT_TYPE(MonitorContext);
@@ -410,8 +428,13 @@ struct AdapterContext {
 };
 WDF_DECLARE_CONTEXT_TYPE(AdapterContext);
 
+// Every seat display device in this host process (EvtParseMonitorDescription has no monitor).
+static std::mutex g_devicesMu;
+static std::vector<WDFDEVICE> g_devices;
+
 extern "C" DRIVER_INITIALIZE DriverEntry;
 static EVT_WDF_DRIVER_DEVICE_ADD EvtDeviceAdd;
+static EVT_WDF_OBJECT_CONTEXT_CLEANUP EvtDeviceCleanup;
 static EVT_WDF_DEVICE_D0_ENTRY EvtD0Entry;
 static EVT_IDD_CX_ADAPTER_INIT_FINISHED EvtAdapterInitFinished;
 static EVT_IDD_CX_DEVICE_IO_CONTROL EvtDeviceIoControl;
@@ -491,6 +514,7 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER, PWDFDEVICE_INIT init)
 
     WDF_OBJECT_ATTRIBUTES attr;
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, DeviceContext);
+    attr.EvtCleanupCallback = EvtDeviceCleanup;
     WDFDEVICE device = nullptr;
     status = WdfDeviceCreate(&init, &attr, &device);
     if (!NT_SUCCESS(status)) { Log("WdfDeviceCreate failed 0x%08lx", status); return status; }
@@ -498,10 +522,25 @@ static NTSTATUS EvtDeviceAdd(WDFDRIVER, PWDFDEVICE_INIT init)
     if (!NT_SUCCESS(status)) { Log("IddCxDeviceInitialize failed 0x%08lx", status); return status; }
     DeviceContext* ctx = WdfObjectGet_DeviceContext(device);
     ctx->adapter = nullptr;
-    ctx->monitor = nullptr;
     ctx->adapterStarted = false;
+    ctx->state = new SeatState();
     ctx->session = SessionFromInstanceId(device);
+    {
+        std::lock_guard<std::mutex> lock(g_devicesMu);
+        g_devices.push_back(device);
+    }
     return STATUS_SUCCESS;
+}
+
+static void EvtDeviceCleanup(WDFOBJECT object)
+{
+    DeviceContext* ctx = WdfObjectGet_DeviceContext((WDFDEVICE)object);
+    {
+        std::lock_guard<std::mutex> lock(g_devicesMu);
+        g_devices.erase(std::remove(g_devices.begin(), g_devices.end(), (WDFDEVICE)object), g_devices.end());
+    }
+    delete ctx->state;
+    ctx->state = nullptr;
 }
 
 static NTSTATUS EvtD0Entry(WDFDEVICE device, WDF_POWER_DEVICE_STATE)
@@ -521,7 +560,7 @@ static NTSTATUS EvtD0Entry(WDFDEVICE device, WDF_POWER_DEVICE_STATE)
     caps.Size = sizeof(caps);
     // IddCx requires remote session drivers to set USE_SMALLEST_MODE too.
     caps.Flags = (IDDCX_ADAPTER_FLAGS)knob(L"Flags", IDDCX_ADAPTER_FLAGS_REMOTE_SESSION_DRIVER | IDDCX_ADAPTER_FLAGS_USE_SMALLEST_MODE);
-    caps.MaxMonitorsSupported = knob(L"MaxMonitors", 1);
+    caps.MaxMonitorsSupported = knob(L"MaxMonitors", MSSD_MAX_MONITORS);
     // The adapter's display bandwidth budget. Left at 0, IndirectKmd's EnumVidPnCofuncModality
     // finds every mode too expensive once the session's display broker asks for an unpinned
     // source mode and fails with STATUS_UNSUCCESSFUL (line 0x151), which kills the adapter
@@ -564,15 +603,15 @@ static NTSTATUS EvtAdapterInitFinished(IDDCX_ADAPTER adapter, const IDARG_IN_ADA
     return STATUS_SUCCESS;
 }
 
-// The monitor's EDID. Without one the kernel's monitor handling fails the device with
-// STATUS_MONITOR_NO_DESCRIPTOR (0xC01D0001) as soon as the layout is applied (problem code 43,
-// termsrv then drops the session with ERRINFO_CLOSE_STACK_ON_DRIVER_FAILURE).
-// EDID 1.4: manufacturer "MSE", digital, 527x296 mm, preferred timing 1920x1080@60 (148.5 MHz).
-static const BYTE* SeatEdid()
+// The EDID of seat monitor 'index': EDID 1.4, manufacturer "MSE", digital, preferred timing
+// 1920x1080@60. The serial number is index + 1, so each monitor is distinct to Windows (its
+// display settings are remembered per monitor) and EvtParseMonitorDescription knows which
+// monitor it is describing.
+static void SeatEdid(ULONG index, BYTE (&edid)[128])
 {
-    static BYTE edid[128] = {
+    static const BYTE base[128] = {
         0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,             // header
-        0x36, 0x65, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00,             // "MSE", product 1, serial 1
+        0x36, 0x65, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00,             // "MSE", product 1, serial (patched)
         0x01, 0x24, 0x01, 0x04,                                     // week 1 of 2026, EDID 1.4
         0xA5, 0x35, 0x1E, 0x78, 0x06,                               // digital 8 bpc, 53x30 cm, gamma 2.2, sRGB + preferred timing
         0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54, // chromaticity (sRGB)
@@ -583,75 +622,173 @@ static const BYTE* SeatEdid()
         0x02, 0x3A, 0x80, 0x18, 0x71, 0x38, 0x2D, 0x40, 0x58, 0x2C, 0x45, 0x00, 0x0F, 0x28, 0x21, 0x00, 0x00, 0x1E,
         // monitor name "Multiseat"
         0x00, 0x00, 0x00, 0xFC, 0x00, 'M', 'u', 'l', 't', 'i', 's', 'e', 'a', 't', 0x0A, 0x20, 0x20, 0x20,
-        // range limits: 30-75 Hz vertical, 30-80 kHz horizontal, 160 MHz
-        0x00, 0x00, 0x00, 0xFD, 0x00, 0x1E, 0x4B, 0x1E, 0x50, 0x10, 0x00, 0x0A, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+        // range limits: 24-240 Hz vertical, 15-255 kHz horizontal, 2550 MHz (any size we offer)
+        0x00, 0x00, 0x00, 0xFD, 0x00, 0x18, 0xF0, 0x0F, 0xFF, 0xFF, 0x00, 0x0A, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
         // dummy descriptor
         0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, // no extensions
         0x00, // checksum, computed below
     };
-    static bool done = false;
-    if (!done) {
-        BYTE sum = 0;
-        for (int i = 0; i < 127; ++i) sum = (BYTE)(sum + edid[i]);
-        edid[127] = (BYTE)(0x100 - sum);
-        done = true;
-    }
-    return edid;
+    memcpy(edid, base, sizeof(edid));
+    const ULONG serial = index + 1;
+    edid[12] = (BYTE)serial; edid[13] = (BYTE)(serial >> 8); edid[14] = (BYTE)(serial >> 16); edid[15] = (BYTE)(serial >> 24);
+    BYTE sum = 0;
+    for (int i = 0; i < 127; ++i) sum = (BYTE)(sum + edid[i]);
+    edid[127] = (BYTE)(0x100 - sum);
 }
 
-// Create the monitor and set the session's layout (inside IOCTL_MSSD_CONNECT).
-static NTSTATUS ConnectMonitor(WDFDEVICE device, const MSSD_CONNECT& req)
+// ---- modes: the monitor's requested size first (preferred), then the standard sizes
+static std::vector<Mode> ModesFor(const MSSD_MONITOR& want)
+{
+    std::vector<Mode> list;
+    const DWORD hz = want.RefreshHz ? want.RefreshHz : 60;
+    list.push_back({ want.Width, want.Height, hz });
+    for (UINT i = 0; i < ModeCount(); ++i)
+        if (kModes[i].w != want.Width || kModes[i].h != want.Height) list.push_back({ kModes[i].w, kModes[i].h, hz });
+    return list;
+}
+
+static MSSD_MONITOR WantOf(WDFDEVICE device, ULONG index)
 {
     DeviceContext* ctx = WdfObjectGet_DeviceContext(device);
-    if (!ctx->adapter) return STATUS_DEVICE_NOT_READY;
-    if (!ctx->monitor) {
-        IDDCX_MONITOR_INFO info = {};
-        info.Size = sizeof(info);
-        info.MonitorType = (DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY)Knob(L"MonitorType", DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED);
-        info.ConnectorIndex = 0;
-        info.MonitorDescription.Size = sizeof(info.MonitorDescription);
-        info.MonitorDescription.Type = IDDCX_MONITOR_DESCRIPTION_TYPE_EDID;
-        if (!Knob(L"NoEdid", 0)) {
-            info.MonitorDescription.DataSize = 128;
-            info.MonitorDescription.pData = const_cast<BYTE*>(SeatEdid());
+    if (!ctx->state || index >= MSSD_MAX_MONITORS) return { 1920, 1080, 60, 0, 0 };
+    std::lock_guard<std::mutex> lock(ctx->state->mu);
+    return ctx->state->monitors[index].want;
+}
+
+static MSSD_MONITOR Normalize(const MSSD_MONITOR& in)
+{
+    MSSD_MONITOR m = in;
+    m.Width = std::clamp<ULONG>(m.Width, 640, 7680) & ~7u;
+    m.Height = std::clamp<ULONG>(m.Height, 360, 4320) & ~1u;
+    if (!m.RefreshHz || m.RefreshHz > 240) m.RefreshHz = 60;
+    // Physical size at 96 dpi when unknown, so Windows picks 100% scaling.
+    if (!m.WidthMm || !m.HeightMm) { m.WidthMm = m.Width * 254 / 960; m.HeightMm = m.Height * 254 / 960; }
+    return m;
+}
+
+// Create, resize and remove monitors to match 'list', then set the session's desktop: the
+// monitors side by side, each at its requested size. Called from IOCTLs (one at a time).
+static NTSTATUS ApplyMonitors(WDFDEVICE device, const MSSD_MONITOR* list, ULONG count)
+{
+    DeviceContext* ctx = WdfObjectGet_DeviceContext(device);
+    if (!ctx->adapter || !ctx->state) return STATUS_DEVICE_NOT_READY;
+    if (count < 1 || count > MSSD_MAX_MONITORS) return STATUS_INVALID_PARAMETER;
+    SeatState& st = *ctx->state;
+    static std::mutex applyMu; // serializes whole applies (the state lock is held only briefly)
+    std::lock_guard<std::mutex> applying(applyMu);
+    NTSTATUS result = STATUS_SUCCESS;
+
+    for (ULONG k = 0; k < MSSD_MAX_MONITORS; ++k) {
+        IDDCX_MONITOR obj;
+        MSSD_MONITOR before;
+        {
+            std::lock_guard<std::mutex> lock(st.mu);
+            obj = st.monitors[k].object;
+            before = st.monitors[k].want;
         }
-        CoCreateGuid(&info.MonitorContainerId);
-        WDF_OBJECT_ATTRIBUTES attr;
-        WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, MonitorContext);
-        IDARG_IN_MONITORCREATE create = {};
-        create.ObjectAttributes = &attr;
-        create.pMonitorInfo = &info;
-        IDARG_OUT_MONITORCREATE created = {};
-        NTSTATUS status = IddCxMonitorCreate(ctx->adapter, &create, &created);
-        Log("session %lu: IddCxMonitorCreate -> 0x%08lx", ctx->session, status);
-        if (!NT_SUCCESS(status)) return status;
-        MonitorContext* mctx = WdfObjectGet_MonitorContext(created.MonitorObject);
-        mctx->session = ctx->session;
-        mctx->frames = nullptr;
-        IDARG_OUT_MONITORARRIVAL arrival = {};
-        status = IddCxMonitorArrival(created.MonitorObject, &arrival);
-        Log("session %lu: IddCxMonitorArrival -> 0x%08lx (target %lu)", ctx->session, status, arrival.OsTargetId);
-        if (!NT_SUCCESS(status)) return status;
-        ctx->monitor = created.MonitorObject;
+        if (k >= count) {
+            if (obj) {
+                const NTSTATUS s = IddCxMonitorDeparture(obj);
+                Log("session %lu: monitor %lu removed -> 0x%08lx", ctx->session, k, s);
+                std::lock_guard<std::mutex> lock(st.mu);
+                st.monitors[k].object = nullptr;
+            }
+            continue;
+        }
+        const MSSD_MONITOR want = Normalize(list[k]);
+        {
+            std::lock_guard<std::mutex> lock(st.mu);
+            st.monitors[k].want = want; // mode queries for this monitor answer with it from now on
+        }
+        if (!obj) {
+            BYTE edid[128];
+            SeatEdid(k, edid);
+            IDDCX_MONITOR_INFO info = {};
+            info.Size = sizeof(info);
+            info.MonitorType = (DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY)Knob(L"MonitorType", DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED);
+            info.ConnectorIndex = k;
+            info.MonitorDescription.Size = sizeof(info.MonitorDescription);
+            info.MonitorDescription.Type = IDDCX_MONITOR_DESCRIPTION_TYPE_EDID;
+            if (!Knob(L"NoEdid", 0)) {
+                info.MonitorDescription.DataSize = sizeof(edid);
+                info.MonitorDescription.pData = edid;
+            }
+            CoCreateGuid(&info.MonitorContainerId);
+            WDF_OBJECT_ATTRIBUTES attr;
+            WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, MonitorContext);
+            IDARG_IN_MONITORCREATE create = {};
+            create.ObjectAttributes = &attr;
+            create.pMonitorInfo = &info;
+            IDARG_OUT_MONITORCREATE created = {};
+            NTSTATUS status = IddCxMonitorCreate(ctx->adapter, &create, &created);
+            if (!NT_SUCCESS(status)) { Log("session %lu: monitor %lu: IddCxMonitorCreate -> 0x%08lx", ctx->session, k, status); return status; }
+            MonitorContext* mctx = WdfObjectGet_MonitorContext(created.MonitorObject);
+            mctx->session = ctx->session;
+            mctx->index = k;
+            mctx->device = device;
+            mctx->frames = nullptr;
+            IDARG_OUT_MONITORARRIVAL arrival = {};
+            status = IddCxMonitorArrival(created.MonitorObject, &arrival);
+            Log("session %lu: monitor %lu added (%lux%lu) -> 0x%08lx, target %lu", ctx->session, k, want.Width, want.Height, status, arrival.OsTargetId);
+            if (!NT_SUCCESS(status)) return status;
+            std::lock_guard<std::mutex> lock(st.mu);
+            st.monitors[k].object = created.MonitorObject;
+        } else if (before.Width != want.Width || before.Height != want.Height || before.RefreshHz != want.RefreshHz) {
+            // New size: give the OS the new target modes; the layout below then picks it.
+            const std::vector<Mode> modes = ModesFor(want);
+            std::vector<IDDCX_TARGET_MODE> targets;
+            for (const Mode& m : modes) targets.push_back(TargetMode(m));
+            IDARG_IN_UPDATEMODES up = {};
+            up.Reason = IDDCX_UPDATE_REASON_OTHER;
+            up.TargetModeCount = (UINT)targets.size();
+            up.pTargetModes = targets.data();
+            const NTSTATUS s = IddCxMonitorUpdateModes(obj, &up);
+            Log("session %lu: monitor %lu resized %lux%lu -> %lux%lu: UpdateModes 0x%08lx", ctx->session, k, before.Width, before.Height, want.Width,
+                want.Height, s);
+        }
     }
-    IDDCX_DISPLAYCONFIGPATH path = {};
-    path.Size = sizeof(path);
-    path.MonitorObject = ctx->monitor;
-    path.Position = { 0, 0 };
-    path.Resolution = { req.Width, req.Height };
-    path.Rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
-    path.RefreshRate = { req.RefreshHz ? req.RefreshHz : 60, 1 };
-    path.VSyncFreqDivider = 1;
-    path.MonitorScaleFactor = 100;
-    path.PhysicalWidthOverride = req.WidthMm;
-    path.PhysicalHeightOverride = req.HeightMm;
+    {
+        std::lock_guard<std::mutex> lock(st.mu);
+        st.count = count;
+    }
+
+    // The desktop: monitor 0 at the origin (primary), the others to its right.
+    IDDCX_DISPLAYCONFIGPATH paths[MSSD_MAX_MONITORS] = {};
+    LONG x = 0;
+    for (ULONG k = 0; k < count; ++k) {
+        IDDCX_MONITOR obj;
+        MSSD_MONITOR want;
+        {
+            std::lock_guard<std::mutex> lock(st.mu);
+            obj = st.monitors[k].object;
+            want = st.monitors[k].want;
+        }
+        IDDCX_DISPLAYCONFIGPATH& p = paths[k];
+        p.Size = sizeof(p);
+        p.MonitorObject = obj;
+        p.Position = { x, 0 };
+        p.Resolution = { want.Width, want.Height };
+        p.Rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+        p.RefreshRate = { want.RefreshHz, 1 };
+        p.VSyncFreqDivider = 1;
+        p.MonitorScaleFactor = 100;
+        p.PhysicalWidthOverride = want.WidthMm;
+        p.PhysicalHeightOverride = want.HeightMm;
+        x += (LONG)want.Width;
+    }
     IDARG_IN_ADAPTERDISPLAYCONFIGUPDATE update = {};
-    update.PathCount = 1;
-    update.pPaths = &path;
-    const NTSTATUS status = IddCxAdapterDisplayConfigUpdate(ctx->adapter, &update);
-    Log("session %lu: IddCxAdapterDisplayConfigUpdate(%lux%lu) -> 0x%08lx", ctx->session, req.Width, req.Height, status);
-    return status;
+    update.PathCount = count;
+    update.pPaths = paths;
+    result = IddCxAdapterDisplayConfigUpdate(ctx->adapter, &update);
+    char desc[160] = {};
+    size_t at = 0;
+    for (ULONG k = 0; k < count; ++k) {
+        MSSD_MONITOR w = WantOf(device, k);
+        at += (size_t)snprintf(desc + at, sizeof(desc) - at, "%s%lux%lu", k ? " + " : "", w.Width, w.Height);
+    }
+    Log("session %lu: desktop %s -> 0x%08lx", ctx->session, desc, result);
+    return result;
 }
 
 static void EvtDeviceIoControl(WDFDEVICE device, WDFREQUEST request, size_t, size_t inLen, ULONG code)
@@ -661,68 +798,108 @@ static void EvtDeviceIoControl(WDFDEVICE device, WDFREQUEST request, size_t, siz
         MSSD_CONNECT* req = nullptr;
         status = inLen >= sizeof(MSSD_CONNECT) ? WdfRequestRetrieveInputBuffer(request, sizeof(MSSD_CONNECT), (PVOID*)&req, nullptr)
                                                : STATUS_BUFFER_TOO_SMALL;
-        if (NT_SUCCESS(status)) status = ConnectMonitor(device, *req);
+        if (NT_SUCCESS(status)) {
+            // The provider's first layout (one monitor). If the compositor already asked for
+            // more, keep its monitors and only make sure they exist.
+            DeviceContext* ctx = WdfObjectGet_DeviceContext(device);
+            MSSD_MONITOR list[MSSD_MAX_MONITORS];
+            ULONG count = 1;
+            {
+                std::lock_guard<std::mutex> lock(ctx->state->mu);
+                if (ctx->state->count > 1) {
+                    count = ctx->state->count;
+                    for (ULONG k = 0; k < count; ++k) list[k] = ctx->state->monitors[k].want;
+                }
+            }
+            if (count == 1) list[0] = { req->Width, req->Height, req->RefreshHz, req->WidthMm, req->HeightMm };
+            status = ApplyMonitors(device, list, count);
+        }
+    } else if (code == IOCTL_MSSD_SET_MONITORS) {
+        MSSD_SET_MONITORS* req = nullptr;
+        status = inLen >= sizeof(MSSD_SET_MONITORS) ? WdfRequestRetrieveInputBuffer(request, sizeof(MSSD_SET_MONITORS), (PVOID*)&req, nullptr)
+                                                    : STATUS_BUFFER_TOO_SMALL;
+        if (NT_SUCCESS(status)) status = ApplyMonitors(device, req->Monitors, req->Count);
     } else {
         Log("unknown IOCTL 0x%08lx", code);
     }
     WdfRequestComplete(request, status);
 }
+
 static NTSTATUS EvtAdapterCommitModes(IDDCX_ADAPTER, const IDARG_IN_COMMITMODES* args)
 {
     Log("commit modes: %u path(s)", args->PathCount);
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS FillMonitorModes(UINT inputCount, IDDCX_MONITOR_MODE* modes, UINT* outputCount, UINT* preferred)
+static NTSTATUS FillMonitorModes(const MSSD_MONITOR& want, UINT inputCount, IDDCX_MONITOR_MODE* modes, UINT* outputCount, UINT* preferred)
 {
-    *outputCount = ModeCount();
+    const std::vector<Mode> list = ModesFor(want);
+    *outputCount = (UINT)list.size();
     *preferred = 0;
     if (inputCount == 0) return STATUS_SUCCESS; // size query
-    if (inputCount < ModeCount()) return STATUS_BUFFER_TOO_SMALL;
-    for (UINT i = 0; i < ModeCount(); ++i) modes[i] = MonitorMode(kModes[i]);
+    if (inputCount < list.size()) return STATUS_BUFFER_TOO_SMALL;
+    for (size_t i = 0; i < list.size(); ++i) modes[i] = MonitorMode(list[i]);
     return STATUS_SUCCESS;
 }
+
+// Which seat monitor an EDID describes: its serial number is index + 1 (SeatEdid). The
+// callback has no monitor object, so the sizes come from the device that owns the monitor;
+// with several seats in one host process, any device with that index will do (the target
+// modes, which do have the monitor, are what decides).
 
 static NTSTATUS EvtParseMonitorDescription(const IDARG_IN_PARSEMONITORDESCRIPTION* in, IDARG_OUT_PARSEMONITORDESCRIPTION* out)
 {
-    return FillMonitorModes(in->MonitorModeBufferInputCount, in->pMonitorModes, &out->MonitorModeBufferOutputCount, &out->PreferredMonitorModeIdx);
+    ULONG index = 0;
+    const BYTE* edid = (const BYTE*)in->MonitorDescription.pData;
+    if (edid && in->MonitorDescription.DataSize >= 16) index = (edid[12] | (edid[13] << 8) | (edid[14] << 16) | ((ULONG)edid[15] << 24)) - 1;
+    MSSD_MONITOR want = { 1920, 1080, 60, 0, 0 };
+    {
+        std::lock_guard<std::mutex> lock(g_devicesMu);
+        if (!g_devices.empty() && index < MSSD_MAX_MONITORS) want = WantOf(g_devices.back(), index);
+    }
+    return FillMonitorModes(want, in->MonitorModeBufferInputCount, in->pMonitorModes, &out->MonitorModeBufferOutputCount, &out->PreferredMonitorModeIdx);
 }
 
-static NTSTATUS EvtMonitorGetDefaultModes(IDDCX_MONITOR, const IDARG_IN_GETDEFAULTDESCRIPTIONMODES* in, IDARG_OUT_GETDEFAULTDESCRIPTIONMODES* out)
+static NTSTATUS EvtMonitorGetDefaultModes(IDDCX_MONITOR monitor, const IDARG_IN_GETDEFAULTDESCRIPTIONMODES* in, IDARG_OUT_GETDEFAULTDESCRIPTIONMODES* out)
 {
-    return FillMonitorModes(in->DefaultMonitorModeBufferInputCount, in->pDefaultMonitorModes, &out->DefaultMonitorModeBufferOutputCount,
-                            &out->PreferredMonitorModeIdx);
+    MonitorContext* m = WdfObjectGet_MonitorContext(monitor);
+    return FillMonitorModes(WantOf(m->device, m->index), in->DefaultMonitorModeBufferInputCount, in->pDefaultMonitorModes,
+                            &out->DefaultMonitorModeBufferOutputCount, &out->PreferredMonitorModeIdx);
 }
 
-static NTSTATUS EvtMonitorQueryTargetModes(IDDCX_MONITOR, const IDARG_IN_QUERYTARGETMODES* in, IDARG_OUT_QUERYTARGETMODES* out)
+static NTSTATUS EvtMonitorQueryTargetModes(IDDCX_MONITOR monitor, const IDARG_IN_QUERYTARGETMODES* in, IDARG_OUT_QUERYTARGETMODES* out)
 {
-    out->TargetModeBufferOutputCount = ModeCount();
+    MonitorContext* m = WdfObjectGet_MonitorContext(monitor);
+    const std::vector<Mode> list = ModesFor(WantOf(m->device, m->index));
+    out->TargetModeBufferOutputCount = (UINT)list.size();
     if (in->TargetModeBufferInputCount == 0) return STATUS_SUCCESS;
-    if (in->TargetModeBufferInputCount < ModeCount()) return STATUS_BUFFER_TOO_SMALL;
-    for (UINT i = 0; i < ModeCount(); ++i) in->pTargetModes[i] = TargetMode(kModes[i]);
+    if (in->TargetModeBufferInputCount < list.size()) return STATUS_BUFFER_TOO_SMALL;
+    for (size_t i = 0; i < list.size(); ++i) in->pTargetModes[i] = TargetMode(list[i]);
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS EvtMonitorGetPhysicalSize(IDDCX_MONITOR, IDARG_OUT_MONITORGETPHYSICALSIZE* out)
+static NTSTATUS EvtMonitorGetPhysicalSize(IDDCX_MONITOR monitor, IDARG_OUT_MONITORGETPHYSICALSIZE* out)
 {
-    out->PhysicalWidth = 527; // mm, a 24" 16:9 panel
-    out->PhysicalHeight = 296;
+    MonitorContext* m = WdfObjectGet_MonitorContext(monitor);
+    const MSSD_MONITOR want = Normalize(WantOf(m->device, m->index));
+    out->PhysicalWidth = want.WidthMm;
+    out->PhysicalHeight = want.HeightMm;
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS EvtMonitorAssignSwapChain(IDDCX_MONITOR monitor, const IDARG_IN_SETSWAPCHAIN* args)
 {
     MonitorContext* m = WdfObjectGet_MonitorContext(monitor);
-    Log("session %lu: swap chain assigned", m->session);
+    Log("session %lu: monitor %lu: swap chain assigned", m->session, m->index);
     delete m->frames;
-    m->frames = new FrameProcessor(args->hSwapChain, args->hNextSurfaceAvailable, args->RenderAdapterLuid, m->session);
+    m->frames = new FrameProcessor(args->hSwapChain, args->hNextSurfaceAvailable, args->RenderAdapterLuid, m->session, m->index);
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS EvtMonitorUnassignSwapChain(IDDCX_MONITOR monitor)
 {
     MonitorContext* m = WdfObjectGet_MonitorContext(monitor);
-    Log("session %lu: swap chain unassigned", m->session);
+    Log("session %lu: monitor %lu: swap chain unassigned", m->session, m->index);
     delete m->frames;
     m->frames = nullptr;
     return STATUS_SUCCESS;

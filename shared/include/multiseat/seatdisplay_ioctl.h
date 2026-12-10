@@ -18,3 +18,28 @@ typedef struct _MSSD_CONNECT {
     ULONG RefreshHz;     /* 60 */
     ULONG WidthMm, HeightMm; /* physical size of the seat's real monitor, 0 = unknown */
 } MSSD_CONNECT;
+
+/* The seat's monitors, from the compositor's layout (any time after the connect): the driver
+ * creates or removes virtual monitors to match, offers each one exactly its size as a mode,
+ * and arranges them side by side as one desktop (monitor 0 primary, then left to right). Each
+ * monitor's frames are published separately (seatframes.h, monitor index). Sizes are rounded
+ * by the driver (width to a multiple of 8, height to even). CTL_CODE(0x8000, 0x901,
+ * METHOD_BUFFERED, FILE_ANY_ACCESS). */
+#define IOCTL_MSSD_SET_MONITORS 0x80002404UL /* in MSSD_SET_MONITORS */
+#define MSSD_MAX_MONITORS 4
+
+typedef struct _MSSD_MONITOR {
+    ULONG Width, Height;
+    ULONG RefreshHz;         /* 0 = 60 */
+    ULONG WidthMm, HeightMm; /* 0 = derived from the size at 96 dpi */
+} MSSD_MONITOR;
+
+typedef struct _MSSD_SET_MONITORS {
+    ULONG Size;  /* sizeof(MSSD_SET_MONITORS) */
+    ULONG Count; /* 1..MSSD_MAX_MONITORS */
+    MSSD_MONITOR Monitors[MSSD_MAX_MONITORS];
+} MSSD_SET_MONITORS;
+
+/* termsrv's remote display device interface of the seat display, opened by the provider and
+ * the compositor: \\?\SWD#RemoteDisplayEnum#MultiseatSeatDisplay&SessionId_NNNN#{this} */
+#define MSSD_INTERFACE_GUID_TEXT L"{1ca05181-a699-450a-9a0c-de4fbe3ddd89}"

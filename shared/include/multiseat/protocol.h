@@ -64,6 +64,11 @@ enum class MsgType : uint16_t {
     // On: routing applied, seat sessions started. Off: drivers back to pass-through, seat
     // sessions signed out. The service always starts Off (nothing survives a restart).  -> Ack or Error; ActiveState to frontends
     SetActive = 34,
+    // The compositor (console session; administrators or the console user): give seat u8 seat
+    // the monitors u8 count x (u32 width, u32 height). The service finds the seat's session
+    // itself and sends IOCTL_MSSD_SET_MONITORS to its seat display, which only session 0 may
+    // open.                                                                         -> Ack or Error
+    SetSeatMonitors = 35,
 
     // service -> client
     Welcome = 100,    // u32 protocolVersion, str serviceBuild, u8 consoleMode, u32 serviceSession, str configPath

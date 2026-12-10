@@ -14,20 +14,25 @@
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
+#include <cfgmgr32.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
 #include <multiseat/config.h>
 #include <multiseat/display_layout.h>
 #include <multiseat/pipe.h>
+#include <multiseat/seatdisplay_ioctl.h>
 #include <multiseat/seatframes.h>
 #include <multiseat/strings.h>
 #include <multiseat/wire.h>
 #include <probes.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cwctype>
 #include <atomic>
 #include <cstdio>
+#include <share.h>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -64,7 +69,7 @@ static void Log(const char* fmt, ...)
         GetTempPathW(MAX_PATH, p);
         wcscat_s(p, L"MultiseatCompositor.log");
         FILE* file = nullptr;
-        _wfopen_s(&file, p, L"a");
+        file = _wfsopen(p, L"a", _SH_DENYNO); // others may read it while we run
         return file;
     }();
     if (f && n > 0) { fwrite(line, 1, (size_t)n, f); fflush(f); }
@@ -138,6 +143,7 @@ struct Gpu {
 // ------------------------------------------------------------------ one seat's frames
 struct Source {
     int seat = 0;
+    int monitor = 0; // the seat monitor
     uint32_t session = 0;
     HANDLE section = nullptr, event = nullptr;
     const MSSF_HEADER* header = nullptr;
@@ -167,14 +173,14 @@ struct Source {
         if (!session) return;
         if (!header) {
             wchar_t name[96];
-            MssfFormat(name, MssfName::Section, session);
+            MssfFormat(name, MssfName::Section, session, (ULONG)monitor);
             section = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
             if (!section) return;
             header = static_cast<const MSSF_HEADER*>(MapViewOfFile(section, FILE_MAP_READ, 0, 0, sizeof(MSSF_HEADER)));
-            MssfFormat(name, MssfName::Event, session);
+            MssfFormat(name, MssfName::Event, session, (ULONG)monitor);
             event = OpenEventW(SYNCHRONIZE, FALSE, name);
             if (!header || !event || header->Magic != MSSF_MAGIC || header->Version != MSSF_VERSION) { Close(); return; }
-            Log("seat %d: frames of session %lu", seat + 1, session);
+            Log("seat %d monitor %d: frames of session %lu", seat + 1, monitor + 1, session);
         }
         EnsureRing();
     }
@@ -197,14 +203,14 @@ struct Source {
         generation = 0;
         for (ULONG i = 0; i < MSSF_RING; ++i) {
             wchar_t name[96];
-            MssfFormat(name, MssfName::Texture, session, (ULONG)gen, i);
+            MssfFormat(name, MssfName::Texture, session, (ULONG)monitor, (ULONG)gen, i);
             HRESULT hr = gpu->device->OpenSharedResourceByName(name, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, IID_PPV_ARGS(&ring[i].tex));
             if (SUCCEEDED(hr)) hr = ring[i].tex.As(&ring[i].mutex);
             if (SUCCEEDED(hr)) hr = gpu->device->CreateShaderResourceView(ring[i].tex.Get(), nullptr, &ring[i].srv);
             if (FAILED(hr)) { Log("seat %d: cannot open %s: 0x%08lx", seat + 1, Utf8(name).c_str(), hr); return false; }
         }
         generation = gen;
-        Log("seat %d: %lux%lu frames (generation %ld)", seat + 1, header->Width, header->Height, gen);
+        Log("seat %d monitor %d: %lux%lu frames (generation %ld)", seat + 1, monitor + 1, header->Width, header->Height, gen);
         return true;
     }
 };
@@ -249,6 +255,7 @@ private:
     bool EnsureSwapChain(View& v);
     void Render(View& v);
     void RenderSeat(int seat);
+    void RenderSource(const Source& src);
     void RefreshSources();
     void SendStatus();
     void OnPipeMessage(const std::string& msg);
@@ -259,7 +266,23 @@ private:
     DisplayLayout layout_;
     std::vector<std::string> accounts_ = std::vector<std::string>(kMaxSeats);
     std::vector<std::unique_ptr<View>> views_;
-    std::unique_ptr<Source> sources_[kMaxSeats];
+    std::unique_ptr<Source> sources_[kMaxSeats * kMaxSeatMonitors]; // [seat * kMaxSeatMonitors + seat monitor]
+    Source* SourceFor(const DisplayView& v) const
+    {
+        if (v.seat < 0 || v.seat >= kMaxSeats) return nullptr;
+        return sources_[v.seat * kMaxSeatMonitors + std::clamp(v.seatMonitor, 0, kMaxSeatMonitors - 1)].get();
+    }
+    // ---- the seats' monitors, sent to their display drivers (IOCTL_MSSD_SET_MONITORS)
+    struct SeatDisplayState {
+        std::vector<SeatMonitorSpec> wanted, applied;
+        uint32_t appliedSession = 0;
+        ULONGLONG changedAt = 0, nextTry = 0;
+    };
+    SeatDisplayState seatDisplays_[kMaxSeats];
+    std::unique_ptr<PipeChannel> service_; // to the Multiseat service (seat monitors)
+    bool ViewPixels(const DisplayView& v, int& w, int& h) const;
+    void UpdateSeatDisplays();
+    bool SendSeatMonitors(int seat, uint32_t session, const std::vector<SeatMonitorSpec>& specs);
     std::shared_ptr<Gpu> fallback_; // for views of seats without frames
     std::vector<MonitorInfo> monitors_;
     std::mutex clientMu_;
@@ -297,7 +320,11 @@ bool Compositor::Init(const std::string& configPath)
 
     fallback_ = std::make_shared<Gpu>();
     if (!fallback_->Create(nullptr)) { Log("no D3D11 device"); return false; }
-    for (int s = 0; s < kMaxSeats; ++s) { sources_[s] = std::make_unique<Source>(); sources_[s]->seat = s; }
+    for (int i = 0; i < kMaxSeats * kMaxSeatMonitors; ++i) {
+        sources_[i] = std::make_unique<Source>();
+        sources_[i]->seat = i / kMaxSeatMonitors;
+        sources_[i]->monitor = i % kMaxSeatMonitors;
+    }
 
     if (!configPath.empty()) {
         std::string text, err;
@@ -516,26 +543,29 @@ void Compositor::RestackAndShow()
 
 void Compositor::RefreshSources()
 {
-    bool used[kMaxSeats] = {};
+    bool used[kMaxSeats * kMaxSeatMonitors] = {};
     for (auto& v : views_)
-        if (v->cfg.seat >= 0 && v->cfg.seat < kMaxSeats) used[v->cfg.seat] = true;
-    for (int s = 0; s < kMaxSeats; ++s) {
-        Source& src = *sources_[s];
-        const uint32_t session = used[s] ? SessionForAccount(accounts_[s]) : 0;
+        if (Source* src = SourceFor(v->cfg)) used[src->seat * kMaxSeatMonitors + src->monitor] = true;
+    uint32_t sessionOf[kMaxSeats] = {};
+    for (int s = 0; s < kMaxSeats; ++s)
+        for (int k = 0; k < kMaxSeatMonitors; ++k)
+            if (used[s * kMaxSeatMonitors + k]) { sessionOf[s] = SessionForAccount(accounts_[s]); break; }
+    for (int i = 0; i < kMaxSeats * kMaxSeatMonitors; ++i) {
+        Source& src = *sources_[i];
         const bool wasLive = src.Live();
-        src.Refresh(session);
-        if (src.Live() != wasLive) RenderSeat(s);
+        src.Refresh(used[i] ? sessionOf[src.seat] : 0);
+        if (src.Live() != wasLive) RenderSource(src);
     }
     for (auto& v : views_) {
         if (v->state == ViewState::NoMonitor) continue;
-        const Source* src = v->cfg.seat >= 0 && v->cfg.seat < kMaxSeats ? sources_[v->cfg.seat].get() : nullptr;
+        const Source* src = SourceFor(v->cfg);
         v->state = !src || !src->session ? ViewState::NoSession : src->Live() ? ViewState::Live : ViewState::NoSignal;
     }
 }
 
 bool Compositor::EnsureSwapChain(View& v)
 {
-    const Source* src = v.cfg.seat >= 0 && v.cfg.seat < kMaxSeats ? sources_[v.cfg.seat].get() : nullptr;
+    const Source* src = SourceFor(v.cfg);
     std::shared_ptr<Gpu> want = src && src->gpu ? src->gpu : fallback_;
     const uint32_t wantGen = src && src->gpu ? src->gpuGen : 0;
     if (v.swapChain && v.gpu == want && v.gpuGen == wantGen) {
@@ -582,7 +612,7 @@ void Compositor::Render(View& v)
     Gpu& g = *v.gpu;
     DXGI_SWAP_CHAIN_DESC1 sd;
     v.swapChain->GetDesc1(&sd);
-    Source* src = v.cfg.seat >= 0 && v.cfg.seat < kMaxSeats ? sources_[v.cfg.seat].get() : nullptr;
+    Source* src = SourceFor(v.cfg);
     const float* c = kSeatColors[std::clamp(v.cfg.seat, 0, kMaxSeats - 1)];
     LONG64 published = 0;
     bool drew = false;
@@ -643,10 +673,101 @@ void Compositor::Render(View& v)
     }
 }
 
+// A view's drawable size in pixels: its rectangle on the monitor, or a framed window's
+// client area.
+bool Compositor::ViewPixels(const DisplayView& v, int& w, int& h) const
+{
+    if (v.IsWindow()) {
+        RECT frame = { 0, 0, 0, 0 };
+        AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
+        w = v.winW - (frame.right - frame.left);
+        h = v.winH - (frame.bottom - frame.top);
+        return w > 0 && h > 0;
+    }
+    const MonitorInfo* m = FindMonitor(monitors_, v.monitor);
+    if (!m) return false;
+    const float mw = (float)(m->rect.right - m->rect.left), mh = (float)(m->rect.bottom - m->rect.top);
+    w = (int)lroundf((v.x + v.w) * mw) - (int)lroundf(v.x * mw);
+    h = (int)lroundf((v.y + v.h) * mh) - (int)lroundf(v.y * mh);
+    return true;
+}
+
+// Keep each seat's display driver in step with the layout: as many monitors as the seat's
+// views use, each at its view's size. Applied once the layout has been stable for 0.6 s (not
+// on every step of a drag), and again whenever the seat gets a new session.
+void Compositor::UpdateSeatDisplays()
+{
+    const ULONGLONG now = GetTickCount64();
+    for (int s = 0; s < kMaxSeats; ++s) {
+        SeatDisplayState& d = seatDisplays_[s];
+        auto specs = SeatMonitorSpecs(layout_, s, [this](const DisplayView& v, int& w, int& h) { return ViewPixels(v, w, h); });
+        if (!(specs == d.wanted)) { d.wanted = specs; d.changedAt = now; }
+        if (d.wanted.empty()) continue;
+        uint32_t session = 0;
+        for (int k = 0; k < kMaxSeatMonitors && !session; ++k) session = sources_[s * kMaxSeatMonitors + k]->session;
+        if (!session || session >= MSSF_TEST_SESSION_BASE) continue; // no seat session / a test source
+        if (d.wanted == d.applied && session == d.appliedSession) continue;
+        if (now - d.changedAt < 600 || now < d.nextTry) continue;
+        if (SendSeatMonitors(s, session, d.wanted)) {
+            d.applied = d.wanted;
+            d.appliedSession = session;
+        } else {
+            d.nextTry = now + 3000;
+        }
+    }
+}
+
+// The seat display only accepts session 0 (termsrv, the service), so the service sends the
+// monitor list for us (MsgType::SetSeatMonitors; it finds the seat's session itself).
+bool Compositor::SendSeatMonitors(int seat, uint32_t session, const std::vector<SeatMonitorSpec>& specs)
+{
+    if (!service_) {
+        DWORD e = 0;
+        service_ = PipeChannel::Connect(kServicePipeName, &e);
+        if (!service_) { Log("seat %d: the Multiseat service is not running (error %lu)", seat + 1, e); return false; }
+        Writer hello(MsgType::Hello);
+        hello.u32(kProtocolVersion);
+        hello.u8((uint8_t)ClientRole::Tool);
+        hello.str("compositor");
+        std::string welcome;
+        if (!service_->Write(hello.data()) || !service_->Read(welcome, nullptr, 3000) || Reader(welcome).type() != MsgType::Welcome) {
+            Log("seat %d: the service did not answer", seat + 1);
+            service_.reset();
+            return false;
+        }
+    }
+    Writer w(MsgType::SetSeatMonitors);
+    w.u8((uint8_t)seat);
+    const size_t count = std::min<size_t>(specs.size(), MSSD_MAX_MONITORS);
+    w.u8((uint8_t)count);
+    std::string desc;
+    for (size_t k = 0; k < count; ++k) {
+        w.u32((uint32_t)specs[k].width);
+        w.u32((uint32_t)specs[k].height);
+        desc += (k ? " + " : "") + std::to_string(specs[k].width) + "x" + std::to_string(specs[k].height);
+    }
+    std::string reply;
+    if (!service_->Write(w.data()) || !service_->Read(reply, nullptr, 8000)) {
+        Log("seat %d: no answer from the service", seat + 1);
+        service_.reset();
+        return false;
+    }
+    Reader r(reply);
+    if (r.type() == MsgType::Error) { Log("seat %d (session %lu): monitors %s: %s", seat + 1, session, desc.c_str(), r.str().c_str()); return false; }
+    Log("seat %d (session %lu): monitors %s", seat + 1, session, desc.c_str());
+    return true;
+}
+
 void Compositor::RenderSeat(int seat)
 {
     for (auto& v : views_)
         if (v->cfg.seat == seat) Render(*v);
+}
+
+void Compositor::RenderSource(const Source& src)
+{
+    for (auto& v : views_)
+        if (SourceFor(v->cfg) == &src) Render(*v);
 }
 
 void Compositor::SendStatus()
@@ -658,7 +779,7 @@ void Compositor::SendStatus()
     Writer w(MsgType::CompositorStatus);
     w.u32((uint32_t)views_.size());
     for (auto& v : views_) {
-        const Source* src = v->cfg.seat >= 0 && v->cfg.seat < kMaxSeats ? sources_[v->cfg.seat].get() : nullptr;
+        const Source* src = SourceFor(v->cfg);
         if (v->frames) {
             v->fps = (float)(v->frames / secs);
             v->latAvgReported = (float)(v->latSum / v->frames);
@@ -696,10 +817,11 @@ void Compositor::Run()
             nextStatus = now + 500;
             SendStatus();
         }
+        UpdateSeatDisplays();
         std::vector<HANDLE> waits;
-        std::vector<int> seatOf;
-        for (int s = 0; s < kMaxSeats; ++s)
-            if (sources_[s]->event) { waits.push_back(sources_[s]->event); seatOf.push_back(s); }
+        std::vector<int> seatOf; // index into sources_
+        for (int i = 0; i < kMaxSeats * kMaxSeatMonitors; ++i)
+            if (sources_[i]->event) { waits.push_back(sources_[i]->event); seatOf.push_back(i); }
         if (owner_) waits.push_back(owner_); // last: the process that started us
         const DWORD r = MsgWaitForMultipleObjectsEx((DWORD)waits.size(), waits.data(), 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (owner_ && r == WAIT_OBJECT_0 + waits.size() - 1) {
@@ -710,7 +832,7 @@ void Compositor::Run()
             const bool wasLive = src.Live();
             src.EnsureRing();
             if (src.Live() != wasLive) RefreshSources();
-            RenderSeat(src.seat);
+            RenderSource(src);
         }
         MSG m;
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {

@@ -26,7 +26,8 @@ std::string Trim(std::string s)
 bool SameView(const DisplayView& a, const DisplayView& b)
 {
     return a.seat == b.seat && a.monitor == b.monitor && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.winX == b.winX &&
-           a.winY == b.winY && a.winW == b.winW && a.winH == b.winH && a.fit == b.fit && a.kvmGroup == b.kvmGroup;
+           a.winY == b.winY && a.winW == b.winW && a.winH == b.winH && a.fit == b.fit && a.kvmGroup == b.kvmGroup &&
+           a.seatMonitor == b.seatMonitor && a.native == b.native && a.resW == b.resW && a.resH == b.resH;
 }
 
 } // namespace
@@ -39,7 +40,7 @@ bool DisplayLayout::operator==(const DisplayLayout& o) const
     return true;
 }
 
-// view=<seat1> | <monitor or "window"> | x y w h | winX winY winW winH | fit | kvm
+// view=<seat1> | <monitor or "window"> | x y w h | winX winY winW winH | fit | kvm | seat monitor | native or WxH
 std::string SerializeDisplayLayout(const DisplayLayout& l)
 {
     std::ostringstream o;
@@ -47,7 +48,10 @@ std::string SerializeDisplayLayout(const DisplayLayout& l)
         char rect[160];
         snprintf(rect, sizeof(rect), "%.5g %.5g %.5g %.5g | %d %d %d %d", v.x, v.y, v.w, v.h, v.winX, v.winY, v.winW, v.winH);
         o << "view=" << (v.seat + 1) << " | " << (v.monitor.empty() ? "window" : v.monitor) << " | " << rect << " | " << kFit[(int)v.fit]
-          << " | " << v.kvmGroup << "\n";
+          << " | " << v.kvmGroup << " | " << v.seatMonitor << " | ";
+        if (v.native) o << "native";
+        else o << v.resW << "x" << v.resH;
+        o << "\n";
     }
     for (auto& [group, view] : l.kvmActive) o << "kvm=" << group << " " << view << "\n";
     return o.str();
@@ -76,6 +80,11 @@ void ParseDisplayLine(const std::string& key, const std::string& value, DisplayL
         for (int i = 0; i < 3; ++i)
             if (f[4] == kFit[i]) v.fit = (ViewFit)i;
     if (f.size() > 5) v.kvmGroup = std::max(0, atoi(f[5].c_str()));
+    if (f.size() > 6) v.seatMonitor = std::clamp(atoi(f[6].c_str()), 0, kMaxSeatMonitors - 1);
+    if (f.size() > 7 && f[7] != "native") {
+        int w = 0, h = 0;
+        if (sscanf_s(f[7].c_str(), "%dx%d", &w, &h) == 2 && w >= 320 && h >= 200) { v.native = false; v.resW = w; v.resH = h; }
+    }
     v.w = std::clamp(v.w, 0.01f, 1.0f);
     v.h = std::clamp(v.h, 0.01f, 1.0f);
     v.winW = std::max(v.winW, 64);
@@ -95,6 +104,50 @@ DisplayLayout ParseDisplayLayout(const std::string& text)
         ParseDisplayLine(Trim(line.substr(0, eq)), Trim(line.substr(eq + 1)), l);
     }
     return l;
+}
+
+SeatMonitorSpec RoundSeatMonitor(int width, int height)
+{
+    SeatMonitorSpec s;
+    s.width = std::clamp(width, 640, 7680) & ~7;
+    s.height = std::clamp(height, 360, 4320) & ~1;
+    return s;
+}
+
+std::vector<SeatMonitorSpec> SeatMonitorSpecs(const DisplayLayout& l, int seat, const std::function<bool(const DisplayView&, int& w, int& h)>& viewPixels)
+{
+    std::vector<SeatMonitorSpec> specs;
+    std::vector<bool> sized;
+    for (const DisplayView& v : l.views) {
+        if (v.seat != seat) continue;
+        const int k = std::clamp(v.seatMonitor, 0, kMaxSeatMonitors - 1);
+        if ((int)specs.size() <= k) { specs.resize(k + 1); sized.resize(k + 1, false); }
+        if (sized[k]) continue; // the first view showing a monitor decides its size
+        int w = 0, h = 0;
+        if (!v.native) { specs[k] = RoundSeatMonitor(v.resW, v.resH); sized[k] = true; }
+        else if (viewPixels(v, w, h) && w > 0 && h > 0) { specs[k] = RoundSeatMonitor(w, h); sized[k] = true; }
+    }
+    return specs;
+}
+
+void CompactSeatMonitors(DisplayLayout& l)
+{
+    for (int seat = 0; seat < 64; ++seat) {
+        std::map<int, int> remap; // old -> new, in order of first use
+        int next = 0;
+        for (DisplayView& v : l.views)
+            if (v.seat == seat && !remap.count(v.seatMonitor)) remap[v.seatMonitor] = next++;
+        for (DisplayView& v : l.views)
+            if (v.seat == seat) v.seatMonitor = std::min(remap[v.seatMonitor], kMaxSeatMonitors - 1);
+    }
+}
+
+int SeatMonitorCount(const DisplayLayout& l, int seat)
+{
+    int n = 0;
+    for (const DisplayView& v : l.views)
+        if (v.seat == seat) n = std::max(n, v.seatMonitor + 1);
+    return n;
 }
 
 int ActiveKvmView(const DisplayLayout& l, int group)

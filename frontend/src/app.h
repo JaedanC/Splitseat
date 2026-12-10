@@ -72,7 +72,10 @@ private:
     void StopCompositor();
     void SetKvm(int group, int view);
     void UpdatePreviews();
-    struct ID3D11ShaderResourceView* PreviewFor(int seat, float* aspect);
+    struct ID3D11ShaderResourceView* PreviewFor(int seat, int seatMonitor, float* aspect);
+    bool ViewPixels(const multiseat::DisplayView& v, int& w, int& h) const; // a view's drawable size (native resolution)
+    std::vector<multiseat::SeatMonitorSpec> SeatSpecs(int seat) const;
+    void UpdateSimulatedMonitors();          // restart test patterns when a seat's monitors change
     void BuildDefaultLayout(ImGuiID dockspace);
     void UpdatePairing();
     void RefreshSystem();
@@ -243,6 +246,9 @@ private:
     double layoutSentAt_ = 0;
     double nextMonitorRefresh_ = 0;
     std::vector<HANDLE> testSources_;       // MultiseatTestSource processes we started
+    std::vector<multiseat::SeatMonitorSpec> testSpecs_[multiseat::kMaxSeats]; // what they publish
+    std::vector<multiseat::SeatMonitorSpec> testWanted_[multiseat::kMaxSeats];
+    double testChangedAt_ = 0;
     void StartTestSources();
     void StopTestSources();
     // ---- Multiseat on/off (app_displays.cpp)

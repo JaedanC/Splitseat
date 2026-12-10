@@ -141,16 +141,18 @@ void PreviewSet::Update(ID3D11Device* device, ID3D11DeviceContext* context, cons
         if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetDesc(&d)))
             mine = d.AdapterLuid;
     }
-    for (int i = 0; i < multiseat::kMaxSeats; ++i) {
+    for (int i = 0; i < multiseat::kMaxSeats * multiseat::kMaxSeatMonitors; ++i) {
         Seat& s = seats[i];
-        if (s.account != accounts[i]) { s.Close(); s.account = accounts[i]; s.session = 0; s.nextCheck = 0; }
+        const ULONG monitor = (ULONG)(i % multiseat::kMaxSeatMonitors);
+        const std::string& account = accounts[i / multiseat::kMaxSeatMonitors];
+        if (s.account != account) { s.Close(); s.account = account; s.session = 0; s.nextCheck = 0; }
         if (now >= s.nextCheck) {
             s.nextCheck = now + 2.0;
             const uint32_t session = multiseat::SessionForAccount(s.account);
             if (session != s.session) { s.Close(); s.session = session; }
             if (s.session && !s.header) {
                 wchar_t name[96];
-                MssfFormat(name, MssfName::Section, s.session);
+                MssfFormat(name, MssfName::Section, s.session, monitor);
                 s.section = OpenFileMappingW(FILE_MAP_READ, FALSE, name);
                 if (s.section) s.header = (const MSSF_HEADER*)MapViewOfFile(s.section, FILE_MAP_READ, 0, 0, sizeof(MSSF_HEADER));
                 if (s.header && s.header->Magic != MSSF_MAGIC) s.Close();
@@ -186,7 +188,7 @@ void PreviewSet::Update(ID3D11Device* device, ID3D11DeviceContext* context, cons
             bool ok = true;
             for (ULONG k = 0; k < MSSF_RING && ok; ++k) {
                 wchar_t name[96];
-                MssfFormat(name, MssfName::Texture, s.session, (ULONG)gen, k);
+                MssfFormat(name, MssfName::Texture, s.session, monitor, (ULONG)gen, k);
                 ok = SUCCEEDED(opener->OpenSharedResourceByName(name, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, IID_PPV_ARGS(&s.ring[k]))) &&
                      SUCCEEDED(s.ring[k].As(&s.mutex[k]));
             }
@@ -346,12 +348,14 @@ static const char* StateText(ViewState s)
 // ================================================================== App: compositor plumbing
 void App::LayoutChanged()
 {
+    multiseat::CompactSeatMonitors(layout_);
     if (!compositor_) compositor_ = std::make_unique<CompositorLink>();
     layoutSendPending_ = true;
 }
 
 void App::PollCompositor()
 {
+    UpdateSimulatedMonitors();
     if (!compositor_) compositor_ = std::make_unique<CompositorLink>();
     for (const auto& m : compositor_->TakeMoved()) {
         if (m.view < 0 || m.view >= (int)layout_.views.size() || !layout_.views[m.view].IsWindow()) continue;
@@ -417,7 +421,14 @@ void App::StartTestSources()
     StopTestSources();
     for (int s = 0; s < seatCount_; ++s) {
         const int n = s + 1; // seat s is shown as test:<s+1> while simulating
-        std::wstring cmd = L"\"" + dir + L"\\MultiseatTestSource.exe\" " + std::to_wstring(n) + L" --owner " + std::to_wstring(GetCurrentProcessId());
+        // One pattern per seat monitor, each at the size the layout gives it.
+        std::vector<multiseat::SeatMonitorSpec> specs = SeatSpecs(s);
+        if (specs.empty()) specs.push_back({});
+        testSpecs_[s] = specs;
+        std::wstring sizes;
+        for (size_t k = 0; k < specs.size(); ++k)
+            sizes += (k ? L"," : L"") + std::to_wstring(specs[k].width) + L"x" + std::to_wstring(specs[k].height);
+        std::wstring cmd = L"\"" + dir + L"\\MultiseatTestSource.exe\" " + std::to_wstring(n) + L" " + sizes + L" 60 --owner " + std::to_wstring(GetCurrentProcessId());
         STARTUPINFOW si = { sizeof(si) };
         PROCESS_INFORMATION pi = {};
         if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) {
@@ -428,6 +439,44 @@ void App::StartTestSources()
             break;
         }
     }
+}
+
+bool App::ViewPixels(const DisplayView& v, int& w, int& h) const
+{
+    if (v.IsWindow()) {
+        RECT frame = { 0, 0, 0, 0 };
+        AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
+        w = v.winW - (frame.right - frame.left);
+        h = v.winH - (frame.bottom - frame.top);
+        return w > 0 && h > 0;
+    }
+    const MonitorInfo* m = FindMonitor(monitors_, v.monitor);
+    if (!m) return false;
+    const float mw = (float)(m->rect.right - m->rect.left), mh = (float)(m->rect.bottom - m->rect.top);
+    w = (int)lroundf((v.x + v.w) * mw) - (int)lroundf(v.x * mw);
+    h = (int)lroundf((v.y + v.h) * mh) - (int)lroundf(v.y * mh);
+    return true;
+}
+
+std::vector<multiseat::SeatMonitorSpec> App::SeatSpecs(int seat) const
+{
+    return multiseat::SeatMonitorSpecs(layout_, seat, [this](const DisplayView& v, int& w, int& h) { return ViewPixels(v, w, h); });
+}
+
+// While simulating: when a seat's monitors (count or sizes) change and the layout has been
+// still for 0.6 s, restart the test patterns at the new sizes, like the driver resizing.
+void App::UpdateSimulatedMonitors()
+{
+    if (!simulate_ || testSources_.empty()) return;
+    const double now = ImGui::GetTime();
+    bool differs = false;
+    for (int s = 0; s < seatCount_; ++s) {
+        std::vector<multiseat::SeatMonitorSpec> specs = SeatSpecs(s);
+        if (specs.empty()) specs.push_back({});
+        if (!(specs == testWanted_[s])) { testWanted_[s] = specs; testChangedAt_ = now; }
+        differs |= !(testWanted_[s] == testSpecs_[s]);
+    }
+    if (differs && now - testChangedAt_ >= 0.6) StartTestSources();
 }
 
 void App::StopTestSources()
@@ -546,10 +595,10 @@ void App::UpdatePreviews()
     previews_->Update(d3dDevice_, d3dContext_, accounts, ImGui::GetTime(), 30.0);
 }
 
-ID3D11ShaderResourceView* App::PreviewFor(int seat, float* aspect)
+ID3D11ShaderResourceView* App::PreviewFor(int seat, int seatMonitor, float* aspect)
 {
     if (!livePreview_ || !previews_ || seat < 0 || seat >= multiseat::kMaxSeats) return nullptr;
-    PreviewSet::Seat& s = previews_->seats[seat];
+    PreviewSet::Seat& s = previews_->seats[seat * multiseat::kMaxSeatMonitors + std::clamp(seatMonitor, 0, multiseat::kMaxSeatMonitors - 1)];
     if (!s.srv || s.lastFrame < 0 || !s.header) return nullptr;
     if (aspect) *aspect = s.header->Height ? (float)s.header->Width / (float)s.header->Height : 16.0f / 9.0f;
     return s.srv.Get();
@@ -662,6 +711,47 @@ void App::DrawDisplays()
         int fit = (int)v.fit;
         ImGui::SetNextItemWidth(-90);
         if (ImGui::Combo("Fit", &fit, kFitNames, 3)) { v.fit = (ViewFit)fit; changed = true; }
+        {
+            const int count = multiseat::SeatMonitorCount(layout_, v.seat);
+            char curMon[48];
+            snprintf(curMon, sizeof(curMon), "Seat monitor %d%s", v.seatMonitor + 1, v.seatMonitor == 0 ? " (primary)" : "");
+            ImGui::SetNextItemWidth(-90);
+            if (ImGui::BeginCombo("Shows", curMon)) {
+                for (int k = 0; k < count; ++k) {
+                    char label[48];
+                    snprintf(label, sizeof(label), "Seat monitor %d%s", k + 1, k == 0 ? " (primary)" : "");
+                    if (ImGui::Selectable(label, v.seatMonitor == k)) { v.seatMonitor = k; changed = true; }
+                }
+                if (count < multiseat::kMaxSeatMonitors && ImGui::Selectable("A new monitor (extends the seat's desktop)")) { v.seatMonitor = count; changed = true; }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Each seat monitor is a separate screen of the seat (its desktop extends across them).\n"
+                                  "Views showing the same seat monitor mirror it.");
+            int pw = 0, ph = 0;
+            char res[64];
+            if (v.native && ViewPixels(v, pw, ph)) {
+                const auto r = multiseat::RoundSeatMonitor(pw, ph);
+                snprintf(res, sizeof(res), "Native (%dx%d)", r.width, r.height);
+            } else if (v.native) {
+                snprintf(res, sizeof(res), "Native");
+            } else {
+                snprintf(res, sizeof(res), "%dx%d", v.resW, v.resH);
+            }
+            ImGui::SetNextItemWidth(-90);
+            if (ImGui::BeginCombo("Resolution", res)) {
+                if (ImGui::Selectable("Native: follows this view's size", v.native)) { v.native = true; changed = true; }
+                static const int kRes[][2] = { { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3440, 1440 }, { 3840, 2160 } };
+                for (const auto& r : kRes) {
+                    char label[32];
+                    snprintf(label, sizeof(label), "%d x %d", r[0], r[1]);
+                    if (ImGui::Selectable(label, !v.native && v.resW == r[0] && v.resH == r[1])) { v.native = false; v.resW = r[0]; v.resH = r[1]; changed = true; }
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Native: the seat monitor is exactly as big as this view, so nothing is scaled\n"
+                                  "(it changes when you resize the view, once you stop dragging).\n"
+                                  "A fixed resolution is scaled to fit the view (see Fit).");
+        }
         if (!v.IsWindow()) {
             float rect[4] = { v.x * 100, v.y * 100, v.w * 100, v.h * 100 };
             ImGui::SetNextItemWidth(-90);
@@ -844,7 +934,7 @@ void App::DrawDisplayCanvas()
         const ImU32 col = ImGui::GetColorU32(c), dim = ImGui::GetColorU32(ImVec4(c.x * 0.18f, c.y * 0.18f, c.z * 0.18f, hiddenKvm ? 0.6f : 1.0f));
         dl->AddRectFilled(a, b, dim);
         float aspect = 16.0f / 9.0f;
-        if (ID3D11ShaderResourceView* srv = hiddenKvm ? nullptr : PreviewFor(v.seat, &aspect)) {
+        if (ID3D11ShaderResourceView* srv = hiddenKvm ? nullptr : PreviewFor(v.seat, v.seatMonitor, &aspect)) {
             ImVec2 ia = a, ib = b, uv0(0, 0), uv1(1, 1);
             const float vw = b.x - a.x, vh = b.y - a.y, va = vw / std::max(1.0f, vh);
             if (v.fit == ViewFit::Letterbox) {
@@ -859,13 +949,20 @@ void App::DrawDisplayCanvas()
         if (v.IsWindow()) dl->AddRectFilled(a, ImVec2(b.x, a.y + 6), col); // framed: a title bar strip
         const bool sel = selectedView_ == (int)i;
         dl->AddRect(a, b, col, 0, 0, sel ? 3.0f : 1.5f);
-        char label[160];
+        char label[200], who[96];
+        // "Seat 2" or, when the seat has several monitors, "Seat 2 · monitor 2"; plus its resolution.
+        const char* seatName = v.seat < seatCount_ ? seats_[v.seat].name.c_str() : "?";
+        if (multiseat::SeatMonitorCount(layout_, v.seat) > 1) snprintf(who, sizeof(who), "%s, monitor %d", seatName, v.seatMonitor + 1);
+        else snprintf(who, sizeof(who), "%s", seatName);
+        if (i < status.size() && status[i].width) {
+            const size_t n = strlen(who);
+            snprintf(who + n, sizeof(who) - n, "  %ux%u", status[i].width, status[i].height);
+        }
         const char* st = i < status.size() ? StateText(status[i].state) : (compositor_ && compositor_->Connected() ? "" : "compositor not running");
         if (i < status.size() && status[i].state == ViewState::Live)
-            snprintf(label, sizeof(label), "%s  %.0f fps  %.1f ms%s", v.seat < seatCount_ ? seats_[v.seat].name.c_str() : "?", status[i].fps, status[i].latencyAvgMs,
-                     hiddenKvm ? "  (KVM, hidden)" : "");
+            snprintf(label, sizeof(label), "%s  %.0f fps  %.1f ms%s", who, status[i].fps, status[i].latencyAvgMs, hiddenKvm ? "  (KVM, hidden)" : "");
         else
-            snprintf(label, sizeof(label), "%s  %s%s%s", v.seat < seatCount_ ? seats_[v.seat].name.c_str() : "?", st, v.IsWindow() ? "  (window)" : "", hiddenKvm ? "  (KVM, hidden)" : "");
+            snprintf(label, sizeof(label), "%s  %s%s%s", who, st, v.IsWindow() ? "  (window)" : "", hiddenKvm ? "  (KVM, hidden)" : "");
         const ImVec2 ts = ImGui::CalcTextSize(label);
         dl->AddRectFilled(ImVec2(a.x + 4, a.y + 8), ImVec2(a.x + 12 + ts.x, a.y + 10 + ts.y), IM_COL32(0, 0, 0, 170), 3);
         dl->AddText(ImVec2(a.x + 8, a.y + 9), col, label);
@@ -1023,6 +1120,7 @@ void App::DrawDisplayCanvas()
             const int seat = *(const int*)p->Data;
             DisplayView v;
             v.seat = seat;
+            v.seatMonitor = std::min(multiseat::SeatMonitorCount(layout_, seat), multiseat::kMaxSeatMonitors - 1);
             const MonitorInfo* target = nullptr;
             for (const auto& m : monitors_)
                 if (mouseD.x >= m.rect.left && mouseD.x < m.rect.right && mouseD.y >= m.rect.top && mouseD.y < m.rect.bottom) target = &m;
@@ -1055,6 +1153,33 @@ void App::DrawViewMenu(int i)
     if (ImGui::BeginMenu("Seat")) {
         for (int s = 0; s < seatCount_; ++s)
             if (ImGui::MenuItem(seats_[s].name.c_str(), nullptr, v.seat == s)) { v.seat = s; changed = true; }
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Shows seat monitor")) {
+        const int count = multiseat::SeatMonitorCount(layout_, v.seat);
+        ImGui::TextDisabled("Each seat monitor is a separate screen of the seat; views of the same one mirror it.");
+        for (int k = 0; k < count; ++k) {
+            char label[64];
+            snprintf(label, sizeof(label), "Seat monitor %d%s", k + 1, k == 0 ? " (primary)" : "");
+            if (ImGui::MenuItem(label, nullptr, v.seatMonitor == k)) { v.seatMonitor = k; changed = true; }
+        }
+        if (count < multiseat::kMaxSeatMonitors && ImGui::MenuItem("A new monitor (extends the seat's desktop)")) { v.seatMonitor = count; changed = true; }
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Resolution")) {
+        int pw = 0, ph = 0;
+        char nativeLabel[96] = "Native: follows this view's size";
+        if (ViewPixels(v, pw, ph)) {
+            const auto r = multiseat::RoundSeatMonitor(pw, ph);
+            snprintf(nativeLabel, sizeof(nativeLabel), "Native: follows this view's size (now %dx%d)", r.width, r.height);
+        }
+        if (ImGui::MenuItem(nativeLabel, nullptr, v.native)) { v.native = true; changed = true; }
+        static const int kRes[][2] = { { 1280, 720 }, { 1600, 900 }, { 1920, 1080 }, { 2560, 1440 }, { 3440, 1440 }, { 3840, 2160 } };
+        for (const auto& r : kRes) {
+            char label[32];
+            snprintf(label, sizeof(label), "%d x %d (scaled to fit)", r[0], r[1]);
+            if (ImGui::MenuItem(label, nullptr, !v.native && v.resW == r[0] && v.resH == r[1])) { v.native = false; v.resW = r[0]; v.resH = r[1]; changed = true; }
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Fit")) {
@@ -1115,7 +1240,7 @@ void App::DrawViewMenu(int i)
     if (v.kvmGroup && ImGui::MenuItem("Show this one (KVM)")) SetKvm(v.kvmGroup, i);
     if (ImGui::MenuItem("Bring to front")) { MoveView(layout_, i, (int)layout_.views.size() - 1); selectedView_ = (int)layout_.views.size() - 1; changed = true; }
     if (ImGui::MenuItem("Send to back")) { MoveView(layout_, i, 0); selectedView_ = 0; changed = true; }
-    if (ImGui::MenuItem("Duplicate")) { DisplayView c = v; c.kvmGroup = 0; layout_.views.push_back(c); changed = true; }
+    if (ImGui::MenuItem("Mirror (another view of the same seat monitor)")) { DisplayView c = v; c.kvmGroup = 0; layout_.views.push_back(c); changed = true; }
     if (ImGui::MenuItem("Remove", "Del")) {
         layout_.views.erase(layout_.views.begin() + i);
         FixKvmAfterRemove(layout_, i);

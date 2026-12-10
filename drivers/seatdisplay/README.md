@@ -47,9 +47,22 @@ RdpIdd's sequence (IddCx 1.10 `*2` callbacks: QueryTargetInfo, QueryTargetModes2
 CommitModes2, DisplayConfigUpdate2; caps 0xC0 bits; one target mode), what the four
 earlier IOCTLs set up, and termsrv's own trace for reason 17.
 
-**Frames to the compositor:** every frame is copied into a ring of three shared textures
-(keyed mutex, NT handles named `Global\MultiseatSeatFrame<session>_<gen>_<i>`) with a header
-section and event per session (`shared/include/multiseat/seatframes.h`);
+**Several monitors per seat, native resolution:** a seat can have up to four monitors
+(`IOCTL_MSSD_SET_MONITORS`, `shared/include/multiseat/seatdisplay_ioctl.h`). The provider's
+connect creates the first; afterwards the compositor sends the list its layout needs (one
+monitor per seat monitor its views use, each the pixel size of its view) through the service,
+because the device only accepts opens from session 0 (and, being tagged with the seat's
+session, is not even listed in other sessions). The driver creates/removes monitors
+(`IddCxMonitorArrival` / `IddCxMonitorDeparture`), offers each its requested size as the
+preferred mode (`IddCxMonitorUpdateModes` on a resize), and lays them out left to right
+(`IddCxAdapterDisplayConfigUpdate`). Each monitor has its own EDID serial (index + 1), so
+Windows tells them apart. Tested in the VM: one -> two monitors (960x1080 each), a live
+resize of one to 640x1080, and removing it again.
+
+**Frames to the compositor:** every frame of each monitor is copied into a ring of three
+shared textures (keyed mutex, NT handles named
+`Global\MultiseatSeatFrame<session>_<monitor>_<gen>_<i>`) with a header section and event per
+session and monitor (`shared/include/multiseat/seatframes.h`);
 `compositor/` (MultiseatCompositor) shows them on monitors or in windows, laid out from the frontend. Bitmaps only with knob
 `SaveFrames=1`.
 

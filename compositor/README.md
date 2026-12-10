@@ -74,10 +74,21 @@ same path as the driver. The config is not changed. No drivers, services or elev
 (smoothness/tearing) and a binary frame counter (drops). By hand:
 `MultiseatTestSource N [WxH] [fps]` is shown for seats whose account is `test:N`.
 
+## Seat monitors and native resolution
+
+Each view shows one of its seat's monitors (`DisplayView::seatMonitor`): views of one seat
+with different numbers extend its desktop across several monitors, views with the same number
+mirror one. A seat monitor's resolution is native by default: the pixel size of the first view
+showing it, so nothing is scaled (or a fixed resolution, scaled with the fit mode). The
+compositor works out each seat's monitor list (`SeatMonitorSpecs`) and, once the layout has
+been still for 0.6 s, asks the service to apply it (`MsgType::SetSeatMonitors`; the service
+sends `IOCTL_MSSD_SET_MONITORS` to the seat's display). In the frontend, dropping a seat that
+is already shown gives it a new monitor; a view's menu has "Shows seat monitor" and
+"Resolution". While simulating, the test patterns are restarted at the seats' monitor sizes.
+
 ## Not yet
 
-Launched by the service at sign-in (today: by the frontend); split-screen at a seat's native
-fraction of the resolution (today the seat renders full size and is scaled); frame objects'
+Launched by the service at sign-in (today: by the frontend); frame objects'
 access limited to the compositor (today: interactive users); hardware cursor; tearing
 (ALLOW_TEARING) for the very lowest latency on dedicated monitors; frames from a GPU other
 than the monitor's (works through DWM, but with a cross-adapter copy).

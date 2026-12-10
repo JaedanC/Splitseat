@@ -73,7 +73,7 @@ struct PreviewSet {
         std::vector<uint32_t> pixels;
         void Close();
     };
-    Seat seats[multiseat::kMaxSeats];
+    Seat seats[multiseat::kMaxSeats * multiseat::kMaxSeatMonitors]; // [seat * kMaxSeatMonitors + seat monitor]
     ~PreviewSet() { for (auto& s : seats) s.Close(); }
     // account per seat; 'now' in seconds. Copies at most 'fps' frames per second per seat.
     void Update(ID3D11Device* device, ID3D11DeviceContext* context, const std::string* accounts, double now, double fps);

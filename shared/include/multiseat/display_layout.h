@@ -9,6 +9,7 @@
 // sent to the running compositor by the frontend whenever it changes.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -35,7 +36,22 @@ struct DisplayView {
     int winX = 100, winY = 100, winW = 960, winH = 540; // framed window, desktop coordinates
     ViewFit fit = ViewFit::Letterbox;
     int kvmGroup = 0;         // 0 = always shown; N = only the group's active view is shown
+    // Which of the seat's monitors this view shows. A seat has as many monitors as its views
+    // use (0, 1, ...): views of one seat with different numbers extend its desktop, views with
+    // the same number mirror that monitor.
+    int seatMonitor = 0;
+    // The seat monitor's resolution: native = the pixel size of the first view showing it (so
+    // nothing is scaled), otherwise resW x resH.
+    bool native = true;
+    int resW = 1920, resH = 1080;
     bool IsWindow() const { return monitor.empty(); }
+};
+
+constexpr int kMaxSeatMonitors = 4; // = MSSD_MAX_MONITORS
+
+struct SeatMonitorSpec {
+    int width = 1920, height = 1080;
+    bool operator==(const SeatMonitorSpec& o) const { return width == o.width && height == o.height; }
 };
 
 struct DisplayLayout {
@@ -51,6 +67,17 @@ DisplayLayout ParseDisplayLayout(const std::string& text);
 
 // The view of group g that is shown (index into views), or -1.
 int ActiveKvmView(const DisplayLayout& l, int group);
+
+// The monitors seat 'seat' needs (index = DisplayView::seatMonitor), empty if it has no view.
+// viewPixels gives a view's drawable size in pixels (false if it is not placed, e.g. its
+// physical monitor is missing). Native sizes are rounded the way the driver does.
+std::vector<SeatMonitorSpec> SeatMonitorSpecs(const DisplayLayout& l, int seat, const std::function<bool(const DisplayView&, int& w, int& h)>& viewPixels);
+SeatMonitorSpec RoundSeatMonitor(int width, int height);
+
+// Renumber each seat's monitors densely (0, 1, ...) in order of first use, keeping which views
+// share a monitor. Call after removing views or changing a view's seat.
+void CompactSeatMonitors(DisplayLayout& l);
+int SeatMonitorCount(const DisplayLayout& l, int seat);
 
 // The session a seat's account is signed in to (first active or connected one), 0 = none.
 // "test:N" maps to test frame source N (MSSF_TEST_SESSION_BASE + N, tools/testsource).
