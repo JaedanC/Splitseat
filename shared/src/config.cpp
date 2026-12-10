@@ -35,6 +35,7 @@ void Config::Reset()
     assigned.clear();
     policy.clear();
     records.clear();
+    display = DisplayLayout{};
 }
 
 std::string SerializeConfig(const Config& c)
@@ -79,6 +80,7 @@ std::string SerializeConfig(const Config& c)
             if (p->second.sharedSeats) o << "shared_seats=" << (int)p->second.sharedSeats << "\n";
         }
     }
+    if (!c.display.views.empty()) o << "\n[display]\n" << SerializeDisplayLayout(c.display);
     return o.str();
 }
 
@@ -87,7 +89,7 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
     if (text.find("version=") == std::string::npos) { err = "Not a Multiseat config (no version line)."; return false; }
     c.Reset();
 
-    enum { None, SeatSec, DeviceSec } section = None;
+    enum { None, SeatSec, DeviceSec, DisplaySec } section = None;
     int seatIdx = -1;
     std::string dev;
     std::istringstream in(text);
@@ -104,6 +106,8 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             } else if (head.rfind("device ", 0) == 0) {
                 section = DeviceSec;
                 dev = ToUpper(Trim(head.substr(7)));
+            } else if (head == "display") {
+                section = DisplaySec;
             } else {
                 section = None; // unknown section: skip (newer file)
             }
@@ -125,6 +129,8 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             else if (key == "static_ip") s.staticIp = val;
             else if (key == "dhcp_adapter") s.dhcpAdapter = val;
             else if (key == "affinity") s.affinity = strtoull(val.c_str(), nullptr, 0);
+        } else if (section == DisplaySec) {
+            ParseDisplayLine(key, val, c.display);
         } else if (section == DeviceSec && !dev.empty()) {
             DeviceRecord& r = c.records[dev];
             if (key == "seat") {

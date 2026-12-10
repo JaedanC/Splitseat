@@ -114,6 +114,7 @@ Each extra seat renders to its own virtual display, and a compositor puts those 
 - **KVM:** one monitor, a hotkey switches which seat is shown.
 - **Split-screen:** each seat renders at a fraction of the monitor's resolution; the compositor tiles 2–4 seats. Cost: about one extra frame copy.
 - **Testing without monitors:** the compositor shows each seat in a window on one screen. Four seats can be developed with one physical monitor.
+- **Status (Dec 2026):** working. The seat display driver hands frames to `MultiseatCompositor` as shared textures; the layout (views on monitor rectangles or in windows, fit modes, KVM groups) lives in the config and is edited live from the frontend's Displays window, with live thumbnails. `MultiseatTestSource` stands in for seats (account `test:N`) so the compositor can be tried without drivers. See `compositor/README.md`.
 - **Alternative to prototype:** owning the display path directly, as ASTER appears to. Local RDP loopback is a fallback with weaker GPU performance and added latency.
 
 ## Audio

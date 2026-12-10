@@ -30,6 +30,7 @@ public:
     bool Connected() const { return connected_; }
     const std::string& Status() const { return status_; }
     bool SendConfig(const std::string& text);
+    bool SendActive(bool on);    // Multiseat on/off
 
     // Received from the service; valid while connected.
     std::string serviceBuild, serviceConfigPath;
@@ -43,6 +44,7 @@ public:
     multiseat::DriverReport driverReport; // what the service pushed to the drivers, with live counters
     double driverReportAt = 0;
     double agentsReceivedAt = 0;
+    int active = -1;             // Multiseat on (1) / off (0) as the service reports it; -1 = unknown
     std::string lastError;       // last Error message from the service
     double lastErrorAt = -100;
 

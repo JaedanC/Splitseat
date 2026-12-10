@@ -8,6 +8,7 @@
 // config; they live in the ImGui ini via a settings handler.
 #include "app.h"
 #include "ui_common.h"
+#include <multiseat/strings.h>
 
 #include <imgui_internal.h> // ImGuiSettingsHandler
 #include <commdlg.h>
@@ -108,6 +109,7 @@ multiseat::Config App::ToConfig() const
     c.assigned.insert(assigned_.begin(), assigned_.end());
     c.policy.insert(policy_.begin(), policy_.end());
     c.records.insert(records_.begin(), records_.end());
+    c.display = layout_;
     return c;
 }
 
@@ -129,6 +131,9 @@ void App::FromConfig(const multiseat::Config& c)
     assigned_ = { c.assigned.begin(), c.assigned.end() };
     policy_ = { c.policy.begin(), c.policy.end() };
     records_ = { c.records.begin(), c.records.end() };
+    layout_ = c.display;
+    selectedView_ = -1;
+    LayoutChanged();
 }
 
 std::string App::SerializeConfig() const
@@ -203,6 +208,8 @@ bool App::LoadConfig(const std::string& path)
 void App::StartupLoad()
 {
     // Runs on the first frame, after ImGui has read the ini (and our prefs).
+    // MultiseatFrontend.exe <file.mscfg> opens that file regardless of the auto-load setting.
+    if (__argc > 1 && __wargv && FileExists(Utf8(__wargv[1]))) { LoadConfig(Utf8(__wargv[1])); return; }
     if (!autoLoad_) return;
     std::string path = lastConfigPref_;
     if (path.empty() && FileExists(DefaultConfigPath())) path = DefaultConfigPath();

@@ -1,6 +1,7 @@
 #pragma once
 #include "probes.h"
 #include "service_client.h"
+#include "app_displays.h"
 #include <multiseat/config.h>
 #include <multiseat/protocol.h>
 
@@ -44,7 +45,7 @@ struct Feed {
 class App {
 public:
     ~App();
-    void Init(HWND hwnd);
+    void Init(HWND hwnd, struct ID3D11Device* device, struct ID3D11DeviceContext* context);
     void Frame();
     void OnDevicesChanged();  // WM_DEVICECHANGE: re-enumerate shortly
     bool ConfirmClose();      // false = user cancelled closing
@@ -59,7 +60,19 @@ private:
     void DrawInputMonitor();
     void DrawSessions();
     void DrawObjects();
-    void DrawCompositor();
+    // ---- displays: compositor layout editor (app_displays.cpp)
+    void DrawDisplays();
+    void DrawDisplayCanvas();
+    void DrawViewMenu(int view);
+    void DrawMonitorMenu(const MonitorInfo& m);
+    void DrawDisplayToolbar();
+    void LayoutChanged();                 // send to the compositor (throttled) and mark dirty
+    void PollCompositor();                // connect, read status, send pending layout
+    void StartCompositor();
+    void StopCompositor();
+    void SetKvm(int group, int view);
+    void UpdatePreviews();
+    struct ID3D11ShaderResourceView* PreviewFor(int seat, float* aspect);
     void BuildDefaultLayout(ImGuiID dockspace);
     void UpdatePairing();
     void RefreshSystem();
@@ -212,7 +225,40 @@ private:
     std::mutex vinputStatusMutex_;
     std::string vinputStatus_;             // worker's last result
 
-    int compositorLayout_ = 0;
+    struct ID3D11Device* d3dDevice_ = nullptr;
+    struct ID3D11DeviceContext* d3dContext_ = nullptr;
+    multiseat::DisplayLayout layout_;
+    int selectedView_ = -1;
+    struct DragState {
+        int view = -1;
+        int handle = 0;          // 0 = move, else bitmask: 1 left, 2 right, 4 top, 8 bottom
+        ImVec2 startMouse;
+        multiseat::DisplayView start;
+    } drag_;
+    std::unique_ptr<struct CompositorLink> compositor_;
+    std::unique_ptr<struct PreviewSet> previews_;
+    bool livePreview_ = true;
+    bool snap_ = true;
+    bool layoutSendPending_ = false;
+    double layoutSentAt_ = 0;
+    double nextMonitorRefresh_ = 0;
+    std::vector<HANDLE> testSources_;       // MultiseatTestSource processes we started
+    void StartTestSources();
+    void StopTestSources();
+    // ---- Multiseat on/off (app_displays.cpp)
+public:
+    bool ConfirmExit();                     // closing while on: turn everything off (false = cancelled)
+private:
+    void DrawPowerSwitch();                 // in the menu bar
+    void TurnOn();
+    void TurnOff();
+    bool IsOn() const;
+    std::string SourceAccount(int seat) const; // what the compositor shows for a seat (test pattern when simulating)
+    bool simulate_ = false;                 // test patterns instead of seat sessions (nothing saved)
+    bool keepAbove_ = true;                 // the editor stays above the compositor's views
+    HWND editorSent_ = (HWND)-1;            // last editor window sent to the compositor
+    bool localOn_ = false;                  // turned on without a service (compositor/simulation only)
+    bool confirmOff_ = false;               // open the "turn off?" popup
     bool showDemo_ = false;
     bool resetLayout_ = false;
     double nextSystemRefresh_ = 0;

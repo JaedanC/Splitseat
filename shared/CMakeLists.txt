@@ -2,6 +2,7 @@
 # Used by the service, the seat agent and the frontend.
 add_library(multiseat_core STATIC
   src/config.cpp
+  src/display_layout.cpp
   src/driver_report.cpp
   src/filter_clients.cpp
   src/log.cpp
@@ -10,5 +11,5 @@ add_library(multiseat_core STATIC
   src/strings.cpp
   src/vinput_client.cpp)
 target_include_directories(multiseat_core PUBLIC include)
-target_link_libraries(multiseat_core PUBLIC advapi32 shell32 setupapi newdev cfgmgr32)
+target_link_libraries(multiseat_core PUBLIC advapi32 shell32 setupapi newdev cfgmgr32 wtsapi32)
 set_target_properties(multiseat_core PROPERTIES FOLDER "libs")

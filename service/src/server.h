@@ -49,6 +49,11 @@ private:
     // user is active), raise the connection, reattach the console once the seat signed in.
     bool StartSeatSession(int seat, std::string& error);
     void ReattachConsole(const char* why);
+    // Multiseat on/off. Off (the state after every start): drivers in pass-through, seat
+    // sessions signed out, no seat sign-ins. On: the policy engine runs, seats start.
+    void SetActive(bool on, const char* why);
+    void SignOutSeats();
+    std::string ActiveMessage() const;
 
     bool consoleMode_;
     HANDLE stop_;
@@ -63,4 +68,6 @@ private:
     std::mutex startMu_;                   // one seat sign-in at a time
     int pendingConsole_ = -1;              // console session disconnected for a seat sign-in (startMu_... see cpp)
     int startingSeat_ = -1;
+    std::atomic<bool> active_{ false };
+    std::mutex activeMu_;                  // serializes SetActive
 };

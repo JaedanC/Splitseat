@@ -23,6 +23,7 @@ void ServiceClient::Disconnect(const char* why)
     ResetEvent(stop_);
     readerDone_ = false;
     connected_ = false;
+    active = -1;
     hasConfig = false;
     agents.clear();
     hasDriverReport = false;
@@ -122,6 +123,11 @@ void ServiceClient::Apply(const std::string& msg, double now)
         }
         break;
     }
+    case MsgType::ActiveState: {
+        const uint8_t on = r.u8();
+        if (r.good()) active = on ? 1 : 0;
+        break;
+    }
     case MsgType::Error:
         lastError = r.str();
         lastErrorAt = now;
@@ -129,6 +135,14 @@ void ServiceClient::Apply(const std::string& msg, double now)
     default:
         break;
     }
+}
+
+bool ServiceClient::SendActive(bool on)
+{
+    if (!ch_) return false;
+    Writer w(MsgType::SetActive);
+    w.u8(on ? 1 : 0);
+    return ch_->Write(w.data());
 }
 
 bool ServiceClient::SendConfig(const std::string& text)

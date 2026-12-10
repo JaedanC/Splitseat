@@ -26,6 +26,30 @@
 #define MSSF_EVENT_FMT L"Global\\MultiseatSeatFrameReady%lu"
 #define MSSF_TEXTURE_FMT L"Global\\MultiseatSeatFrame%lu_%lu_%lu" /* session, generation, index */
 
+/* Test sources (tools/testsource): "sessions" from MSSF_TEST_SESSION_BASE up are synthetic
+ * frame sources in the consumer's own session; a seat whose account is "test:N" shows source
+ * MSSF_TEST_SESSION_BASE + N. Their objects use the session-local namespace, so no privilege
+ * is needed to create them. MssfFormat() picks the right names (user mode, C++). */
+#define MSSF_TEST_SESSION_BASE 0x10000UL
+#define MSSF_LOCAL_SECTION_FMT L"Local\\MultiseatSeatFrames%lu"
+#define MSSF_LOCAL_EVENT_FMT L"Local\\MultiseatSeatFrameReady%lu"
+#define MSSF_LOCAL_TEXTURE_FMT L"Local\\MultiseatSeatFrame%lu_%lu_%lu"
+
+#ifdef __cplusplus
+#include <cstdio>
+enum class MssfName { Section, Event, Texture };
+template <size_t N>
+inline void MssfFormat(wchar_t (&out)[N], MssfName kind, ULONG session, ULONG generation = 0, ULONG index = 0)
+{
+    const bool test = session >= MSSF_TEST_SESSION_BASE;
+    switch (kind) {
+    case MssfName::Section: swprintf_s(out, test ? MSSF_LOCAL_SECTION_FMT : MSSF_SECTION_FMT, session); break;
+    case MssfName::Event: swprintf_s(out, test ? MSSF_LOCAL_EVENT_FMT : MSSF_EVENT_FMT, session); break;
+    case MssfName::Texture: swprintf_s(out, test ? MSSF_LOCAL_TEXTURE_FMT : MSSF_TEXTURE_FMT, session, generation, index); break;
+    }
+}
+#endif
+
 typedef struct _MSSF_HEADER {
     ULONG Magic;          /* MSSF_MAGIC once the producer has filled it in */
     ULONG Version;        /* MSSF_VERSION */

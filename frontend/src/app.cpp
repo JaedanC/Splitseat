@@ -15,9 +15,11 @@ using namespace ui;
 
 // ============================================================== lifecycle
 
-void App::Init(HWND hwnd)
+void App::Init(HWND hwnd, ID3D11Device* device, ID3D11DeviceContext* context)
 {
     hwnd_ = hwnd;
+    d3dDevice_ = device;
+    d3dContext_ = context;
     ResetSeats();
     RegisterSettingsHandler(); // before the first NewFrame reads the ini
     g_rawInput.Register(hwnd);
@@ -68,7 +70,7 @@ void App::Frame()
     DrawInspector();
     DrawAssignedVsSeen();
     DrawInputMonitor();
-    DrawCompositor(); // keep each dock group's windows contiguous so a saved tab selection survives reloads
+    DrawDisplays(); // keep each dock group's windows contiguous so a saved tab selection survives reloads
     DrawVirtualInput();
     DrawSessions();
     DrawObjects();
@@ -97,7 +99,7 @@ void App::BuildDefaultLayout(ImGuiID dockspace)
     ImGui::DockBuilderDockWindow("Seats", center);
     ImGui::DockBuilderDockWindow("Assigned vs Seen", bottom);
     ImGui::DockBuilderDockWindow("Input Monitor", bottom);
-    ImGui::DockBuilderDockWindow("Compositor Preview", bottom);
+    ImGui::DockBuilderDockWindow("Displays", center);
     ImGui::DockBuilderDockWindow("Virtual Input", bottom);
     ImGui::DockBuilderDockWindow("Sessions", right);
     ImGui::DockBuilderDockWindow("Global Objects", right);
@@ -160,6 +162,8 @@ void App::DrawMenuBar()
         ImGui::EndMenu();
     }
     DrawServiceMenu();
+    ImGui::Dummy(ImVec2(ImGui::GetFontSize(), 0));
+    DrawPowerSwitch();
     if (ImGui::IsKeyPressed(ImGuiKey_F5)) RefreshDevices();
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_N) && ConfirmClose()) NewConfig();
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O)) OpenDialog();
@@ -450,7 +454,7 @@ void App::DrawInspector()
 
     if (ImGui::CollapsingHeader("Device details", ImGuiTreeNodeFlags_DefaultOpen)) {
         // Label column sized to its text; the value column takes the rest so wrapping has room.
-        if (ImGui::BeginTable("props", 2, ImGuiTableFlags_RowBg)) {
+        if (ImGui::BeginTable("props", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable)) {
             ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed);
             ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
             auto row = [](const char* k, const std::string& v) {
@@ -575,7 +579,7 @@ void App::DrawSessions()
     if (!ImGui::Begin("Sessions")) { ImGui::End(); return; }
     ImGui::TextColored(kDim, "Windows sessions (WTSEnumerateSessions). Each seat will be one interactive session.");
     const DWORD cur = CurrentSessionId();
-    if (ImGui::BeginTable("sess", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg)) {
+    if (ImGui::BeginTable("sess", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupColumn("ID", ImGuiTableColumnFlags_WidthFixed, 30);
         ImGui::TableSetupColumn("Station");
         ImGui::TableSetupColumn("User");
@@ -651,52 +655,5 @@ void App::DrawObjects()
         }
         ImGui::EndTabBar();
     }
-    ImGui::End();
-}
-
-void App::DrawCompositor()
-{
-    if (!ImGui::Begin("Compositor Preview")) { ImGui::End(); return; }
-    static const char* kLayouts[] = { "Windowed (test mode)", "Split-screen 2 (side by side)", "Split-screen 2 (stacked)", "Split-screen 4 (grid)", "KVM (one at a time)" };
-    ImGui::SetNextItemWidth(260);
-    ImGui::Combo("Layout", &compositorLayout_, kLayouts, IM_ARRAYSIZE(kLayouts));
-    ImGui::TextColored(kDim, "Placeholder until the IddCx virtual displays and compositor exist (milestone 7).");
-
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    float w = avail.x, h = w * 9.0f / 16.0f;
-    if (h > avail.y) { h = avail.y; w = h * 16.0f / 9.0f; }
-    ImVec2 o = ImGui::GetCursorScreenPos();
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(o, ImVec2(o.x + w, o.y + h), IM_COL32(20, 20, 24, 255));
-    dl->AddRect(o, ImVec2(o.x + w, o.y + h), IM_COL32(90, 90, 100, 255));
-
-    auto tile = [&](int s, float x0, float y0, float x1, float y1) {
-        if (s >= seatCount_) return;
-        ImVec2 a(o.x + x0 * w + 3, o.y + y0 * h + 3), b(o.x + x1 * w - 3, o.y + y1 * h - 3);
-        ImVec4 c = seats_[s].color;
-        dl->AddRectFilled(a, b, ImGui::GetColorU32(ImVec4(c.x * 0.25f, c.y * 0.25f, c.z * 0.25f, 1)), 4);
-        dl->AddRect(a, b, ImGui::GetColorU32(c), 4.0f, ImDrawFlags_None, 2.0f);
-        dl->AddText(ImVec2(a.x + 8, a.y + 6), ImGui::GetColorU32(c), seats_[s].name.c_str());
-    };
-    switch (compositorLayout_) {
-    case 0: // windowed: cascaded seat windows on one screen
-        for (int s = 0; s < seatCount_; ++s) {
-            float x = 0.04f + 0.12f * s, y = 0.06f + 0.12f * s;
-            tile(s, x, y, x + 0.5f, y + 0.5f);
-        }
-        break;
-    case 1: tile(0, 0, 0, 0.5f, 1); tile(1, 0.5f, 0, 1, 1); break;
-    case 2: tile(0, 0, 0, 1, 0.5f); tile(1, 0, 0.5f, 1, 1); break;
-    case 3: tile(0, 0, 0, 0.5f, 0.5f); tile(1, 0.5f, 0, 1, 0.5f); tile(2, 0, 0.5f, 0.5f, 1); tile(3, 0.5f, 0.5f, 1, 1); break;
-    case 4: {
-        static int kvm = 0;
-        tile(kvm % seatCount_, 0, 0, 1, 1);
-        ImGui::Dummy(ImVec2(w, h));
-        if (ImGui::Button("Switch seat (KVM hotkey)")) kvm = (kvm + 1) % seatCount_;
-        ImGui::End();
-        return;
-    }
-    }
-    ImGui::Dummy(ImVec2(w, h));
     ImGui::End();
 }

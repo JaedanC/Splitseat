@@ -60,6 +60,10 @@ enum class MsgType : uint16_t {
     // Tools (elevated administrators only):
     SetSeatPassword = 32, // u8 seat, str password (stored as an LSA secret; empty = forget)  -> Ack or Error
     StartSeat = 33,       // u8 seat: start the seat's session now                           -> Ack or Error
+    // Multiseat on/off (administrators, or anyone in the console session): u8 on.
+    // On: routing applied, seat sessions started. Off: drivers back to pass-through, seat
+    // sessions signed out. The service always starts Off (nothing survives a restart).  -> Ack or Error; ActiveState to frontends
+    SetActive = 34,
 
     // service -> client
     Welcome = 100,    // u32 protocolVersion, str serviceBuild, u8 consoleMode, u32 serviceSession, str configPath
@@ -75,6 +79,23 @@ enum class MsgType : uint16_t {
     // service -> provider: raise a connection that signs the seat's account in to a new session.
     // u8 seat, str user, str domain, str password (sent only to termsrv's provider; never logged)
     StartSeatSession = 160,
+    // service -> frontends: u8 active (after Welcome and whenever it changes)
+    ActiveState = 170,
+
+    // Compositor control pipe (CompositorPipeName(): frontend <-> MultiseatCompositor in the
+    // same session; not the service pipe).
+    // frontend -> compositor
+    CompositorLayout = 200,    // str layout (SerializeDisplayLayout), str seat accounts ("a1|a2|..")
+    CompositorKvmSwitch = 201, // u32 group, u32 view index to show (0xFFFFFFFF = next)
+    CompositorQuit = 202,      // (empty)
+    CompositorEditor = 203,    // u64 editor HWND (0 = none): views are stacked just below it, so
+                               //   the editor can never end up hidden behind them
+    CompositorHideViews = 204, // u8 hidden (also toggled by Ctrl+Alt+End)
+    // compositor -> frontend
+    CompositorStatus = 210,    // u32 count, then per view: u32 index, u8 ViewState, u32 session,
+                               //   u32 width, u32 height, u32 fps*10, u32 latency avg us,
+                               //   u32 latency max us, u64 dropped, u8 shown (KVM)
+    CompositorWindowMoved = 211, // u32 view index, i32 x, i32 y, i32 w, i32 h (desktop coords; framed windows)
 };
 
 } // namespace multiseat

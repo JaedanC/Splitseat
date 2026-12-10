@@ -6,7 +6,7 @@
 // session one virtual monitor and receives every frame of its desktop through a swap chain.
 //
 // Each frame is copied (GPU to GPU) into a ring of shared textures for the compositor, which
-// shows it on a physical monitor (shared/include/multiseat/seatframes.h; tools/seatview).
+// shows it on a physical monitor (shared/include/multiseat/seatframes.h; compositor/).
 // Knob SaveFrames=1 also saves the latest frame as a bitmap every two seconds:
 // %ProgramData%\Multiseat\logs\seat_session<N>.bmp.
 #include <windows.h>

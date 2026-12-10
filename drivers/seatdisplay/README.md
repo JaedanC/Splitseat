@@ -50,7 +50,7 @@ earlier IOCTLs set up, and termsrv's own trace for reason 17.
 **Frames to the compositor:** every frame is copied into a ring of three shared textures
 (keyed mutex, NT handles named `Global\MultiseatSeatFrame<session>_<gen>_<i>`) with a header
 section and event per session (`shared/include/multiseat/seatframes.h`);
-`tools/seatview` shows them in a window or full screen on a monitor. Bitmaps only with knob
+`compositor/` (MultiseatCompositor) shows them on monitors or in windows, laid out from the frontend. Bitmaps only with knob
 `SaveFrames=1`.
 
 **SOLVED 2026-12-09: `IDDCX_ADAPTER_CAPS.MaxDisplayPipelineRate` was 0.** With a

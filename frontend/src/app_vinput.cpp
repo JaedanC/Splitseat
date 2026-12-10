@@ -73,6 +73,7 @@ const char* KindName(ULONG kind) { return kind == MSVI_KIND_KEYBOARD ? "keyboard
 App::~App()
 {
     StopVInputWorker();
+    StopTestSources(); // the compositor keeps running; it belongs to the console, not the editor
 }
 
 void App::StopVInputWorker()

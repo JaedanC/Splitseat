@@ -5,6 +5,7 @@
 #include <multiseat/wire.h>
 
 #include "seat_credentials.h"
+#include "probes.h"
 
 #include <algorithm>
 #include <multiseat/driver_report.h>
@@ -103,7 +104,7 @@ bool Server::Start(std::string& err)
     });
     // Seats nobody is signed in to: start their session through the protocol provider.
     engine_->SetSeatStarter([this](int seat) {
-        if (provider_.expired() || !seatcred::Has(seat)) return;
+        if (!active_ || provider_.expired() || !seatcred::Has(seat)) return;
         ++threads_;
         std::thread([this, seat] {
             std::string e;
@@ -111,7 +112,9 @@ bool Server::Start(std::string& err)
             --threads_;
         }).detach();
     });
-    engine_->Start(cfg, revision_);
+    // Off until someone turns Multiseat on (frontend switch, or --activate): nothing the
+    // service does survives a restart, so rebooting always gives a normal PC.
+    Log("Multiseat is off (turn it on from the frontend, or MultiseatService --activate)");
 
     DWORD e = 0;
     HANDLE first = PipeChannel::CreateServerInstance(kServicePipeName, true, &e);
@@ -244,6 +247,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
             SendTo(c, cfg);
             SendTo(c, agents);
             SendTo(c, DriverStatusMessage());
+            SendTo(c, ActiveMessage());
         }
         return true;
     }
@@ -314,7 +318,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         // Only the provider inside termsrv may ask: the handles go into the requesting process.
         if (c->role != ClientRole::Provider) return fail("only the protocol provider may request seat input");
         if (c->pid != TermServicePid()) return fail("the requesting process is not termsrv");
-        if (!engine_) return fail("the policy engine is not running");
+        if (!engine_ || !active_) return fail("Multiseat is off");
         Log("Seat input request: seat %d, session %lu (termsrv pid %lu)", seat + 1, (unsigned long)session, c->pid);
         const SeatInputResult res = engine_->PrepareSeatInput(seat, session, c->pid);
         if (!res.ok) return fail(res.error);
@@ -362,6 +366,25 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
             SendTo(c, w.data());
         }
         if (!error.empty()) SendTo(c, ErrorMessage(error));
+        return true;
+    }
+    case MsgType::SetActive: {
+        const bool on = r.u8() != 0;
+        if (!r.good()) return false;
+        // Administrators, or whoever sits at the console (the person the seats belong to).
+        if (!CallerIsAdmin(c) && c->session != WTSGetActiveConsoleSessionId()) {
+            SendTo(c, ErrorMessage("only an administrator or the console user may turn Multiseat on or off"));
+            return true;
+        }
+        const std::string who = "pid " + std::to_string(c->pid);
+        ++threads_;
+        std::thread([this, c, on, who] { // signing seats out can take a while
+            SetActive(on, who.c_str());
+            Writer w(MsgType::Ack);
+            w.str(on ? "Multiseat is on." : "Multiseat is off.");
+            SendTo(c, w.data());
+            --threads_;
+        }).detach();
         return true;
     }
     case MsgType::GetStatus: {
@@ -451,6 +474,60 @@ std::string Server::DriverStatusMessage() const
     Writer w(MsgType::DriverStatus);
     (engine_ ? engine_->Report() : DriverReport{}).Write(w);
     return w.data();
+}
+
+std::string Server::ActiveMessage() const
+{
+    Writer w(MsgType::ActiveState);
+    w.u8(active_ ? 1 : 0);
+    return w.data();
+}
+
+void Server::SetActive(bool on, const char* why)
+{
+    std::lock_guard<std::mutex> lock(activeMu_);
+    if (active_ == on) { BroadcastToFrontends(ActiveMessage()); return; }
+    if (on) {
+        Config cfg;
+        uint64_t revision;
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            std::string err;
+            ParseConfig(configText_, cfg, err);
+            revision = revision_;
+        }
+        active_ = true;
+        engine_->Start(cfg, revision);
+        Log("Multiseat turned ON (%s)", why);
+    } else {
+        active_ = false;
+        engine_->Stop(); // routes and policies cleared, seat virtual devices removed
+        SignOutSeats();
+        Log("Multiseat turned OFF (%s)", why);
+    }
+    BroadcastToFrontends(ActiveMessage());
+}
+
+// Sign out every seat's session (not the console's, even if a seat uses the console account).
+void Server::SignOutSeats()
+{
+    Config cfg;
+    {
+        std::lock_guard<std::mutex> l(mu_);
+        std::string err;
+        ParseConfig(configText_, cfg, err);
+    }
+    const DWORD console = WTSGetActiveConsoleSessionId();
+    for (auto& si : EnumerateSessions()) {
+        if (si.id == 0 || si.id == console || si.user.empty()) continue;
+        for (int s = 0; s < cfg.seatCount; ++s) {
+            const std::string& account = cfg.seats[s].account;
+            if (account.empty() || !(EqualsI(si.user, account) || EndsWithI(si.user, "\\" + account))) continue;
+            const BOOL ok = WTSLogoffSession(WTS_CURRENT_SERVER_HANDLE, si.id, FALSE);
+            Log("Seat %d: signing out session %lu (%s)%s", s + 1, (unsigned long)si.id, si.user.c_str(), ok ? "" : " failed");
+            break;
+        }
+    }
 }
 
 bool Server::SaveConfigLocked()

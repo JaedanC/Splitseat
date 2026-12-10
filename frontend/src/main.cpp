@@ -7,6 +7,7 @@
 #include <imgui_impl_win32.h>
 #include <imgui_impl_dx11.h>
 #include <d3d11.h>
+#include <algorithm>
 
 static ID3D11Device* g_device = nullptr;
 static ID3D11DeviceContext* g_context = nullptr;
@@ -78,6 +79,7 @@ static LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return TRUE;
     case WM_CLOSE:
         if (!g_app.ConfirmClose()) return 0; // unsaved config: user cancelled
+        if (!g_app.ConfirmExit()) return 0;  // Multiseat is on: closing turns it off
         break;
     case WM_SIZE:
         if (wp == SIZE_MINIMIZED) return 0;
@@ -101,7 +103,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     WNDCLASSEXW wc{ sizeof(wc), CS_CLASSDC, WndProc, 0, 0, inst, nullptr, LoadCursor(nullptr, IDC_ARROW), nullptr, nullptr, L"MultiseatFrontend", nullptr };
     RegisterClassExW(&wc);
-    HWND hwnd = CreateWindowW(wc.lpszClassName, L"Multiseat", WS_OVERLAPPEDWINDOW, 80, 60, (int)(1600 * scale), (int)(950 * scale),
+    // Open large: 90% of the primary monitor's work area, centred (at least 1600x950 scaled).
+    (void)scale;
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const int ww = work.right - work.left, wh = work.bottom - work.top;
+    const int w = std::min(ww, std::max((int)(ww * 0.9f), (int)(1600 * scale)));
+    const int h = std::min(wh, std::max((int)(wh * 0.9f), (int)(950 * scale)));
+    HWND hwnd = CreateWindowW(wc.lpszClassName, L"Multiseat", WS_OVERLAPPEDWINDOW, work.left + (ww - w) / 2, work.top + (wh - h) / 2, w, h,
                               nullptr, nullptr, inst, nullptr);
     if (!CreateDeviceD3D(hwnd)) {
         CleanupDeviceD3D();
@@ -135,7 +144,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_device, g_context);
-    g_app.Init(hwnd);
+    g_app.Init(hwnd, g_device, g_context);
 
     bool done = false;
     while (!done) {

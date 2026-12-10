@@ -118,7 +118,7 @@ Set-Location '$VMRepo'
 `$svc = Get-Service MultiseatService -ErrorAction SilentlyContinue
 `$wasRunning = `$svc -and `$svc.Status -eq 'Running'
 if (`$wasRunning) { Stop-Service MultiseatService; 'MultiseatService stopped for the build' }
-Get-Process MultiseatFrontend, MultiseatAgent -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process MultiseatFrontend, MultiseatAgent, MultiseatCompositor, MultiseatTestSource -ErrorAction SilentlyContinue | Stop-Process -Force
 try { .\build.ps1 $flag 2>&1 | Select-String -Pattern 'error|warning|Built|Driver packages|failed' }
 finally { if (`$wasRunning) { Start-Service MultiseatService; 'MultiseatService restarted' } }
 "@

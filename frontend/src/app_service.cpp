@@ -124,7 +124,7 @@ void App::DrawAgentsTable()
         if (ImGui::SmallButton("Start agent in this session")) LaunchSibling(L"MultiseatAgent.exe", nullptr);
         return;
     }
-    if (!ImGui::BeginTable("agents", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) return;
+    if (!ImGui::BeginTable("agents", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable)) return;
     ImGui::TableSetupColumn("Session", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 3.5f);
     ImGui::TableSetupColumn("User");
     ImGui::TableSetupColumn("Report", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.0f);
@@ -202,7 +202,7 @@ void App::DrawDrivers()
     };
 
     ImGui::SeparatorText("Seats");
-    if (ImGui::BeginTable("drvseats", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+    if (ImGui::BeginTable("drvseats", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupColumn("Seat");
         ImGui::TableSetupColumn("Session");
         ImGui::TableSetupColumn("Virtual keyboard");

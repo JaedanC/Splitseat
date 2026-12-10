@@ -50,7 +50,8 @@ add_subdirectory(frontend)  # MultiseatFrontend.exe
 add_subdirectory(tools/vinput) # MultiseatVInputCtl.exe (virtual keyboard/mouse control)
 add_subdirectory(tools/access) # MultiseatAccessCtl.exe (device-access filter control)
 add_subdirectory(tools/input)  # MultiseatInputCtl.exe (input filter / router control)
-add_subdirectory(tools/seatview) # MultiseatSeatView.exe (compositor: seat frames on monitors / in windows)
+add_subdirectory(compositor)   # MultiseatCompositor.exe (seat screens on the console's monitors)
+add_subdirectory(tools/testsource) # MultiseatTestSource.exe (synthetic seat screen: account test:N)
 add_subdirectory(spikes/protocol) # MultiseatProtocol.dll (research: session creation via a protocol provider)
 
 # Kernel drivers are WDK MSBuild projects. They join the Visual Studio solution

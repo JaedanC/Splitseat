@@ -67,7 +67,7 @@ void App::DrawNetwork()
                                hyperV_.hcsInstalled ? "WSL2 / Docker (Virtual Machine Platform) or VBS" : "VBS / Memory Integrity");
 
         if (!vnics.empty() || defaultSwitch) {
-            if (ImGui::BeginTable("vnics", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+            if (ImGui::BeginTable("vnics", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable)) {
                 ImGui::TableSetupColumn("vEthernet");
                 ImGui::TableSetupColumn("IPv4");
                 ImGui::TableSetupColumn("Role");

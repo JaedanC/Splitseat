@@ -193,6 +193,19 @@ int RunSeatCommand(bool setPassword, const std::wstring& seatArg)
     return 0;
 }
 
+// --activate / --deactivate: Multiseat on or off (administrators or the console user).
+int RunSetActive(bool on)
+{
+    Writer w(MsgType::SetActive);
+    w.u8(on ? 1 : 0);
+    ToolConnection t;
+    std::string reply;
+    if (!ConnectTool(t, on ? "activate" : "deactivate") || !Request(t, w.data(), MsgType::Ack, reply)) return 1;
+    Reader r(reply);
+    printf("%s\n", r.str().c_str());
+    return 0;
+}
+
 int RunGetConfig()
 {
     ToolConnection t;
@@ -337,6 +350,8 @@ void Usage()
            "  --drivers    driver state pushed by the policy engine, with live counters\n"
            "  --set-password N  store seat N's account password (prompted; LSA secret; elevated)\n"
            "  --start-seat N    start seat N's session now (elevated; normally automatic)\n"
+           "  --activate   turn Multiseat on (routing, seat sessions); it is off after every start\n"
+           "  --deactivate turn it off: drivers to pass-through, seat sessions signed out\n"
            "  --apply F    make config file F the active config\n"
            "  --install    install and start as a Windows service (admin)\n"
            "  --uninstall  stop and remove the Windows service (admin)\n", kBuildVersion);
@@ -353,6 +368,8 @@ int wmain(int argc, wchar_t** argv)
     if (arg == L"--drivers") return RunDrivers();
     if (arg == L"--set-password" && argc > 2) return RunSeatCommand(true, argv[2]);
     if (arg == L"--start-seat" && argc > 2) return RunSeatCommand(false, argv[2]);
+    if (arg == L"--activate") return RunSetActive(true);
+    if (arg == L"--deactivate") return RunSetActive(false);
     if (arg == L"--apply" && argc > 2) return RunApply(argv[2]);
     if (arg == L"--install") return Install();
     if (arg == L"--uninstall") return Uninstall();

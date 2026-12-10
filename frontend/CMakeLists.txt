@@ -2,6 +2,7 @@ add_executable(multiseat_frontend WIN32
   src/main.cpp
   src/app.cpp
   src/app_devices.cpp
+  src/app_displays.cpp
   src/app_network.cpp
   src/app_config.cpp
   src/app_identify.cpp

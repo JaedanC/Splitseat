@@ -2,6 +2,7 @@
 // policies. One model and one text format (.mscfg) shared by the frontend
 // (documents the user saves) and the service (the active config).
 #pragma once
+#include <multiseat/display_layout.h>
 #include <multiseat/protocol.h>
 
 #include <array>
@@ -50,6 +51,7 @@ struct Config {
     std::map<std::string, int> assigned;          // instance ID (upper-case) -> seat index
     std::map<std::string, DevicePolicy> policy;
     std::map<std::string, DeviceRecord> records;  // for assigned devices
+    DisplayLayout display;                        // where seats' screens appear
 
     Config() { Reset(); }
     void Reset();                                 // default seats, no devices
