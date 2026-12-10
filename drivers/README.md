@@ -149,7 +149,7 @@ Desktop; Off released everything.
 
 `MultiseatInputCtl install` / `MultiseatAccessCtl install` still list the filters
 permanently (development); the service takes them out again when it starts. For real PCs use
-`tools/setup.ps1` (see `tools/SETUP.md`).
+`python setup.py install` (see `tools/SETUP.md`).
 
 ## One-time setup
 
@@ -171,7 +171,7 @@ Install both kits silently (elevated):
 `winget install --id Microsoft.WindowsSDK.10.0.28000 --silent` then
 `winget install --id Microsoft.WindowsWDK.10.0.28000 --silent`.
 
-Check: `.\build.ps1 -Drivers` builds `build\drivers\Debug\MultiseatVInput\`
+Check: `python build.py` builds `build\drivers\Debug\MultiseatVInput\`
 (sys, inf, cat), test-signed with the WDK test certificate
 (`build\drivers\Debug\MultiseatVInput.cer`).
 
@@ -212,18 +212,19 @@ This also provides the virtual switch needed later for DHCP per seat.
 **Testing input:** use a *basic* session (View → untick *Enhanced session*).
 Enhanced session delivers input over RDP, which bypasses the paths we test.
 
-### 4. Working with the VM from the host: `tools\vm.ps1`
+### 4. Working with the VM from the host: `tools/vm.py`
 
 With the VM's OpenSSH server (key `~/.ssh/multiseatvm.key`, alias
 `multiseatvm`) and your host account in *Hyper-V Administrators*:
 
 ```powershell
-.\tools\vm.ps1 ip                  # after a host restart: find the VM's new IP, update the SSH alias
-.\tools\vm.ps1 build -Drivers      # copy uncommitted changes into the VM's clone and build there
-.\tools\vm.ps1 run 'build\debug\bin\MultiseatVInputCtl.exe list'
-.\tools\vm.ps1 session build\debug\bin\MultiseatFrontend.exe   # start on the VM desktop
-.\tools\vm.ps1 shot                # screenshot of the VM desktop
-.\tools\vm.ps1 checkpoint "before filter driver"; .\tools\vm.ps1 restore "before filter driver"
+python tools/vm.py ip                # after a host or VM restart: find the VM's new IP, update the SSH alias
+python tools/vm.py drivers           # copy uncommitted changes into the VM's clone, build the drivers, copy them back
+python tools/vm.py build             # ...and the programs (debug) in the VM
+python tools/vm.py run "build\debug\bin\MultiseatVInputCtl.exe list"
+python tools/vm.py session build\debug\bin\MultiseatFrontend.exe   # start on the VM desktop
+python tools/vm.py shot              # screenshot of the VM desktop
+python tools/vm.py checkpoint "before filter driver"; python tools/vm.py restore "before filter driver"
 ```
 
 Programs started with `session` cannot take the foreground (Windows blocks

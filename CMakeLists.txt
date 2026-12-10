@@ -55,7 +55,7 @@ add_subdirectory(tools/testsource) # MultiseatTestSource.exe (synthetic seat scr
 add_subdirectory(spikes/protocol) # MultiseatProtocol.dll (research: session creation via a protocol provider)
 
 # Kernel drivers are WDK MSBuild projects. They join the Visual Studio solution
-# when the WDK is installed; with Ninja, build them via `build.ps1 -Drivers`.
+# when the WDK is installed; with Ninja, build them via `python build.py`.
 # km\ntddk.h ships only with the WDK (vhf.h alone is in the SDK's shared folder).
 file(GLOB MULTISEAT_WDK_VHF "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Include/*/km/ntddk.h")
 if(MULTISEAT_WDK_VHF AND CMAKE_GENERATOR MATCHES "Visual Studio")

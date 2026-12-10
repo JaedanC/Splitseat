@@ -174,7 +174,7 @@ void App::DrawVirtualInput()
         } else if (vinputState_ == VInputState::NotInstalled) {
             const std::wstring inf = FindDriverInf();
             if (inf.empty()) {
-                ImGui::TextColored(kDim, "No driver package found next to the tools or in build\\drivers\\. Build it with build.ps1 -Drivers.");
+                ImGui::TextColored(kDim, "No driver package found next to the tools or in build\\drivers\\. Build it with python build.py.");
             } else {
                 ImGui::TextColored(kDim, "Package: %s", Utf8(inf).c_str());
                 if (ImGui::Button("Install driver")) {

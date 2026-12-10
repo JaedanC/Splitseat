@@ -228,6 +228,12 @@ void App::DrawSeatAccount(Seat& seat, int s)
         ImGui::TextColored(kDim, "Start the Multiseat service to check the account and store its password.");
         return;
     }
+    if (!service_.accountsProblem.empty()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(kWarn, "Seat accounts and passwords can't be set here: %s.", service_.accountsProblem.c_str());
+        ImGui::PopTextWrapPos();
+        return;
+    }
     const LocalAccount* acct = nullptr;
     for (auto& a : service_.localAccounts)
         if (SameUser(a.name, seat.account)) acct = &a;

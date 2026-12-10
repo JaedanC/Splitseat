@@ -152,7 +152,9 @@ void ServiceClient::Apply(const std::string& msg, double now)
             std::string a = r.str();
             if (s < multiseat::kMaxSeats) { stored[s] = st; account[s] = std::move(a); }
         }
+        std::string problem = r.atEnd() ? std::string() : r.str();
         if (r.good()) {
+            accountsProblem = std::move(problem);
             localAccounts = std::move(list);
             for (int s = 0; s < multiseat::kMaxSeats; ++s) { passwordStored[s] = stored[s]; passwordAccount[s] = account[s]; }
             hasSeatAccounts = true;

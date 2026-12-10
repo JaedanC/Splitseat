@@ -58,6 +58,11 @@
     <DriverSign>
       <FileDigestAlgorithm>sha256</FileDigestAlgorithm>
     </DriverSign>
+    <!-- DriverVer date in UTC: inf2cat rejects a date after today's UTC date, which the local date
+         is for part of every day east of Greenwich ("postdated DriverVer", 22.9.7). -->
+    <Inf>
+      <DateStamp>$([System.DateTime]::UtcNow.ToString("MM/dd/yyyy"))</DateStamp>
+    </Inf>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="driver.c" />

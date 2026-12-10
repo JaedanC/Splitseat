@@ -4,3 +4,4 @@
 *.user
 imgui.ini
 /compile_commands.json
+__pycache__/

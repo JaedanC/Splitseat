@@ -108,7 +108,8 @@ enum class MsgType : uint16_t {
     FocusState = 172,
     // u8 n, n x (str local account (enabled, normal accounts), u8 may sign in to a seat (Remote
     // Desktop Users or Administrators)), then u8 kMaxSeats x (u8 password stored, str the account
-    // it was stored for, "" = unknown (stored by an older build))
+    // it was stored for, "" = unknown (stored by an older build)), str why the service cannot
+    // manage seat accounts ("" = it can: it runs as SYSTEM or elevated)
     SeatAccounts = 171,
 
     // Compositor control pipe (CompositorPipeName(): frontend <-> MultiseatCompositor in the

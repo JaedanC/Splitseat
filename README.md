@@ -47,7 +47,7 @@ MultiseatService.exe --status    # check what is connected
 For a single-PC test, the agent in your own session stands in for one seat
 (choose which under Sessions > Seat agents).
 
-**Real seats on a PC:** `tools/setup.ps1` installs (and fully uninstalls) the service,
+**Real seats on a PC:** `python setup.py install` builds and installs (and later updates or fully uninstalls) the service,
 drivers and seat session provider, journalling every change; see
 [tools/SETUP.md](tools/SETUP.md).
 
@@ -56,22 +56,24 @@ drivers and seat session provider, journalling every change; see
 Requirements: Visual Studio 2022 or 2026 with the **Desktop development with C++**
 workload. CMake and Ninja come with VS, so you don't need separate installs.
 
+Python 3 runs the build and setup scripts.
+
 ```powershell
 git clone --recursive <repo>      # or: git submodule update --init --recursive
-.\build.ps1                       # debug build -> build\debug\bin\MultiseatFrontend.exe
-.\build.ps1 -Preset release -Run  # release build, then launch it
-.\build.ps1 -Sln                  # Visual Studio solution: build\vs\Multiseat.slnx (Debug + Release), opens VS
-.\build.ps1 -Sln -Build           # ...also builds both configurations
+python build.py                   # everything: release programs + drivers -> build\package
+python build.py --debug --run     # debug programs -> build\debug\bin, then start the frontend
+python build.py --sln             # Visual Studio solution: build\vs\Multiseat.slnx (Debug + Release), opens VS
+python setup.py install           # build what changed, then install/update this PC (tools/SETUP.md)
 ```
 
-`build.ps1` finds VS with vswhere, loads the x64 developer environment, runs the
+`build.py` finds VS with vswhere, loads the x64 developer environment, runs the
 CMake preset, and copies `compile_commands.json` to the repo root for clangd.
 In the solution, `multiseat_frontend` is the startup project (F5) and runs from
 its output folder. Both configurations write full PDBs next to the exe
 (`build\vs\bin\<Config>\`). To share a crash or assertion, send the call stack
 along with the matching `.exe` + `.pdb` (or a dump taken from the debugger:
 Debug > Save Dump As). `build\` is generated and git-ignored, so regenerate
-with `-Sln` rather than committing it.
+with `--sln` rather than committing it.
 
 Driver work (milestone 2 onward) also needs the **Windows Driver Kit** matching
 the installed SDK (10.0.26100), plus a test-signing VM with a kernel debugger.

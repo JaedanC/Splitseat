@@ -70,6 +70,22 @@ void SplitAccount(const std::string& account, std::wstring& domain, std::wstring
     user = Wide(slash == std::string::npos ? account : account.substr(slash + 1));
 }
 
+// Seat accounts need the installed service (SYSTEM) or at least an elevated one: Windows groups
+// and LSA secrets are administrators' business. "" if this process may, otherwise why not.
+std::string AccountRightsProblem(bool consoleMode)
+{
+    bool admin = false;
+    BYTE sid[SECURITY_MAX_SID_SIZE];
+    DWORD size = sizeof(sid);
+    BOOL member = FALSE;
+    if (CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, sid, &size) && CheckTokenMembership(nullptr, sid, &member)) admin = member != FALSE;
+    if (admin) return {};
+    return consoleMode ? "the Multiseat service is running as a development copy in a console window, without administrator rights, "
+                         "so it cannot manage seat accounts or store passwords. Install Multiseat (python setup.py install), or start "
+                         "the development service from an elevated prompt"
+                       : "the Multiseat service has no administrator rights, so it cannot manage seat accounts or store passwords";
+}
+
 // "" if Windows accepts this password for the account, otherwise why not (in plain words).
 std::string VerifyPassword(const std::string& account, const std::wstring& password)
 {
@@ -490,6 +506,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
             error = create ? "only an administrator can create accounts" : "only an administrator or the person at this PC may set seat passwords";
         else if (seat == 0) error = "the Desktop is this PC's own desktop: it has no account of its own";
         else if (seat < 0 || seat >= kMaxSeats) error = "no such seat";
+        else error = AccountRightsProblem(consoleMode_);
         if (error.empty() && account.empty()) {
             std::lock_guard<std::mutex> lock(mu_);
             Config cfg;
@@ -814,6 +831,7 @@ std::string Server::SeatAccountsMessage()
         w.u8(stored ? 1 : 0);
         w.str(stored ? Utf8(account) : std::string());
     }
+    w.str(AccountRightsProblem(consoleMode_));
     return w.data();
 }
 

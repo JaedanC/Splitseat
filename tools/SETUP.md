@@ -1,7 +1,8 @@
-# Installing Multiseat for real seats (`tools/setup.ps1`)
+# Installing Multiseat for real seats (`setup.py`)
 
-One script installs everything a real seat needs, and removes all of it again. Every change
-it makes is written down first (a journal), so uninstalling puts the PC back the way it was.
+One script builds and installs everything a real seat needs, updates it, and removes all of it
+again. Every change it makes is written down first (a journal), so uninstalling puts the PC back
+the way it was. It needs Python 3 (python.org or `winget install Python.Python.3.12`).
 
 ## Before you start
 
@@ -16,19 +17,25 @@ certificate and Microsoft's signing service). Windows only loads test-signed dri
   `Suspend-BitLocker -MountPoint C: -RebootCount 2` (elevated).
 - "Test Mode" is shown at the bottom right of the desktop while it is on.
 
-`setup.ps1 check` tells you what your PC still needs. It changes nothing and runs without
-admin rights.
+`python setup.py check` tells you what your PC still needs. It changes nothing.
 
-## Installing
+## Installing and updating
 
-From an elevated PowerShell (Run as administrator), in the package folder (or the repo):
+From any prompt in the repository (no need to "Run as administrator": setup asks Windows for
+administrator rights itself and does that part in a new window):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File setup.ps1 check     # what is still needed
+python setup.py check      # what is still needed
 # Secure Boot on? Suspend BitLocker, turn Secure Boot off in the UEFI/BIOS setup, start Windows.
-powershell -ExecutionPolicy Bypass -File setup.ps1 install   # 1st time: turns test signing on -> restart
-powershell -ExecutionPolicy Bypass -File setup.ps1 install   # 2nd time: installs everything
+python setup.py install    # 1st time: turns test signing on -> restart Windows
+python setup.py install    # 2nd time: builds, then installs everything
+python setup.py install    # later: builds what changed and updates the installed copy in place
 ```
+
+`install` first builds what changed (`python build.py`: the programs, and the drivers only if
+their sources changed). An update turns Multiseat off (seat sessions are signed out), replaces
+the programs and drivers, and keeps the config, stored passwords and journal; if a driver is in
+use it is replaced at the next restart, and setup says so.
 
 **The Desktop and the seats.** The **Desktop** is this PC's own desktop: whoever is signed in
 at the PC, with the Multiseat window. Use it to run Multiseat, or to play as well. It has no
@@ -61,9 +68,6 @@ keyboard and mouse (or controller); switch on.
 In a Hyper-V VM use a basic session (View > Enhanced Session off): an enhanced session's
 keyboard is Remote Desktop's, which the filter does not see.
 
-`setup.ps1 add-seat -Seat 1 -Account seat1` does the account part from PowerShell instead: it
-creates the account if needed (you type its password; it goes straight to Windows), lets it
-sign in as a seat (Remote Desktop Users) and stores the password.
 
 What `install` does:
 
@@ -98,12 +102,13 @@ What `install` does:
   fail to start twice), Troubleshoot > Advanced options > Command Prompt, then run
   `D:\ProgramData\Multiseat\install\recovery.cmd` (in there Windows is often on D: or E:; the
   script finds it). It takes the filters off every keyboard and mouse. Then Continue to start
-  Windows and run `setup.ps1 uninstall`. The restore point is the other way back.
+  Windows and run `python setup.py uninstall`. The restore point is the other way back.
 
 ## Uninstalling
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File "C:\Program Files\Multiseat\setup.ps1" uninstall
+python setup.py uninstall          # from the repository, or:
+python "C:\Program Files\Multiseat\setup.py" uninstall
 ```
 
 It turns Multiseat off (signs seats out), forgets the stored seat passwords, removes the
@@ -111,10 +116,10 @@ service, drivers, provider, certificate, files and data (`C:\ProgramData\Multise
 back every setting it changed, and turns test signing off if it turned it on. Restart
 afterwards. Options:
 
-- `-RemoveSeatAccounts`: also delete the seat accounts setup created, **with their files
+- `--remove-seat-accounts`: also delete the seat accounts setup created, **with their files
   and game logins**. Without it they are kept.
-- `-KeepData`: keep `C:\ProgramData\Multiseat` (config, logs).
-- `-KeepTestSigning`: leave test signing on.
+- `--keep-data`: keep `C:\ProgramData\Multiseat` (config, logs).
+- `--keep-test-signing`: leave test signing on.
 
 After uninstalling you can turn Secure Boot back on in the UEFI/BIOS setup.
 
@@ -122,26 +127,25 @@ Besides the journal, uninstall sweeps for anything Multiseat leaves behind (filt
 driver packages, the provider), so it also cleans up after development installs and after an
 install that stopped halfway.
 
-`setup.ps1 status` shows what is installed.
+`python setup.py status` shows what is installed.
 
-## For developers: making a package
-
-The drivers need the WDK, so they are built in the VM; user-mode parts can be built anywhere.
+## For developers: building
 
 ```powershell
-.\tools\vm.ps1 build -Drivers
-scp -r multiseatvm:C:/Users/jaeca/Projects/Multiseat-Claude/build/drivers/Debug/* build\drivers-vm\
-.\build.ps1 -Preset release
-.\tools\setup.ps1 package -Bin build\release\bin -Drivers build\drivers-vm   # -> build\package
+python build.py            # everything: release programs + drivers -> build\package
+python build.py --debug    # debug programs only (development), --run starts the frontend
 ```
 
-The package folder has `setup.ps1`, this file, `bin\`, `drivers\` and `SHA256SUMS.txt`.
+The drivers need the Windows Driver Kit: with it installed on this PC they are built here,
+otherwise in the test VM (`python tools/vm.py drivers`: sync the VM's clone, build there, copy
+back to `build\drivers-vm`). They are rebuilt only when their sources change. `--vm` builds
+them in the VM even with a local WDK.
 
-**Tested in the VM** (2026-12-10): uninstalling a development install with no journal (18
-old driver packages, filters on every keyboard and mouse), install, a seat session coming up
-with the RDP listener off (frames from the installed seat display driver), the
-last-mouse guard, a listed physical mouse getting the filter, a service restart releasing it,
-Off/On repeated, the journalled uninstall, and after a restart: no files, services, filters or
-driver packages left, every setting back, no problem devices. **Not yet tested:** `add-seat`
-(needs a password typed), the test-signing on/off path (the VM already has it on), and
-`recovery.cmd` inside the recovery environment.
+`build\package` (`setup.py`, this file, `bin\`, `drivers\`, `SHA256SUMS.txt`) can be copied to
+another PC with Python and installed there with `python setup.py install` (no build tools needed).
+
+**Tested in the VM** (2026-12-11): `install` updating an install made by the old setup.ps1 (in
+place, no restart), `uninstall` (no files, services, filters, driver packages or settings left),
+a first `install` after a restart (restore point, drivers, filters, provider, service), and
+Multiseat on/off on it. Not yet tested: the administrator prompt (the VM runs it over an
+already-elevated SSH session), the test-signing on/off path, `recovery.cmd` in WinRE.

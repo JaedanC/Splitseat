@@ -68,6 +68,7 @@ public:
     std::vector<LocalAccount> localAccounts;
     bool passwordStored[multiseat::kMaxSeats] = {};
     std::string passwordAccount[multiseat::kMaxSeats]; // account a seat's password was stored for ("" = unknown)
+    std::string accountsProblem; // why the service cannot manage seat accounts ("" = it can)
 
 private:
     void Disconnect(const char* why);

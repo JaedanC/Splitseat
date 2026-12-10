@@ -14,7 +14,7 @@ QueryInterface termsrv makes and raises a connection on demand. ASTER's extra
 workplaces show up as WinStations named "Multiseat"; this is the likely mechanism.
 
 ```powershell
-# in the VM, elevated (vm.ps1 run '...')
+# in the VM, elevated (python tools/vm.py run "...")
 .\spikes\protocol\spike.ps1 install build\debug\bin\MultiseatProtocol.dll
 .\spikes\protocol\spike.ps1 setcred seat2     # at the VM console: optional auto-logon
 .\spikes\protocol\spike.ps1 connect           # raise a connection -> a new session
