@@ -69,5 +69,6 @@ private:
     int pendingConsole_ = -1;              // console session disconnected for a seat sign-in (startMu_... see cpp)
     int startingSeat_ = -1;
     std::atomic<bool> active_{ false };
+    std::weak_ptr<Client> activatedBy_;    // the frontend that turned Multiseat on (off when it disconnects)
     std::mutex activeMu_;                  // serializes SetActive
 };

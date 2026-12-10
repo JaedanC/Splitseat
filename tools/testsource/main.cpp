@@ -30,8 +30,15 @@ static BOOL WINAPI OnCtrl(DWORD) { g_stop = true; return TRUE; }
 
 int wmain(int argc, wchar_t** argv)
 {
+    // Trailing "--owner <pid>": stop when that process exits (the frontend that started us).
+    HANDLE owner = nullptr;
+    if (argc >= 3 && !wcscmp(argv[argc - 2], L"--owner")) {
+        owner = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)_wtoi(argv[argc - 1]));
+        if (!owner) { printf("the owner process is not running\n"); return 1; }
+        argc -= 2;
+    }
     if (argc < 2 || !_wtoi(argv[1])) {
-        printf("usage: MultiseatTestSource <N> [WIDTHxHEIGHT] [FPS]   (shown by seats whose account is test:N)\n");
+        printf("usage: MultiseatTestSource <N> [WIDTHxHEIGHT] [FPS] [--owner <pid>]   (shown for seat N while \"Simulate seats\" is on)\n");
         return 2;
     }
     const ULONG n = (ULONG)_wtoi(argv[1]);
@@ -126,6 +133,7 @@ int wmain(int argc, wchar_t** argv)
     ULONGLONG frame = 0, dropped = 0, lastReport = GetTickCount64();
     printf("publishing as test source %lu: shown for seat %lu while \"Simulate seats\" is on in the frontend (Ctrl+C stops)\n", n, n);
     while (!g_stop) {
+        if (owner && WaitForSingleObject(owner, 0) == WAIT_OBJECT_0) { printf("the program that started us has exited\n"); break; }
         // ---- draw: background, border, sweeping bar, binary frame counter, 1/3 guides
         const float bg[4] = { col[0] * 0.15f, col[1] * 0.15f, col[2] * 0.15f, 1 };
         const float fg[4] = { col[0], col[1], col[2], 1 };

@@ -82,6 +82,9 @@ switch ($Command) {
         # Windows PowerShell 5.1 turns any native stderr (e.g. git's CRLF warnings) into a
         # terminating error under 'Stop'.
         $ErrorActionPreference = 'Continue'
+        # git prints UTF-8; decode it as such (non-ASCII names, e.g. the design notes' dash).
+        $prevEncoding = [Console]::OutputEncoding
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
         try {
             git cat-file -e "$vmHead^{commit}" 2>$null
             $base = if ($LASTEXITCODE -eq 0) { $vmHead } else { $null }
@@ -92,13 +95,15 @@ switch ($Command) {
                 Where-Object { $_ -and $_ -notmatch '\.mscfg$' -and $_ -notmatch '^third_party/' } | Sort-Object -Unique
             $list = New-TemporaryFile
             $tgz = "$env:TEMP\multiseat_vm_sync.tgz"
-            [IO.File]::WriteAllLines($list, [string[]]$files)
+            [Console]::OutputEncoding = $prevEncoding
+            # Windows tar reads -T names in the ANSI code page.
+            [IO.File]::WriteAllLines($list, [string[]]$files, [Text.Encoding]::Default)
             & "$env:SystemRoot\System32\tar.exe" -czf $tgz -T $list
             if ($LASTEXITCODE) { throw 'tar failed' }
             scp -q $tgz "${SshAlias}:C:/Users/$VMUser/multiseat_vm_sync.tgz"
             if ($LASTEXITCODE) { throw 'scp failed' }
             Remove-Item $list, $tgz
-        } finally { Pop-Location; $ErrorActionPreference = 'Stop' }
+        } finally { Pop-Location; $ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = $prevEncoding }
         Invoke-VM @"
 Set-Location '$VMRepo'
 git fetch -q origin 2>`$null

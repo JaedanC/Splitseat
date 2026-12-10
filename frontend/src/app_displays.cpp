@@ -417,7 +417,7 @@ void App::StartTestSources()
     StopTestSources();
     for (int s = 0; s < seatCount_; ++s) {
         const int n = s + 1; // seat s is shown as test:<s+1> while simulating
-        std::wstring cmd = L"\"" + dir + L"\\MultiseatTestSource.exe\" " + std::to_wstring(n);
+        std::wstring cmd = L"\"" + dir + L"\\MultiseatTestSource.exe\" " + std::to_wstring(n) + L" --owner " + std::to_wstring(GetCurrentProcessId());
         STARTUPINFOW si = { sizeof(si) };
         PROCESS_INFORMATION pi = {};
         if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) {

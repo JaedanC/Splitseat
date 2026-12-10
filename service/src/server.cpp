@@ -188,12 +188,18 @@ void Server::ClientLoop(ClientPtr c)
     Log("%s pid %lu (session %lu) disconnected", RoleName(c->role), c->pid, c->session);
     c->ch->Close();
     std::string agents;
+    bool ownerGone = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
         clients_.erase(std::remove(clients_.begin(), clients_.end(), c), clients_.end());
         if (wasAgent) agents = AgentsMessageLocked();
+        if (activatedBy_.lock() == c) { activatedBy_.reset(); ownerGone = true; }
     }
     if (wasAgent) BroadcastToFrontends(agents);
+    if (ownerGone && active_ && WaitForSingleObject(stop_, 0) != WAIT_OBJECT_0) {
+        Log("The frontend that turned Multiseat on is gone (pid %lu); turning it off", c->pid);
+        SetActive(false, "its frontend closed");
+    }
     --threads_;
 }
 
@@ -378,6 +384,13 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         }
         const std::string who = "pid " + std::to_string(c->pid);
         ++threads_;
+        // Turned on from a frontend: that frontend owns "on". When it goes away (closed,
+        // crashed, killed), Multiseat turns off. From a tool (--activate) it stays on.
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (on) activatedBy_ = c->role == ClientRole::Frontend ? c : ClientPtr();
+            else activatedBy_.reset();
+        }
         std::thread([this, c, on, who] { // signing seats out can take a while
             SetActive(on, who.c_str());
             Writer w(MsgType::Ack);
@@ -501,8 +514,8 @@ void Server::SetActive(bool on, const char* why)
         Log("Multiseat turned ON (%s)", why);
     } else {
         active_ = false;
-        engine_->Stop(); // routes and policies cleared, seat virtual devices removed
-        SignOutSeats();
+        SignOutSeats();  // first: their sessions release the seat devices
+        engine_->Stop(); // then routes and policies cleared, seat virtual devices removed
         Log("Multiseat turned OFF (%s)", why);
     }
     BroadcastToFrontends(ActiveMessage());
@@ -518,6 +531,7 @@ void Server::SignOutSeats()
         ParseConfig(configText_, cfg, err);
     }
     const DWORD console = WTSGetActiveConsoleSessionId();
+    std::vector<uint32_t> pending;
     for (auto& si : EnumerateSessions()) {
         if (si.id == 0 || si.id == console || si.user.empty()) continue;
         for (int s = 0; s < cfg.seatCount; ++s) {
@@ -525,9 +539,20 @@ void Server::SignOutSeats()
             if (account.empty() || !(EqualsI(si.user, account) || EndsWithI(si.user, "\\" + account))) continue;
             const BOOL ok = WTSLogoffSession(WTS_CURRENT_SERVER_HANDLE, si.id, FALSE);
             Log("Seat %d: signing out session %lu (%s)%s", s + 1, (unsigned long)si.id, si.user.c_str(), ok ? "" : " failed");
+            if (ok) pending.push_back(si.id);
             break;
         }
     }
+    // Wait for them to end (sign-out is asynchronous), so the drivers can then release
+    // everything those sessions held. At most 15 s.
+    for (int i = 0; i < 150 && !pending.empty(); ++i) {
+        Sleep(100);
+        const auto live = EnumerateSessions();
+        pending.erase(std::remove_if(pending.begin(), pending.end(),
+                                     [&](uint32_t id) { return std::none_of(live.begin(), live.end(), [&](const SessionInfo& si) { return si.id == id; }); }),
+                      pending.end());
+    }
+    if (!pending.empty()) Log("%zu seat session(s) still signing out after 15 s", pending.size());
 }
 
 bool Server::SaveConfigLocked()
