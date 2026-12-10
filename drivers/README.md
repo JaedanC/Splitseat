@@ -48,9 +48,9 @@ MultiseatVInputCtl uninstall
 
 `MultiseatAccess.sys` is a class upper filter for Keyboard, Mouse and
 HIDClass, placed after kbdclass/mouclass so it sees every open of those
-stacks. v1 **attaches only to devices whose hardware IDs contain `VID_1209`**
-(Multiseat's virtual devices) and declines everything else, so real input
-devices are never touched.
+stacks. It attaches only to Multiseat's virtual devices and to physical devices
+assigned to a seat (see "Which devices the filters touch" below) and declines
+everything else.
 
 On an attached stack, a **user-mode** `IRP_MJ_CREATE` from a session not in
 the device's policy fails with `STATUS_ACCESS_DENIED`. That blocks
@@ -90,8 +90,8 @@ device that produced it, and a per-device route decides:
 
 Redirects are same-kind only and fail closed (dropped, counted) if the
 target is missing or a different kind; they call the target's class
-callback directly, so routes cannot loop. v1 attaches only to `VID_1209`
-devices. Routes are in memory until the service pushes them.
+callback directly, so routes cannot loop. Routes are in memory until the service pushes
+them.
 
 ```powershell
 MultiseatInputCtl install build\drivers\Debug\MultiseatInput.sys   # then recreate/restart target devices
@@ -106,6 +106,27 @@ Verified in the VM with `MultiseatAgent --listen` (counts Raw Input per
 source device in the console session): with no route KBD02's keystrokes
 arrive as KBD02; with `drop` they vanish; with `to KBD01` they arrive as
 KBD01; a mouse redirected to a keyboard delivers nothing.
+
+## Which devices the filters touch, and when (both filters)
+
+- **Attach:** Multiseat's own virtual devices (`VID_1209`) and the physical devices the
+  service lists in `AttachInstances` (REG_MULTI_SZ under the filter's
+  `Services\<name>\Parameters`): the devices assigned to a seat, while Multiseat is on
+  (`shared/include/multiseat/attach_list.h`). Everything else is declined, so its stack is
+  exactly as without Multiseat. The list is read when a stack is built; the service restarts
+  a device when it joins or leaves the list (`DIF_PROPERTYCHANGE`, like replugging it).
+- **Registered:** the service lists the filters in the Keyboard/Mouse/HIDClass
+  `UpperFilters` only while Multiseat is on, and removes them (and empties the list) on Off
+  and whenever it starts. A normal boot therefore never loads them: a class filter that cannot
+  load (say, after Secure Boot is turned back on) would otherwise leave every keyboard and
+  mouse dead. Devices built while on (virtual devices, restarted assigned devices) get them;
+  the PC's other keyboards and mice are never restarted and keep their unfiltered stacks.
+- **Guard:** if every keyboard (or every mouse) would be taken away from the console, the
+  service leaves those devices with the console (no filter, route or policy) and says so.
+
+`MultiseatInputCtl install` / `MultiseatAccessCtl install` still list the filters
+permanently (development); the service takes them out again when it starts. For real PCs use
+`tools/setup.ps1` (see `tools/SETUP.md`).
 
 ## One-time setup
 

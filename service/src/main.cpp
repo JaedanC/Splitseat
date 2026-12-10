@@ -9,6 +9,7 @@
 //   MultiseatService.exe --uninstall  stop + remove the Windows service (admin)
 //   (no arguments)                    entry point used by the Service Control Manager
 #include "server.h"
+#include "seat_credentials.h"
 
 #include <multiseat/config.h>
 #include <multiseat/driver_report.h>
@@ -193,6 +194,18 @@ int RunSeatCommand(bool setPassword, const std::wstring& seatArg)
     return 0;
 }
 
+// --forget-passwords: delete every stored seat password (LSA secrets; elevated, no service needed).
+int ForgetPasswords()
+{
+    int rc = 0;
+    for (int seat = 0; seat < kMaxSeats; ++seat) { // (L$ secrets cannot be read by administrators: just delete)
+        std::string err;
+        if (!seatcred::Store(seat, L"", &err)) { printf("Seat %d: %s\n", seat + 1, err.c_str()); rc = 1; }
+    }
+    if (!rc) printf("Seat passwords forgotten.\n");
+    return rc;
+}
+
 // --activate / --deactivate: Multiseat on or off (administrators or the console user).
 int RunSetActive(bool on)
 {
@@ -350,6 +363,7 @@ void Usage()
            "  --drivers    driver state pushed by the policy engine, with live counters\n"
            "  --set-password N  store seat N's account password (prompted; LSA secret; elevated)\n"
            "  --start-seat N    start seat N's session now (elevated; normally automatic)\n"
+           "  --forget-passwords  delete every stored seat password (elevated)\n"
            "  --activate   turn Multiseat on (routing, seat sessions); it is off after every start\n"
            "  --deactivate turn it off: drivers to pass-through, seat sessions signed out\n"
            "  --apply F    make config file F the active config\n"
@@ -371,6 +385,7 @@ int wmain(int argc, wchar_t** argv)
     if (arg == L"--activate") return RunSetActive(true);
     if (arg == L"--deactivate") return RunSetActive(false);
     if (arg == L"--apply" && argc > 2) return RunApply(argv[2]);
+    if (arg == L"--forget-passwords") return ForgetPasswords();
     if (arg == L"--install") return Install();
     if (arg == L"--uninstall") return Uninstall();
     if (!arg.empty()) { Usage(); return arg == L"--help" ? 0 : 1; }

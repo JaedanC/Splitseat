@@ -9,7 +9,8 @@
  * passes it on, drops it, or redirects it into another filtered device's
  * class callback (the input then appears to come from that device).
  *
- * v1 attaches only to devices whose hardware IDs contain MSIN_ATTACH_MATCH.
+ * Attaches only to devices whose hardware IDs contain MSIN_ATTACH_MATCH and to
+ * the physical devices the service lists (attach_list.h).
  *
  * Service callbacks run at DISPATCH_LEVEL: everything they touch is
  * non-paged, IDs are compared with wcscmp on upper-cased strings, and one spin
@@ -26,6 +27,7 @@
 #include <devpkey.h>
 
 #include <multiseat/input_ioctl.h>
+#include <multiseat/attach_list.h>
 
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD MsinEvtDeviceAdd;
@@ -217,11 +219,15 @@ NTSTATUS MsinEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
         attach = MsinMultiSzMatches(data, bytes);
         WdfObjectDelete(hwids);
     }
-    if (!attach) return STATUS_SUCCESS;
-
     WDF_DEVICE_PROPERTY_DATA_INIT(&prop, &DEVPKEY_Device_InstanceId);
     status = WdfFdoInitAllocAndQueryPropertyEx(DeviceInit, &prop, NonPagedPoolNx, WDF_NO_OBJECT_ATTRIBUTES, &instance, &type);
     if (!NT_SUCCESS(status)) return STATUS_SUCCESS;
+    if (!attach) {
+        /* A physical device the service has assigned to a seat (attach_list.h). */
+        const WCHAR* id = (const WCHAR*)WdfMemoryGetBuffer(instance, &bytes);
+        attach = MsAttachListed(Driver, id, bytes / sizeof(WCHAR));
+    }
+    if (!attach) { WdfObjectDelete(instance); return STATUS_SUCCESS; }
 
     WdfFdoInitSetFilter(DeviceInit);
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, MSIN_FILTER_CONTEXT);

@@ -51,6 +51,11 @@ public:
 
     static constexpr ULONG kSeatDeviceIndexBase = 91; // seat 1 -> KBD91 / MOU91
 
+    // Empty the filters' list of physical devices (attach_list.h) and restart those devices,
+    // so none is filtered. Called on Off and when the service starts (after a crash or a
+    // restart while On, the list may still name devices).
+    static void ReleasePhysicalDevices();
+
 private:
     void Run();
     void ApplyOnce();

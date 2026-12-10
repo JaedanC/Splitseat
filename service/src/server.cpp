@@ -97,6 +97,9 @@ bool Server::Start(std::string& err)
     }
     configText_ = SerializeConfig(cfg);
 
+    // Multiseat starts off: no physical device stays with the filters from an earlier run.
+    PolicyEngine::ReleasePhysicalDevices();
+
     // The policy engine turns the config into driver state and reports back.
     engine_ = std::make_unique<PolicyEngine>([this](const DriverReport& report) {
         Writer w(MsgType::DriverStatus);

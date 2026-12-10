@@ -13,8 +13,8 @@
  *   REDIRECT  deliver into another filtered device's stream of the same kind,
  *             so the input appears to come from that device (e.g. a physical
  *             keyboard feeding a seat's virtual keyboard)
- * v1 attaches only to devices whose hardware IDs contain VID_1209
- * (Multiseat's virtual devices). Control device: \\.\MultiseatInput,
+ * It attaches to Multiseat's virtual devices (hardware ID contains VID_1209)
+ * and to the physical devices the service lists (attach_list.h). Control device: \\.\MultiseatInput,
  * SYSTEM and Administrators only, present while any device is attached. */
 #pragma once
 

@@ -3,6 +3,9 @@
 #include <initguid.h> // DEVPKEY_Device_SessionId
 #include <devpkey.h>
 #include <cfgmgr32.h>
+#include <setupapi.h>
+
+#include <multiseat/attach_list.h>
 
 #include <multiseat/log.h>
 #include <multiseat/strings.h>
@@ -66,6 +69,169 @@ int SessionTagOf(const std::string& instanceId)
     return (int)value;
 }
 
+// ---- physical devices the filters attach to (shared/include/multiseat/attach_list.h)
+
+const wchar_t* const kAttachKeys[] = {
+    LR"(SYSTEM\CurrentControlSet\Services\MultiseatInput\Parameters)",
+    LR"(SYSTEM\CurrentControlSet\Services\MultiseatAccess\Parameters)",
+};
+
+std::set<std::string> ReadAttachList()
+{
+    std::set<std::string> out;
+    DWORD bytes = 0;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, kAttachKeys[0], MS_ATTACH_LIST_VALUE, RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &bytes) != ERROR_SUCCESS)
+        return out;
+    std::vector<wchar_t> buf(bytes / sizeof(wchar_t) + 2, 0);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, kAttachKeys[0], MS_ATTACH_LIST_VALUE, RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &bytes) != ERROR_SUCCESS)
+        return out;
+    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) out.insert(ToUpper(Utf8(p)));
+    return out;
+}
+
+// Writes the list for both filters (only where the filter's service is installed).
+bool WriteAttachList(const std::set<std::string>& ids)
+{
+    std::wstring multi;
+    for (auto& id : ids) { multi += Wide(id); multi.push_back(L'\0'); }
+    multi.push_back(L'\0');
+    bool ok = true;
+    for (const wchar_t* path : kAttachKeys) {
+        std::wstring service = path;
+        service.resize(service.rfind(L'\\'));
+        HKEY probe = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, service.c_str(), 0, KEY_READ, &probe) != ERROR_SUCCESS) continue; // not installed
+        RegCloseKey(probe);
+        HKEY key = nullptr;
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS) { ok = false; continue; }
+        ok &= RegSetValueExW(key, MS_ATTACH_LIST_VALUE, 0, REG_MULTI_SZ, (const BYTE*)multi.data(), (DWORD)(multi.size() * sizeof(wchar_t))) == ERROR_SUCCESS;
+        RegCloseKey(key);
+    }
+    return ok;
+}
+
+// Restart a device and everything below it (like unplugging and replugging it), so its
+// stacks are rebuilt and the filters decide again whether to attach. "" or what went wrong.
+std::string RestartDevice(const std::string& instanceId)
+{
+    const std::wstring id = Wide(instanceId);
+    HDEVINFO set = SetupDiCreateDeviceInfoList(nullptr, nullptr);
+    if (set == INVALID_HANDLE_VALUE) return "SetupDiCreateDeviceInfoList failed";
+    SP_DEVINFO_DATA info = { sizeof(info) };
+    std::string error;
+    if (!SetupDiOpenDeviceInfoW(set, id.c_str(), nullptr, 0, &info)) {
+        error = "not present";
+    } else {
+        SP_PROPCHANGE_PARAMS pc = {};
+        pc.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
+        pc.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
+        pc.StateChange = DICS_PROPCHANGE;
+        pc.Scope = DICS_FLAG_GLOBAL;
+        if (!SetupDiSetClassInstallParamsW(set, &info, &pc.ClassInstallHeader, sizeof(pc)) ||
+            !SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set, &info)) {
+            error = "restart failed (error " + std::to_string(GetLastError()) + ")";
+        } else {
+            SP_DEVINSTALL_PARAMS_W params = { sizeof(params) };
+            if (SetupDiGetDeviceInstallParamsW(set, &info, &params) && (params.Flags & (DI_NEEDREBOOT | DI_NEEDRESTART)))
+                error = "Windows could not restart it now; unplug it and plug it back in";
+        }
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return error;
+}
+
+// ---- class filter registration, only while Multiseat is on
+//
+// The filters are listed in the Keyboard/Mouse/HIDClass UpperFilters only while Multiseat is
+// on, so a normal boot never loads them (if they could not load, for example after Secure
+// Boot was turned back on, a class filter would leave every keyboard and mouse dead).
+// Devices pick up a change when their stack is rebuilt: Multiseat's virtual devices are
+// created while on, assigned devices are restarted (SyncAttachList); the PC's other
+// keyboards and mice are never restarted, so they keep their unfiltered stacks.
+
+struct ClassFilter { const wchar_t* classGuid; const wchar_t* service; bool first; };
+const ClassFilter kClassFilters[] = {
+    { L"{4D36E96B-E325-11CE-BFC1-08002BE10318}", L"MultiseatInput", true },  // Keyboard: below kbdclass
+    { L"{4D36E96F-E325-11CE-BFC1-08002BE10318}", L"MultiseatInput", true },  // Mouse: below mouclass
+    { L"{4D36E96B-E325-11CE-BFC1-08002BE10318}", L"MultiseatAccess", false }, // above kbdclass
+    { L"{4D36E96F-E325-11CE-BFC1-08002BE10318}", L"MultiseatAccess", false },
+    { L"{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}", L"MultiseatAccess", false }, // HIDClass
+};
+
+bool ServiceExists(const wchar_t* service)
+{
+    HKEY key = nullptr;
+    const std::wstring path = std::wstring(LR"(SYSTEM\CurrentControlSet\Services\)") + service;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), 0, KEY_READ, &key) != ERROR_SUCCESS) return false;
+    RegCloseKey(key);
+    return true;
+}
+
+// Adds (where the filter's service is installed) or removes every Multiseat class filter.
+void SetClassFilters(bool on)
+{
+    for (const ClassFilter& f : kClassFilters) {
+        const std::wstring path = std::wstring(LR"(SYSTEM\CurrentControlSet\Control\Class\)") + f.classGuid;
+        HKEY key = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.c_str(), 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key) != ERROR_SUCCESS) continue;
+        std::vector<std::wstring> list;
+        DWORD bytes = 0, type = 0;
+        if (RegQueryValueExW(key, L"UpperFilters", nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS && type == REG_MULTI_SZ) {
+            std::vector<wchar_t> buf(bytes / sizeof(wchar_t) + 2, 0);
+            if (RegQueryValueExW(key, L"UpperFilters", nullptr, nullptr, (BYTE*)buf.data(), &bytes) == ERROR_SUCCESS)
+                for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) list.push_back(p);
+        }
+        std::vector<std::wstring> next;
+        for (auto& s : list)
+            if (_wcsicmp(s.c_str(), f.service) != 0) next.push_back(s);
+        if (on && ServiceExists(f.service)) {
+            if (f.first) next.insert(next.begin(), f.service);
+            else next.push_back(f.service);
+        }
+        if (next != list) {
+            std::wstring multi;
+            for (auto& s : next) { multi += s; multi.push_back(L'\0'); }
+            multi.push_back(L'\0');
+            const LSTATUS st = next.empty() ? RegDeleteValueW(key, L"UpperFilters")
+                                            : RegSetValueExW(key, L"UpperFilters", 0, REG_MULTI_SZ, (const BYTE*)multi.data(), (DWORD)(multi.size() * sizeof(wchar_t)));
+            Log("%s %ls in UpperFilters of %ls%s", on ? "Listed" : "Removed", f.service, f.classGuid, st == ERROR_SUCCESS ? "" : " FAILED");
+        }
+        RegCloseKey(key);
+    }
+}
+
+// The topmost nodes of 'changed' (a node whose parent is also changed is restarted with it).
+std::vector<std::string> RestartRoots(const DeviceTree& tree, const std::set<std::string>& changed)
+{
+    std::vector<std::string> out;
+    for (auto& id : changed) {
+        const int idx = tree.Find(id);
+        if (idx < 0) continue; // unplugged
+        const int parent = tree.nodes[idx].parent;
+        if (parent >= 0 && changed.count(tree.nodes[parent].instanceId)) continue;
+        out.push_back(id);
+    }
+    return out;
+}
+
+// Bring the attach list to 'want'; restart the devices whose membership changed.
+void SyncAttachList(const DeviceTree& tree, const std::set<std::string>& want, std::vector<std::string>* notes)
+{
+    const std::set<std::string> have = ReadAttachList();
+    if (have == want) return;
+    std::set<std::string> changed;
+    for (auto& id : want) if (!have.count(id)) changed.insert(id);
+    for (auto& id : have) if (!want.count(id)) changed.insert(id);
+    if (!WriteAttachList(want)) { Log("Cannot write the filters' attach list"); return; }
+    for (auto& id : RestartRoots(tree, changed)) {
+        const std::string err = RestartDevice(id);
+        const int idx = tree.Find(id);
+        const std::string name = idx >= 0 && !tree.nodes[idx].name.empty() ? tree.nodes[idx].name : id;
+        Log("Restarted %s (%s)%s%s", name.c_str(), id.c_str(), err.empty() ? "" : ": ", err.c_str());
+        if (!err.empty() && notes) notes->push_back(name + ": " + err);
+    }
+}
+
 } // namespace
 
 PolicyEngine::PolicyEngine(ReportCallback onReportChanged)
@@ -89,6 +255,7 @@ void PolicyEngine::Start(const Config& config, uint64_t revision)
         config_ = config;
         revision_ = revision;
     }
+    SetClassFilters(true); // devices built from now on can get the filters (see SetClassFilters)
     ResetEvent(stop_);
     thread_ = std::thread(&PolicyEngine::Run, this);
 }
@@ -248,11 +415,26 @@ SeatInputResult PolicyEngine::DoSeatInput(int seat, uint32_t session, DWORD pid)
     return res;
 }
 
+// The filters let go of every physical device (empty attach list, devices restarted).
+void PolicyEngine::ReleasePhysicalDevices()
+{
+    SetClassFilters(false);
+    if (ReadAttachList().empty()) return;
+    SyncAttachList(EnumerateDevices(), {}, nullptr);
+    Log("Physical devices released by the filters");
+}
+
 // Clean disable: everything back to pass-through, seat virtual devices removed.
 void PolicyEngine::ResetDrivers()
 {
     if (input_.Open()) input_.ClearRoute("");
     if (access_.Open()) access_.ClearPolicy("");
+    // Let go of the filters' control devices: a filter deletes its control device when its last
+    // device goes away, and an open handle would keep the name taken, so the next On could not
+    // reach it.
+    input_.Close();
+    access_.Close();
+    ReleasePhysicalDevices();
     // Seat devices feeding a running seat session (tagged for it) stay: that session holds them
     // as its keyboard/mouse and would lose input. The next service start picks them up again.
     std::set<ULONG> keep; // vinput indices
@@ -465,6 +647,47 @@ void PolicyEngine::ApplyOnce()
         }
     }
 
+    // ------------------------------------------------ 3b. physical devices the filters attach to
+    // The filters only take over devices that are assigned to a seat (attach_list.h). Safety:
+    // the console always keeps at least one keyboard and one mouse; a seat cannot take the last.
+    {
+        auto isVirtual = [&](int n) {
+            for (; n >= 0; n = tree.nodes[n].parent) {
+                const std::string& id = tree.nodes[n].instanceId;
+                if (StartsWith(id, "VHF\\") || id.find("VID_1209") != std::string::npos || StartsWith(id, "TERMINPUT_BUS\\")) return true;
+            }
+            return false;
+        };
+        std::set<std::string> want;
+        int total[2] = {}, away[2] = {};
+        std::vector<std::string> awayIds[2];
+        for (size_t n = 0; n < tree.nodes.size(); ++n) {
+            const DeviceNode& node = tree.nodes[n];
+            const int k = node.kind == DeviceKind::Keyboard ? 0 : node.kind == DeviceKind::Mouse ? 1 : -1;
+            if (k < 0 || isVirtual((int)n)) continue;
+            ++total[k];
+            auto o = owners.find(node.instanceId);
+            if (o == owners.end() || o->second.first.empty()) continue;
+            const int seat = o->second.second;
+            if (seatSession[seat] < 0 || (DWORD)seatSession[seat] != consoleSession) { ++away[k]; awayIds[k].push_back(node.instanceId); }
+        }
+        // Assigned devices (config keys) left entirely with the console: no filter, route or policy.
+        std::set<std::string> keepAssigned;
+        for (int k = 0; k < 2; ++k) {
+            if (!total[k] || away[k] < total[k]) continue;
+            for (auto& id : awayIds[k]) keepAssigned.insert(owners[id].first);
+            rep.notes.push_back(std::string("Every ") + (k ? "mouse" : "keyboard") + " is assigned to a seat: they stay with the console "
+                                "until it has one of its own (plug in another " + (k ? "mouse" : "keyboard") + ")");
+        }
+        for (auto& [inst, owner] : owners) {
+            if (owner.first.empty()) continue;
+            if (keepAssigned.count(owner.first)) { routes.erase(inst); policies.erase(inst); continue; }
+            const int idx = tree.Find(inst);
+            if (idx >= 0 && !isVirtual(idx)) want.insert(inst);
+        }
+        SyncAttachList(tree, want, &rep.notes);
+    }
+
     for (int s : heldBack)
         rep.notes.push_back("Seat " + std::to_string(s + 1) + " is not the console session (" + std::to_string(consoleSession) +
                             "), and its session was not created by the Multiseat protocol provider: its keyboard/mouse "
@@ -473,7 +696,7 @@ void PolicyEngine::ApplyOnce()
     // ------------------------------------------------ 4. push differences to the filters
     rep.inputOk = input_.Open();
     std::unique_ptr<MSIN_STATUS> in = rep.inputOk ? input_.Query() : nullptr;
-    if (rep.inputOk && !in) rep.inputOk = false;
+    if (rep.inputOk && !in) { rep.inputOk = false; input_.Close(); } // stale handle: reopen next time
     if (!rep.inputOk) rep.inputError = input_.LastError();
     if (in) {
         std::set<std::string> attached;
@@ -495,7 +718,7 @@ void PolicyEngine::ApplyOnce()
 
     rep.accessOk = access_.Open();
     std::unique_ptr<MSAC_STATUS> ac = rep.accessOk ? access_.Query() : nullptr;
-    if (rep.accessOk && !ac) rep.accessOk = false;
+    if (rep.accessOk && !ac) { rep.accessOk = false; access_.Close(); }
     if (!rep.accessOk) rep.accessError = access_.LastError();
     if (ac) {
         std::set<std::string> attached;

@@ -45,8 +45,11 @@ MultiseatService.exe --status    # check what is connected
 ```
 
 For a single-PC test, the agent in your own session stands in for one seat
-(choose which under Sessions > Seat agents). Real seats come with session
-creation (milestone 4).
+(choose which under Sessions > Seat agents).
+
+**Real seats on a PC:** `tools/setup.ps1` installs (and fully uninstalls) the service,
+drivers and seat session provider, journalling every change; see
+[tools/SETUP.md](tools/SETUP.md).
 
 ## Building
 

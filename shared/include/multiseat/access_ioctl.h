@@ -25,7 +25,7 @@
 #define MSAC_NT_DEVICE_NAME    L"\\Device\\MultiseatAccess"
 #define MSAC_DOS_DEVICE_NAME   L"\\DosDevices\\MultiseatAccess"
 #define MSAC_USER_PATH         L"\\\\.\\MultiseatAccess"
-#define MSAC_ATTACH_MATCH      L"VID_1209"   /* v1: only Multiseat's virtual devices */
+#define MSAC_ATTACH_MATCH      L"VID_1209"   /* Multiseat's virtual devices; plus attach_list.h */
 
 #define MSAC_MAX_ID         200   /* WCHARs, instance IDs are upper-cased */
 #define MSAC_MAX_POLICIES   64

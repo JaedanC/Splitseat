@@ -2,8 +2,9 @@
  *
  * Installed as a class upper filter for Keyboard, Mouse and HIDClass, so it
  * sits on top of kbdclass/mouclass and sees every open of those stacks. It
- * attaches only to devices whose hardware IDs contain MSAC_ATTACH_MATCH and
- * declines all others, so ordinary input devices are never touched.
+ * attaches only to devices whose hardware IDs contain MSAC_ATTACH_MATCH and to
+ * the physical devices the service lists (attach_list.h: devices assigned to a
+ * seat), and declines all others.
  *
  * On an attached stack, a user-mode IRP_MJ_CREATE from a session that the
  * device's policy does not allow is failed with STATUS_ACCESS_DENIED. That is
@@ -24,6 +25,7 @@
 #include <devpkey.h>
 
 #include <multiseat/access_ioctl.h>
+#include <multiseat/attach_list.h>
 
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD MsacEvtDeviceAdd;
@@ -182,11 +184,15 @@ NTSTATUS MsacEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
         attach = MsacMultiSzMatches(data, bytes);
         WdfObjectDelete(hwids);
     }
-    if (!attach) return STATUS_SUCCESS;
-
     WDF_DEVICE_PROPERTY_DATA_INIT(&prop, &DEVPKEY_Device_InstanceId);
     status = WdfFdoInitAllocAndQueryPropertyEx(DeviceInit, &prop, NonPagedPoolNx, WDF_NO_OBJECT_ATTRIBUTES, &instance, &type);
     if (!NT_SUCCESS(status)) return STATUS_SUCCESS; /* cannot identify it: do not filter */
+    if (!attach) {
+        /* A physical device the service has assigned to a seat (attach_list.h). */
+        const WCHAR* id = (const WCHAR*)WdfMemoryGetBuffer(instance, &bytes);
+        attach = MsAttachListed(Driver, id, bytes / sizeof(WCHAR));
+    }
+    if (!attach) { WdfObjectDelete(instance); return STATUS_SUCCESS; }
 
     WdfFdoInitSetFilter(DeviceInit);
     status = WdfDeviceInitAssignWdmIrpPreprocessCallback(DeviceInit, MsacEvtCreatePreprocess, IRP_MJ_CREATE, NULL, 0);
