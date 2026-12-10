@@ -9,6 +9,7 @@
 #include "probes.h"
 
 #include <algorithm>
+#include <lm.h>
 #include <multiseat/driver_report.h>
 #include <multiseat/strings.h>
 #include <thread>
@@ -60,6 +61,126 @@ DWORD TermServicePid()
     return pid;
 }
 
+// ---- local accounts (seat accounts)
+
+void SplitAccount(const std::string& account, std::wstring& domain, std::wstring& user)
+{
+    const size_t slash = account.find('\\');
+    domain = slash == std::string::npos ? L"." : Wide(account.substr(0, slash));
+    user = Wide(slash == std::string::npos ? account : account.substr(slash + 1));
+}
+
+// "" if Windows accepts this password for the account, otherwise why not (in plain words).
+std::string VerifyPassword(const std::string& account, const std::wstring& password)
+{
+    std::wstring domain, user;
+    SplitAccount(account, domain, user);
+    HANDLE token = nullptr;
+    if (LogonUserW(user.c_str(), domain.c_str(), password.c_str(), LOGON32_LOGON_NETWORK, LOGON32_PROVIDER_DEFAULT, &token)) {
+        CloseHandle(token);
+        return {};
+    }
+    switch (const DWORD e = GetLastError()) {
+    case ERROR_LOGON_TYPE_NOT_GRANTED: return {}; // the password is right; this logon type is just not allowed
+    case ERROR_LOGON_FAILURE: return "Windows did not accept that password for " + account + " (wrong password, or no such account)";
+    case ERROR_ACCOUNT_RESTRICTION: return account + " has no password; a seat's account needs one (Windows allows blank passwords only at the PC itself)";
+    case ERROR_ACCOUNT_DISABLED: return account + " is disabled";
+    case ERROR_ACCOUNT_LOCKED_OUT: return account + " is locked out after too many wrong passwords; try again later";
+    case ERROR_PASSWORD_EXPIRED:
+    case ERROR_PASSWORD_MUST_CHANGE: return account + "'s password has expired: sign in as it once and change it";
+    default: return "Windows did not accept it (error " + std::to_string(e) + ")";
+    }
+}
+
+std::wstring WellKnownGroupName(WELL_KNOWN_SID_TYPE type)
+{
+    BYTE sid[SECURITY_MAX_SID_SIZE];
+    DWORD size = sizeof(sid);
+    if (!CreateWellKnownSid(type, nullptr, sid, &size)) return {};
+    wchar_t name[256], domain[256];
+    DWORD n = 256, d = 256;
+    SID_NAME_USE use;
+    return LookupAccountSidW(nullptr, sid, name, &n, domain, &d, &use) ? std::wstring(name) : std::wstring();
+}
+
+// Local groups the account is in (directly or through another group), upper-cased.
+std::vector<std::wstring> LocalGroupsOf(const std::wstring& user)
+{
+    std::vector<std::wstring> out;
+    LOCALGROUP_USERS_INFO_0* groups = nullptr;
+    DWORD read = 0, total = 0;
+    if (NetUserGetLocalGroups(nullptr, user.c_str(), 0, LG_INCLUDE_INDIRECT, (LPBYTE*)&groups, MAX_PREFERRED_LENGTH, &read, &total) == NERR_Success) {
+        for (DWORD i = 0; i < read; ++i) out.push_back(groups[i].lgrui0_name);
+    }
+    if (groups) NetApiBufferFree(groups);
+    return out;
+}
+
+bool InGroup(const std::vector<std::wstring>& groups, WELL_KNOWN_SID_TYPE type)
+{
+    const std::wstring name = WellKnownGroupName(type);
+    for (auto& g : groups)
+        if (!name.empty() && _wcsicmp(g.c_str(), name.c_str()) == 0) return true;
+    return false;
+}
+
+// "" or what went wrong. Already a member is fine.
+std::string AddToGroup(WELL_KNOWN_SID_TYPE type, const std::wstring& user)
+{
+    const std::wstring group = WellKnownGroupName(type);
+    if (group.empty()) return "cannot find the group";
+    std::wstring member = user;
+    if (member.find(L'\\') == std::wstring::npos) {
+        wchar_t pc[MAX_COMPUTERNAME_LENGTH + 1];
+        DWORD n = MAX_COMPUTERNAME_LENGTH + 1;
+        if (GetComputerNameW(pc, &n)) member = std::wstring(pc) + L"\\" + user;
+    }
+    LOCALGROUP_MEMBERS_INFO_3 m{ const_cast<LPWSTR>(member.c_str()) };
+    const NET_API_STATUS st = NetLocalGroupAddMembers(nullptr, group.c_str(), 3, (LPBYTE)&m, 1);
+    if (st == NERR_Success || st == ERROR_MEMBER_IN_ALIAS) return {};
+    return "adding it to " + Utf8(group) + " failed (error " + std::to_string(st) + ")";
+}
+
+bool AccountExists(const std::wstring& user)
+{
+    USER_INFO_0* info = nullptr;
+    const bool ok = NetUserGetInfo(nullptr, user.c_str(), 0, (LPBYTE*)&info) == NERR_Success;
+    if (info) NetApiBufferFree(info);
+    return ok;
+}
+
+// Enabled, normal local accounts.
+std::vector<std::string> LocalAccounts()
+{
+    std::vector<std::string> out;
+    DWORD resume = 0;
+    NET_API_STATUS st;
+    do {
+        USER_INFO_1* users = nullptr;
+        DWORD read = 0, total = 0;
+        st = NetUserEnum(nullptr, 1, FILTER_NORMAL_ACCOUNT, (LPBYTE*)&users, MAX_PREFERRED_LENGTH, &read, &total, &resume);
+        if (st == NERR_Success || st == ERROR_MORE_DATA)
+            for (DWORD i = 0; i < read; ++i)
+                if (!(users[i].usri1_flags & UF_ACCOUNTDISABLE)) out.push_back(Utf8(std::wstring(users[i].usri1_name)));
+        if (users) NetApiBufferFree(users);
+    } while (st == ERROR_MORE_DATA);
+    std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) { return _stricmp(a.c_str(), b.c_str()) < 0; });
+    return out;
+}
+
+std::string NetError(NET_API_STATUS st)
+{
+    switch (st) {
+    case NERR_UserExists: return "an account with that name already exists";
+    case NERR_GroupExists: return "a group with that name already exists";
+    case NERR_PasswordTooShort: return "Windows' password rules refused that password (too short, too simple or used before)";
+    case NERR_BadUsername:
+    case ERROR_INVALID_ACCOUNT_NAME: return "that is not a valid account name";
+    case ERROR_ACCESS_DENIED: return "access denied";
+    default: return "error " + std::to_string(st);
+    }
+}
+
 std::string ErrorMessage(const std::string& text)
 {
     Writer w(MsgType::Error);
@@ -106,13 +227,15 @@ bool Server::Start(std::string& err)
         report.Write(w);
         BroadcastToFrontends(w.data());
     });
+    engine_->SetFocusCallback([this] { BroadcastToFrontends(FocusMessage()); });
+    engine_->SetHotkeyErrorCallback([this](const std::string& why) { BroadcastToFrontends(ErrorMessage(why)); });
     // Seats nobody is signed in to: start their session through the protocol provider.
     engine_->SetSeatStarter([this](int seat) {
         if (!active_ || provider_.expired() || !seatcred::Has(seat)) return;
         ++threads_;
         std::thread([this, seat] {
             std::string e;
-            if (!StartSeatSession(seat, e)) Log("Seat %d session not started: %s", seat + 1, e.c_str());
+            if (!StartSeatSession(seat, e)) Log("%s session not started: %s", SeatLabel(seat).c_str(), e.c_str());
             --threads_;
         }).detach();
     });
@@ -258,6 +381,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
             SendTo(c, agents);
             SendTo(c, DriverStatusMessage());
             SendTo(c, ActiveMessage());
+            SendTo(c, FocusMessage());
         }
         return true;
     }
@@ -329,7 +453,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         if (c->role != ClientRole::Provider) return fail("only the protocol provider may request seat input");
         if (c->pid != TermServicePid()) return fail("the requesting process is not termsrv");
         if (!engine_ || !active_) return fail("Multiseat is off");
-        Log("Seat input request: seat %d, session %lu (termsrv pid %lu)", seat + 1, (unsigned long)session, c->pid);
+        Log("Seat input request: %s, session %lu (termsrv pid %lu)", SeatLabel(seat).c_str(), (unsigned long)session, c->pid);
         const SeatInputResult res = engine_->PrepareSeatInput(seat, session, c->pid);
         if (!res.ok) return fail(res.error);
         w.u8(1); w.u64(res.keyboard); w.u64(res.mouse); w.str("");
@@ -342,7 +466,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         const auto kind = (SeatSessionEventKind)r.u8();
         if (!r.good() || c->role != ClientRole::Provider || c->pid != TermServicePid()) return false;
         const char* what = kind == SeatSessionEventKind::LoggedOn ? "signed in" : kind == SeatSessionEventKind::Closed ? "closed" : "failed";
-        Log("Seat %d session %lu %s", seat + 1, (unsigned long)session, what);
+        Log("%s session %lu %s", SeatLabel(seat).c_str(), (unsigned long)session, what);
         bool mine;
         {
             std::lock_guard<std::mutex> lock(mu_);
@@ -353,26 +477,92 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         return true;
     }
     case MsgType::SetSeatPassword:
+    case MsgType::CreateSeatAccount: {
+        const bool create = r.type() == MsgType::CreateSeatAccount;
+        const int seat = r.u8();
+        std::string account = r.str();
+        std::string password = r.str();
+        if (!r.good()) { SecureZeroMemory(password.data(), password.size()); return false; }
+        std::wstring pw = Wide(password);
+        SecureZeroMemory(password.data(), password.size());
+        std::string error, done;
+        if (create ? !AdminAtConsoleOrElevated(c) : !ConsoleOrAdmin(c))
+            error = create ? "only an administrator can create accounts" : "only an administrator or the person at this PC may set seat passwords";
+        else if (seat == 0) error = "the Desktop is this PC's own desktop: it has no account of its own";
+        else if (seat < 0 || seat >= kMaxSeats) error = "no such seat";
+        if (error.empty() && account.empty()) {
+            std::lock_guard<std::mutex> lock(mu_);
+            Config cfg;
+            std::string perr;
+            ParseConfig(configText_, cfg, perr);
+            account = cfg.seats[seat].account;
+            if (account.empty()) error = SeatLabel(seat) + " has no account";
+        }
+        std::wstring domain, user;
+        SplitAccount(account, domain, user);
+        if (error.empty() && create) {
+            if (account.find('\\') != std::string::npos || user.empty() || user.size() > 20 || user.find_first_of(L"\"/[]:|<>+=;,?*@") != std::wstring::npos)
+                error = "account names are up to 20 letters or digits, without \\ / [ ] : | < > + = ; , ? * @ or quotes";
+            else if (pw.empty()) error = "a seat's account needs a password";
+            else if (AccountExists(user)) error = "an account called " + account + " already exists; pick it from the list instead";
+            else {
+                std::wstring comment = L"Multiseat " + Wide(SeatLabel(seat));
+                USER_INFO_1 ui{};
+                ui.usri1_name = const_cast<LPWSTR>(user.c_str());
+                ui.usri1_password = const_cast<LPWSTR>(pw.c_str());
+                ui.usri1_priv = USER_PRIV_USER;
+                ui.usri1_comment = const_cast<LPWSTR>(comment.c_str());
+                ui.usri1_flags = UF_SCRIPT | UF_NORMAL_ACCOUNT | UF_DONT_EXPIRE_PASSWD;
+                DWORD bad = 0;
+                const NET_API_STATUS st = NetUserAdd(nullptr, 1, (LPBYTE)&ui, &bad);
+                if (st != NERR_Success) error = "creating " + account + " failed: " + NetError(st);
+                else {
+                    Log("Created local account %s for %s (pid %lu)", account.c_str(), SeatLabel(seat).c_str(), c->pid);
+                    const std::string e = AddToGroup(WinBuiltinUsersSid, user);
+                    if (!e.empty()) Log("%s: %s", account.c_str(), e.c_str());
+                }
+            }
+        } else if (error.empty() && !pw.empty()) {
+            error = VerifyPassword(account, pw);
+        }
+        // Seat sessions are remote-type sign-ins: the account must be allowed them.
+        if (error.empty() && !pw.empty()) {
+            const auto groups = LocalGroupsOf(user);
+            if (!InGroup(groups, WinBuiltinRemoteDesktopUsersSid) && !InGroup(groups, WinBuiltinAdministratorsSid)) {
+                const std::string e = AddToGroup(WinBuiltinRemoteDesktopUsersSid, user);
+                if (e.empty()) Log("%s may now sign in to a seat (Remote Desktop Users)", account.c_str());
+                else error = account + ": " + e;
+            }
+        }
+        if (error.empty() && seatcred::Store(seat, Wide(account), pw, &error)) {
+            Log("%s password for %s %s by pid %lu", SeatLabel(seat).c_str(), account.c_str(), pw.empty() ? "removed" : "stored", c->pid);
+            done = create ? "Account " + account + " created for seat " + std::to_string(seat + 1) + "; its password is stored."
+                 : pw.empty() ? SeatLabel(seat) + ": password forgotten."
+                              : SeatLabel(seat) + ": password for " + account + " stored.";
+        }
+        seatcred::Wipe(pw);
+        if (!error.empty()) SendTo(c, ErrorMessage(error));
+        else {
+            Writer w(MsgType::Ack);
+            w.str(done);
+            SendTo(c, w.data());
+            BroadcastToFrontends(SeatAccountsMessage());
+            if (engine_) engine_->Wake(); // a seat may be able to start now
+        }
+        return true;
+    }
+    case MsgType::GetSeatAccounts:
+        SendTo(c, SeatAccountsMessage());
+        return true;
     case MsgType::StartSeat: {
         const int seat = r.u8();
-        std::string password = r.type() == MsgType::SetSeatPassword ? r.str() : std::string();
         if (!r.good()) return false;
         std::string error;
         if (!CallerIsAdmin(c)) error = "only an elevated administrator may do this";
         else if (seat < 0 || seat >= kMaxSeats) error = "no such seat";
-        else if (r.type() == MsgType::SetSeatPassword) {
-            std::wstring copy = Wide(password);
-            if (seatcred::Store(seat, copy, &error)) {
-                Log("Seat %d password %s by pid %lu", seat + 1, password.empty() ? "removed" : "stored", c->pid);
-                Writer w(MsgType::Ack);
-                w.str(password.empty() ? "Password removed." : "Password stored.");
-                SendTo(c, w.data());
-            }
-            seatcred::Wipe(copy);
-            SecureZeroMemory(password.data(), password.size());
-        } else if (StartSeatSession(seat, error)) {
+        else if (StartSeatSession(seat, error)) {
             Writer w(MsgType::Ack);
-            w.str("Seat " + std::to_string(seat + 1) + " session starting.");
+            w.str(SeatLabel(seat) + " session starting.");
             SendTo(c, w.data());
         }
         if (!error.empty()) SendTo(c, ErrorMessage(error));
@@ -427,6 +617,27 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
             SendTo(c, w.data());
             --threads_;
         }).detach();
+        return true;
+    }
+    case MsgType::SetFocus: {
+        const int seat = r.u8();
+        if (!r.good()) return false;
+        std::string error;
+        if (!CallerIsAdmin(c) && c->session != WTSGetActiveConsoleSessionId()) error = "only an administrator or the console user may move the keyboard and mouse";
+        else if (!active_ || !engine_) error = "Multiseat is off";
+        else if (seat != 0xFF && seat >= kMaxSeats) error = "no such seat";
+        else error = engine_->SetFocus(seat == 0xFF ? -1 : seat);
+        if (!error.empty()) SendTo(c, ErrorMessage(error));
+        return true;
+    }
+    case MsgType::SetViewsHidden: {
+        const int hidden = r.u8();
+        if (!r.good()) return false;
+        std::string error;
+        if (!ConsoleOrAdmin(c)) error = "only an administrator or the person at this PC may show or hide the seat screens";
+        else if (!active_ || !engine_) error = "Multiseat is off";
+        else engine_->SetViewsHidden(hidden == 0xFF ? -1 : hidden ? 1 : 0);
+        if (!error.empty()) SendTo(c, ErrorMessage(error));
         return true;
     }
     case MsgType::GetStatus: {
@@ -531,7 +742,7 @@ std::string Server::SetSeatMonitors(int seat, const MSSD_SET_MONITORS& req)
     uint32_t session = 0;
     for (auto& si : EnumerateSessions())
         if (si.id != 0 && !account.empty() && (EqualsI(si.user, account) || EndsWithI(si.user, "\\" + account))) session = si.id;
-    if (!session) return "seat " + std::to_string(seat + 1) + " has no session";
+    if (!session) return SeatLabel(seat) + " has no session";
     wchar_t path[160];
     swprintf_s(path, L"\\\\?\\SWD#RemoteDisplayEnum#MultiseatSeatDisplay&SessionId_%04lu#%s", (unsigned long)session, MSSD_INTERFACE_GUID_TEXT);
     HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -542,7 +753,7 @@ std::string Server::SetSeatMonitors(int seat, const MSSD_SET_MONITORS& req)
     CloseHandle(h);
     std::string desc;
     for (ULONG k = 0; k < req.Count; ++k) desc += (k ? " + " : "") + std::to_string(req.Monitors[k].Width) + "x" + std::to_string(req.Monitors[k].Height);
-    Log("Seat %d (session %lu) monitors %s%s", seat + 1, (unsigned long)session, desc.c_str(), ok ? "" : (" failed: error " + std::to_string(err)).c_str());
+    Log("%s (session %lu) monitors %s%s", SeatLabel(seat).c_str(), (unsigned long)session, desc.c_str(), ok ? "" : (" failed: error " + std::to_string(err)).c_str());
     return ok ? std::string() : "seat display refused the monitors: error " + std::to_string(err);
 }
 
@@ -550,6 +761,70 @@ std::string Server::ActiveMessage() const
 {
     Writer w(MsgType::ActiveState);
     w.u8(active_ ? 1 : 0);
+    return w.data();
+}
+
+bool Server::ConsoleOrAdmin(const ClientPtr& c)
+{
+    return c->session == WTSGetActiveConsoleSessionId() || CallerIsAdmin(c);
+}
+
+// An elevated administrator, or an administrator signed in at the console whose token UAC
+// filtered (Administrators is in it, deny-only): the person who owns this PC.
+bool Server::AdminAtConsoleOrElevated(const ClientPtr& c)
+{
+    if (CallerIsAdmin(c)) return true;
+    if (c->session != WTSGetActiveConsoleSessionId()) return false;
+    if (!ImpersonateNamedPipeClient(c->ch->handle())) return false;
+    bool admin = false;
+    HANDLE token = nullptr;
+    if (OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &token)) {
+        BYTE sid[SECURITY_MAX_SID_SIZE];
+        DWORD sidSize = sizeof(sid);
+        DWORD size = 0;
+        GetTokenInformation(token, TokenGroups, nullptr, 0, &size);
+        std::vector<BYTE> buf(size);
+        if (size && CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, sid, &sidSize) &&
+            GetTokenInformation(token, TokenGroups, buf.data(), size, &size)) {
+            const auto* groups = (const TOKEN_GROUPS*)buf.data();
+            for (DWORD i = 0; i < groups->GroupCount && !admin; ++i) admin = EqualSid(groups->Groups[i].Sid, sid) != FALSE;
+        }
+        CloseHandle(token);
+    }
+    RevertToSelf();
+    return admin;
+}
+
+std::string Server::SeatAccountsMessage()
+{
+    Writer w(MsgType::SeatAccounts);
+    const std::vector<std::string> accounts = LocalAccounts();
+    const size_t n = std::min<size_t>(accounts.size(), 255);
+    w.u8((uint8_t)n);
+    for (size_t i = 0; i < n; ++i) {
+        const auto groups = LocalGroupsOf(Wide(accounts[i]));
+        w.str(accounts[i]);
+        w.u8(InGroup(groups, WinBuiltinRemoteDesktopUsersSid) || InGroup(groups, WinBuiltinAdministratorsSid) ? 1 : 0);
+    }
+    w.u8((uint8_t)kMaxSeats);
+    for (int s = 0; s < kMaxSeats; ++s) {
+        std::wstring password, account;
+        const bool stored = s > 0 && seatcred::Load(s, password, &account);
+        seatcred::Wipe(password);
+        w.u8(stored ? 1 : 0);
+        w.str(stored ? Utf8(account) : std::string());
+    }
+    return w.data();
+}
+
+std::string Server::FocusMessage() const
+{
+    Writer w(MsgType::FocusState);
+    const std::vector<int> seats = engine_ ? engine_->FocusSeats() : std::vector<int>{ 0 };
+    w.u8((uint8_t)(engine_ ? engine_->Focus() : 0));
+    w.u8((uint8_t)seats.size());
+    for (int s : seats) w.u8((uint8_t)s);
+    w.u8(engine_ && engine_->ViewsHidden() ? 1 : 0);
     return w.data();
 }
 
@@ -591,11 +866,11 @@ void Server::SignOutSeats()
     std::vector<uint32_t> pending;
     for (auto& si : EnumerateSessions()) {
         if (si.id == 0 || si.id == console || si.user.empty()) continue;
-        for (int s = 0; s < cfg.seatCount; ++s) {
+        for (int s = 1; s < cfg.seatCount; ++s) { // the Desktop is the console: never signed out
             const std::string& account = cfg.seats[s].account;
             if (account.empty() || !(EqualsI(si.user, account) || EndsWithI(si.user, "\\" + account))) continue;
             const BOOL ok = WTSLogoffSession(WTS_CURRENT_SERVER_HANDLE, si.id, FALSE);
-            Log("Seat %d: signing out session %lu (%s)%s", s + 1, (unsigned long)si.id, si.user.c_str(), ok ? "" : " failed");
+            Log("%s: signing out session %lu (%s)%s", SeatLabel(s).c_str(), (unsigned long)si.id, si.user.c_str(), ok ? "" : " failed");
             if (ok) pending.push_back(si.id);
             break;
         }
@@ -641,14 +916,20 @@ bool Server::StartSeatSession(int seat, std::string& error)
         std::string perr;
         ParseConfig(configText_, cfg, perr);
     }
-    if (seat < 0 || seat >= cfg.seatCount || !cfg.seats[seat].enabled) { error = "seat " + std::to_string(seat + 1) + " is not enabled"; return false; }
+    if (seat == 0) { error = "the Desktop is this PC's own desktop; Multiseat never signs it in"; return false; }
+    if (seat < 0 || seat >= cfg.seatCount || !cfg.seats[seat].enabled) { error = SeatLabel(seat) + " is not enabled"; return false; }
     const std::string account = cfg.seats[seat].account;
-    if (account.empty()) { error = "seat " + std::to_string(seat + 1) + " has no account"; return false; }
+    if (account.empty()) { error = SeatLabel(seat) + " has no account"; return false; }
     ClientPtr prov = provider_.lock();
     if (!prov) { error = "the Multiseat protocol provider is not connected (is its WinStation installed and termsrv running?)"; return false; }
-    std::wstring password;
-    if (!seatcred::Load(seat, password)) {
-        error = "no password stored for seat " + std::to_string(seat + 1) + " (MultiseatService --set-password " + std::to_string(seat + 1) + ")";
+    std::wstring password, storedFor;
+    if (!seatcred::Load(seat, password, &storedFor)) {
+        error = "no password stored for seat " + std::to_string(seat + 1) + " (set it on the seat's card in Multiseat)";
+        return false;
+    }
+    if (!storedFor.empty() && !seatcred::SameAccount(storedFor, Wide(account))) {
+        seatcred::Wipe(password);
+        error = SeatLabel(seat) + "'s stored password is for " + Utf8(storedFor) + ", not " + account + ": set its password again";
         return false;
     }
     {
@@ -669,9 +950,9 @@ bool Server::StartSeatSession(int seat, std::string& error)
         if (WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, console, TRUE)) {
             std::lock_guard<std::mutex> lock(mu_);
             pendingConsole_ = (int)console;
-            Log("Seat %d sign-in: console session %lu (%s) disconnected for it", seat + 1, console, consoleUser.c_str());
+            Log("%s sign-in: console session %lu (%s) disconnected for it", SeatLabel(seat).c_str(), console, consoleUser.c_str());
         } else {
-            Log("Seat %d sign-in: cannot disconnect console session %lu (error %lu)", seat + 1, console, GetLastError());
+            Log("%s sign-in: cannot disconnect console session %lu (error %lu)", SeatLabel(seat).c_str(), console, GetLastError());
         }
     }
 
@@ -684,7 +965,7 @@ bool Server::StartSeatSession(int seat, std::string& error)
     w.str(utf8);
     SecureZeroMemory(utf8.data(), utf8.size());
     SendTo(prov, w.data());
-    Log("Seat %d sign-in started for %s\\%s", seat + 1, domain.c_str(), user.c_str());
+    Log("%s sign-in started for %s\\%s", SeatLabel(seat).c_str(), domain.c_str(), user.c_str());
 
     // If the provider never reports back, give the console back anyway.
     ++threads_;

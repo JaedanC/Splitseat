@@ -57,9 +57,12 @@ enum class MsgType : uint16_t {
     SeatInputRequest = 40, // u8 seat, u32 session
     // Provider only: u8 seat, u32 session, u8 SeatSessionEventKind
     SeatSessionEvent = 41,
-    // Tools (elevated administrators only):
-    SetSeatPassword = 32, // u8 seat, str password (stored as an LSA secret; empty = forget)  -> Ack or Error
-    StartSeat = 33,       // u8 seat: start the seat's session now                           -> Ack or Error
+    // Seat 2-4's account password: u8 seat, str account ("" = the config's), str password (empty =
+    // forget). Windows must accept it first (LogonUser); stored as an LSA secret with the account;
+    // the account is let into Remote Desktop Users (seat sessions need it). Administrators, or
+    // anyone in the console session.                                                -> Ack or Error
+    SetSeatPassword = 32,
+    StartSeat = 33,       // u8 seat: start the seat's session now (elevated administrators)  -> Ack or Error
     // Multiseat on/off (administrators, or anyone in the console session): u8 on.
     // On: routing applied, seat sessions started. Off: drivers back to pass-through, seat
     // sessions signed out. The service always starts Off (nothing survives a restart).  -> Ack or Error; ActiveState to frontends
@@ -69,6 +72,19 @@ enum class MsgType : uint16_t {
     // itself and sends IOCTL_MSSD_SET_MONITORS to its seat display, which only session 0 may
     // open.                                                                         -> Ack or Error
     SetSeatMonitors = 35,
+    // KVM (administrators, or anyone in the console session): send this PC's own keyboards and
+    // mice to seat u8 seat (0 = this PC; 0xFF = the next one, like Ctrl+Alt+PageDown).
+    // Nothing on success (FocusState to frontends), Error otherwise.
+    SetFocus = 38,
+    // Show or hide every seat screen: u8 hidden (0, 1, 0xFF = toggle). While hidden every keyboard
+    // and mouse types into the Desktop. Administrators, or anyone in the console session.
+    // Nothing on success (FocusState to frontends), Error otherwise.
+    SetViewsHidden = 39,
+    // A new local account for seat u8 seat: str account, str password. Member of Users and Remote
+    // Desktop Users; its password is stored for the seat. Administrators only (elevated, or an
+    // administrator signed in at the console).                                    -> Ack or Error
+    CreateSeatAccount = 36,
+    GetSeatAccounts = 37, // (empty)                                                 -> SeatAccounts
 
     // service -> client
     Welcome = 100,    // u32 protocolVersion, str serviceBuild, u8 consoleMode, u32 serviceSession, str configPath
@@ -86,6 +102,14 @@ enum class MsgType : uint16_t {
     StartSeatSession = 160,
     // service -> frontends: u8 active (after Welcome and whenever it changes)
     ActiveState = 170,
+    // service -> frontends: u8 focus seat (0 = the Desktop), u8 count, count x u8 seats the
+    // keyboard and mouse can move to (always starts with 0), u8 seat screens hidden. After
+    // Welcome and whenever it changes.
+    FocusState = 172,
+    // u8 n, n x (str local account (enabled, normal accounts), u8 may sign in to a seat (Remote
+    // Desktop Users or Administrators)), then u8 kMaxSeats x (u8 password stored, str the account
+    // it was stored for, "" = unknown (stored by an older build))
+    SeatAccounts = 171,
 
     // Compositor control pipe (CompositorPipeName(): frontend <-> MultiseatCompositor in the
     // same session; not the service pipe).
@@ -96,6 +120,7 @@ enum class MsgType : uint16_t {
     CompositorEditor = 203,    // u64 editor HWND (0 = none): views are stacked just below it, so
                                //   the editor can never end up hidden behind them
     CompositorHideViews = 204, // u8 hidden (also toggled by Ctrl+Alt+End)
+    CompositorFocus = 205,     // u8 seat that has this PC's keyboard and mouse (0 = this PC)
     // compositor -> frontend
     CompositorStatus = 210,    // u32 count, then per view: u32 index, u8 ViewState, u32 session,
                                //   u32 width, u32 height, u32 fps*10, u32 latency avg us,

@@ -1,12 +1,12 @@
 /* Which devices the Multiseat filters (drivers/input, drivers/access) attach to.
  *
  * Always: Multiseat's own virtual devices (hardware ID contains VID_1209).
- * Also: the physical devices currently assigned to a seat, listed by the service as
- * REG_MULTI_SZ "AttachInstances" (device instance IDs, exact, any case) under the filter's
- * service key\Parameters. The list is read when a device stack is built, so the service
- * restarts a device after adding or removing it. Every other device is declined: its stack
- * is exactly as it would be without Multiseat (your own keyboard and mouse are never
- * filtered unless you assign them to a seat).
+ * Also, while Multiseat is on: the physical devices assigned to a seat, plus the PC's own
+ * keyboards and mice (for the KVM hotkey), listed by the service as REG_MULTI_SZ
+ * "AttachInstances" (device instance IDs, exact, any case) under the filter's service
+ * key\Parameters. The list is read when a device stack is built, so the service restarts a
+ * device after adding or removing it. Every other device is declined: its stack is exactly as
+ * it would be without Multiseat.
  *
  * The service empties the list when Multiseat turns off and when it starts, so after a
  * restart no physical device is filtered.

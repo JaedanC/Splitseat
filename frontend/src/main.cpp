@@ -86,6 +86,9 @@ static LRESULT WINAPI WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_resizeW = LOWORD(lp);
         g_resizeH = HIWORD(lp);
         return 0;
+    case WM_HOTKEY:
+        g_app.OnHotkey((int)wp);
+        return 0;
     case WM_SYSCOMMAND:
         if ((wp & 0xfff0) == SC_KEYMENU) return 0;
         break;

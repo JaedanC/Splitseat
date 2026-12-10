@@ -5,6 +5,7 @@ add_library(multiseat_core STATIC
   src/display_layout.cpp
   src/driver_report.cpp
   src/filter_clients.cpp
+  src/hotkey.cpp
   src/log.cpp
   src/pipe.cpp
   src/snapshot.cpp

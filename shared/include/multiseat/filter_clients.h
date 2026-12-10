@@ -47,6 +47,8 @@ public:
     bool SetRoute(const std::string& instanceId, ULONG mode, const std::string& targetInstanceId = {});
     bool ClearRoute(const std::string& instanceId);    // "" = all
     std::unique_ptr<MSIN_STATUS> Query();
+    bool SetHotkey(ULONG slot, ULONG makeCode, ULONG modifiers, bool enabled);
+    bool HotkeyStatus(MSIN_HOTKEY_STATUS& out);
 };
 
 } // namespace multiseat

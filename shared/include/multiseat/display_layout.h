@@ -44,6 +44,10 @@ struct DisplayView {
     // nothing is scaled), otherwise resW x resH.
     bool native = true;
     int resW = 1920, resH = 1080;
+    // Shown only while this seat has the PC's own keyboard and mouse (KVM, Ctrl+Alt+PageDown):
+    // for a seat that takes over a whole monitor it shares with the Desktop. Off (the default,
+    // also for new views) = always shown.
+    bool focusOnly = false;
     bool IsWindow() const { return monitor.empty(); }
 };
 

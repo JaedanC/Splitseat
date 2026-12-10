@@ -54,6 +54,10 @@ private:
     void SetActive(bool on, const char* why);
     void SignOutSeats();
     std::string ActiveMessage() const;
+    std::string FocusMessage() const;
+    std::string SeatAccountsMessage();
+    bool ConsoleOrAdmin(const ClientPtr& c);       // elevated administrator, or anyone in the console session
+    bool AdminAtConsoleOrElevated(const ClientPtr& c); // also an administrator's UAC-filtered token at the console
     std::string SetSeatMonitors(int seat, const struct _MSSD_SET_MONITORS& req); // "" or the error
 
     bool consoleMode_;

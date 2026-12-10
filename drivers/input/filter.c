@@ -40,6 +40,11 @@ typedef struct _MSIN_FILTER_CONTEXT {
     ULONG Kind;                      /* MSIN_KIND_* (set when the class driver connects) */
     CONNECT_DATA UpperConnect;       /* the class driver's device object and service callback */
     BOOLEAN Connected;
+    /* Hotkey state (keyboards; only touched under g_Lock) */
+    UCHAR Modifiers;                 /* MSIN_MOD_* held down */
+    UCHAR DownSlot;                  /* slot + 1 whose key is down and being swallowed; 0 = none */
+    UCHAR DownKey;                   /* its scan code */
+    UCHAR PendingSlot;               /* slot + 1 pressed; fires once everything is released */
     volatile LONG Packets, Passed, Dropped, Redirected, RedirectFailed;
 } MSIN_FILTER_CONTEXT, *PMSIN_FILTER_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MSIN_FILTER_CONTEXT, MsinGetContext)
@@ -52,6 +57,18 @@ typedef struct _MSIN_ROUTE_SLOT {
 static KSPIN_LOCK g_Lock;                                /* g_Devices, g_Routes */
 static PMSIN_FILTER_CONTEXT g_Devices[MSIN_MAX_DEVICES];
 static MSIN_ROUTE_SLOT g_Routes[MSIN_MAX_ROUTES];
+
+#define MSIN_MOD_LCTRL 0x01
+#define MSIN_MOD_RCTRL 0x02
+#define MSIN_MOD_LALT  0x04
+#define MSIN_MOD_RALT  0x08
+#define MSIN_MOD_LSHIFT 0x10
+#define MSIN_MOD_RSHIFT 0x20
+#define MSIN_MOD_LWIN  0x40
+#define MSIN_MOD_RWIN  0x80
+
+static MSIN_HOTKEY g_Hotkeys[MSIN_MAX_HOTKEYS];          /* under g_Lock */
+static MSIN_HOTKEY_STATUS g_HotkeyStatus;                /* under g_Lock */
 
 static WDFWAITLOCK g_ControlLock;                        /* g_ControlDevice, g_AttachedCount */
 static WDFDEVICE g_ControlDevice;
@@ -105,35 +122,104 @@ static VOID MsinCallClass(_In_ const CONNECT_DATA* cd, _In_ PVOID start, _In_ PV
     (*(PSERVICE_CALLBACK_ROUTINE)(ULONG_PTR)cd->ClassService)(cd->ClassDeviceObject, start, end, consumed);
 }
 
+/* Held modifiers as MSIN_HOTKEY_MOD_* (either side). */
+static ULONG MsinModifierGroups(_In_ UCHAR m)
+{
+    return ((m & (MSIN_MOD_LCTRL | MSIN_MOD_RCTRL)) ? MSIN_HOTKEY_MOD_CTRL : 0) | ((m & (MSIN_MOD_LALT | MSIN_MOD_RALT)) ? MSIN_HOTKEY_MOD_ALT : 0) |
+           ((m & (MSIN_MOD_LSHIFT | MSIN_MOD_RSHIFT)) ? MSIN_HOTKEY_MOD_SHIFT : 0) | ((m & (MSIN_MOD_LWIN | MSIN_MOD_RWIN)) ? MSIN_HOTKEY_MOD_WIN : 0);
+}
+
+/* Hotkeys (see input_ioctl.h). TRUE = swallow this packet. Caller holds g_Lock. */
+static BOOLEAN MsinHotkeyFilter(_Inout_ PMSIN_FILTER_CONTEXT src, _In_ const KEYBOARD_INPUT_DATA* k)
+{
+    const BOOLEAN up = (k->Flags & KEY_BREAK) != 0, e0 = (k->Flags & KEY_E0) != 0;
+    BOOLEAN swallow = FALSE;
+    UCHAR bit = 0;
+    ULONG i;
+
+    if (k->Flags & KEY_E1) return FALSE; /* Pause: E1 1D 45, not Ctrl */
+    if (k->MakeCode == 0x1D) bit = e0 ? MSIN_MOD_RCTRL : MSIN_MOD_LCTRL;
+    else if (k->MakeCode == 0x38) bit = e0 ? MSIN_MOD_RALT : MSIN_MOD_LALT;
+    else if (k->MakeCode == 0x2A && !e0) bit = MSIN_MOD_LSHIFT; /* E0 2A is a "fake shift" around navigation keys */
+    else if (k->MakeCode == 0x36 && !e0) bit = MSIN_MOD_RSHIFT;
+    else if (k->MakeCode == 0x5B && e0) bit = MSIN_MOD_LWIN;
+    else if (k->MakeCode == 0x5C && e0) bit = MSIN_MOD_RWIN;
+    if (bit) {
+        if (up) src->Modifiers &= (UCHAR)~bit;
+        else src->Modifiers |= bit;
+    } else if (!up) {
+        if (src->DownSlot && k->MakeCode == src->DownKey) {
+            swallow = TRUE; /* auto-repeat */
+        } else if (!src->DownSlot) {
+            const ULONG held = MsinModifierGroups(src->Modifiers);
+            for (i = 0; i < MSIN_MAX_HOTKEYS; ++i)
+                if (g_Hotkeys[i].Enabled && g_Hotkeys[i].MakeCode == k->MakeCode && g_Hotkeys[i].Modifiers == held) {
+                    src->DownSlot = src->PendingSlot = (UCHAR)(i + 1);
+                    src->DownKey = (UCHAR)k->MakeCode;
+                    swallow = TRUE;
+                    break;
+                }
+        }
+    } else if (src->DownSlot && k->MakeCode == src->DownKey) {
+        src->DownSlot = 0;
+        swallow = TRUE;
+    }
+    /* Fire only when the modifiers and the key are all up: whoever got their presses also gets
+     * their releases before the keyboard moves, so no key stays stuck down anywhere. */
+    if (src->PendingSlot && !src->DownSlot && !src->Modifiers) {
+        i = src->PendingSlot - 1u;
+        src->PendingSlot = 0;
+        ++g_HotkeyStatus.Count[i];
+        RtlCopyMemory(g_HotkeyStatus.LastInstanceId[i], src->InstanceId, sizeof(g_HotkeyStatus.LastInstanceId[i]));
+    }
+    return swallow;
+}
+
 /* The routing decision for one batch of packets (DISPATCH_LEVEL). */
 static VOID MsinRoute(_In_ PMSIN_FILTER_CONTEXT src, _In_ PVOID start, _In_ PVOID end, _In_ ULONG elementSize, _Inout_ PULONG consumed)
 {
     const ULONG count = (ULONG)(((PUCHAR)end - (PUCHAR)start) / elementSize);
     const MSIN_ROUTE* route;
+    const CONNECT_DATA* dst = NULL; /* NULL = nobody gets the input */
+    volatile LONG* counter;
+    ULONG swallowed = 0, used = 0;
     KIRQL irql;
 
     InterlockedAdd(&src->Packets, (LONG)count);
     KeAcquireSpinLock(&g_Lock, &irql);
     route = MsinFindRouteLocked(src->InstanceId);
     if (!route || route->Mode == MSIN_MODE_PASS) {
-        MsinCallClass(&src->UpperConnect, start, end, consumed);
-        InterlockedAdd(&src->Passed, (LONG)count);
+        dst = &src->UpperConnect;
+        counter = &src->Passed;
     } else if (route->Mode == MSIN_MODE_REDIRECT) {
         PMSIN_FILTER_CONTEXT target = MsinFindDeviceLocked(route->TargetInstanceId);
         /* Same kind only: keyboard and mouse packets have different layouts. We call the
          * target's *class* callback, never its filter callback, so routes cannot loop. */
         if (target && target != src && target->Connected && target->Kind == src->Kind) {
-            MsinCallClass(&target->UpperConnect, start, end, consumed);
-            InterlockedAdd(&src->Redirected, (LONG)count);
+            dst = &target->UpperConnect;
+            counter = &src->Redirected;
         } else {
-            *consumed = count; /* fail closed: routed input must not leak to the original seat */
-            InterlockedAdd(&src->RedirectFailed, (LONG)count);
+            counter = &src->RedirectFailed; /* fail closed: routed input must not leak to the original seat */
         }
     } else {
-        *consumed = count;
-        InterlockedAdd(&src->Dropped, (LONG)count);
+        counter = &src->Dropped;
+    }
+    if (src->Kind == MSIN_KIND_KEYBOARD) {
+        /* Deliver the packets in runs, leaving out the hotkey's own. */
+        PUCHAR run = (PUCHAR)start, p;
+        for (p = (PUCHAR)start; p < (PUCHAR)end; p += elementSize) {
+            if (!MsinHotkeyFilter(src, (const KEYBOARD_INPUT_DATA*)p)) continue;
+            if (dst && p > run) MsinCallClass(dst, run, p, &used);
+            run = p + elementSize;
+            ++swallowed;
+        }
+        if (dst && run < (PUCHAR)end) MsinCallClass(dst, run, end, &used);
+    } else if (dst) {
+        MsinCallClass(dst, start, end, &used);
     }
     KeReleaseSpinLock(&g_Lock, irql);
+    InterlockedAdd(counter, (LONG)(count - swallowed));
+    *consumed = count; /* the class drivers take every packet (queued or dropped) */
 }
 
 /* Port drivers call these instead of the class driver's callback. */
@@ -161,6 +247,14 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     KeInitializeSpinLock(&g_Lock);
     RtlZeroMemory(g_Devices, sizeof(g_Devices));
     RtlZeroMemory(g_Routes, sizeof(g_Routes));
+    RtlZeroMemory(&g_HotkeyStatus, sizeof(g_HotkeyStatus));
+    RtlZeroMemory(g_Hotkeys, sizeof(g_Hotkeys));
+    g_Hotkeys[MSIN_HOTKEY_NEXT_SEAT].MakeCode = 0x51; /* Ctrl+Alt+PageDown */
+    g_Hotkeys[MSIN_HOTKEY_NEXT_SEAT].Modifiers = MSIN_HOTKEY_MOD_CTRL | MSIN_HOTKEY_MOD_ALT;
+    g_Hotkeys[MSIN_HOTKEY_NEXT_SEAT].Enabled = TRUE;
+    g_Hotkeys[MSIN_HOTKEY_VIEWS].MakeCode = 0x49;     /* Ctrl+Alt+PageUp */
+    g_Hotkeys[MSIN_HOTKEY_VIEWS].Modifiers = MSIN_HOTKEY_MOD_CTRL | MSIN_HOTKEY_MOD_ALT;
+    g_Hotkeys[MSIN_HOTKEY_VIEWS].Enabled = TRUE;
 
     WDF_DRIVER_CONFIG_INIT(&config, MsinEvtDeviceAdd);
     status = WdfDriverCreate(DriverObject, RegistryPath, WDF_NO_OBJECT_ATTRIBUTES, &config, &driver);
@@ -410,6 +504,33 @@ VOID MsinEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
         KeReleaseSpinLock(&g_Lock, irql);
         information = sizeof(*out);
         status = STATUS_SUCCESS;
+        break;
+    }
+    case IOCTL_MSIN_SET_HOTKEY: {
+        MSIN_HOTKEY* in;
+        status = WdfRequestRetrieveInputBuffer(Request, sizeof(*in), (PVOID*)&in, NULL);
+        if (!NT_SUCCESS(status)) break;
+        if (in->Slot >= MSIN_MAX_HOTKEYS ||
+            (in->Enabled && (!in->MakeCode || in->MakeCode > 0x7F || in->MakeCode == 0x1D || in->MakeCode == 0x38 || in->MakeCode == 0x2A ||
+                             in->MakeCode == 0x36 || in->MakeCode == 0x5B || in->MakeCode == 0x5C ||
+                             !(in->Modifiers & (MSIN_HOTKEY_MOD_CTRL | MSIN_HOTKEY_MOD_ALT | MSIN_HOTKEY_MOD_WIN)) ||
+                             (in->MakeCode == 0x53 && (in->Modifiers & MSIN_HOTKEY_MOD_CTRL) && (in->Modifiers & MSIN_HOTKEY_MOD_ALT))))) {
+            status = STATUS_INVALID_PARAMETER; /* (Ctrl+Alt+Del belongs to Windows) */
+            break;
+        }
+        KeAcquireSpinLock(&g_Lock, &irql);
+        g_Hotkeys[in->Slot] = *in;
+        KeReleaseSpinLock(&g_Lock, irql);
+        break;
+    }
+    case IOCTL_MSIN_HOTKEY_STATUS: {
+        MSIN_HOTKEY_STATUS* out;
+        status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*out), (PVOID*)&out, NULL);
+        if (!NT_SUCCESS(status)) break;
+        KeAcquireSpinLock(&g_Lock, &irql);
+        *out = g_HotkeyStatus;
+        KeReleaseSpinLock(&g_Lock, irql);
+        information = sizeof(*out);
         break;
     }
     default:

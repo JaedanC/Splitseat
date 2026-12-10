@@ -10,6 +10,7 @@ add_executable(multiseat_frontend WIN32
   src/app_vinput.cpp
   src/audio_probe.cpp
   src/probe_rawinput.cpp
+  src/screen_notice.cpp
   src/service_client.cpp)
 target_link_libraries(multiseat_frontend PRIVATE imgui multiseat_core multiseat_probes
   d3d11 dxgi ole32 ntdll)

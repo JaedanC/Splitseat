@@ -59,6 +59,13 @@ int Status(HANDLE h)
         printf("   packets %lu: passed %lu, dropped %lu, redirected %lu, redirect failed %lu\n",
                d.Packets, d.Passed, d.Dropped, d.Redirected, d.RedirectFailed);
     }
+    MSIN_HOTKEY_STATUS hk{};
+    if (DeviceIoControl(h, IOCTL_MSIN_HOTKEY_STATUS, nullptr, 0, &hk, sizeof(hk), &got, nullptr)) {
+        const char* names[MSIN_MAX_HOTKEYS] = { "next seat", "show/hide screens", "slot 2", "slot 3" };
+        for (int i = 0; i < 2; ++i)
+            printf("Hotkey %s: completed %lu time(s)%s%ls\n", names[i], hk.Count[i], hk.Count[i] ? ", last on " : "",
+                   hk.Count[i] ? Label(hk.LastInstanceId[i]).c_str() : L"");
+    }
     printf("Routes: %lu\n", st->RouteCount);
     for (ULONG i = 0; i < st->RouteCount; ++i) {
         const auto& r = st->Routes[i];

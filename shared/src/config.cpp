@@ -24,14 +24,21 @@ std::string Trim(std::string s)
 
 } // namespace
 
+std::string SeatLabel(int index)
+{
+    return index <= 0 ? std::string("Desktop") : "Seat " + std::to_string(index);
+}
+
 void Config::Reset()
 {
     seatCount = 2;
     for (int i = 0; i < kMaxSeats; ++i) {
         seats[i] = SeatConfig{};
-        seats[i].name = "Seat " + std::to_string(i + 1);
-        seats[i].account = "seat" + std::to_string(i + 1);
+        seats[i].name = SeatLabel(i);
+        seats[i].account = i == 0 ? std::string() : "seat" + std::to_string(i);
     }
+    hotkeyViews = kDefaultHotkeyViews;
+    hotkeyNext = kDefaultHotkeyNext;
     assigned.clear();
     policy.clear();
     records.clear();
@@ -44,6 +51,8 @@ std::string SerializeConfig(const Config& c)
     o << "# Multiseat configuration\n";
     o << "version=" << kConfigVersion << "\n";
     o << "seats=" << c.seatCount << "\n";
+    o << "hotkey_views=" << c.hotkeyViews << "\n";
+    o << "hotkey_next=" << c.hotkeyNext << "\n";
 
     for (int s = 0; s < kMaxSeats; ++s) {
         const SeatConfig& seat = c.seats[s];
@@ -120,6 +129,9 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
         if (section == None) {
             if (key == "version" && atoi(val.c_str()) > kConfigVersion) { err = "Config was written by a newer version."; return false; }
             if (key == "seats") c.seatCount = std::clamp(atoi(val.c_str()), 1, kMaxSeats);
+            Hotkey h;
+            if (key == "hotkey_views" && ParseHotkey(val, h)) c.hotkeyViews = FormatHotkey(h);
+            if (key == "hotkey_next" && ParseHotkey(val, h)) c.hotkeyNext = FormatHotkey(h);
         } else if (section == SeatSec) {
             SeatConfig& s = c.seats[seatIdx];
             if (key == "name") s.name = val;
@@ -150,6 +162,18 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             else if (key == "shared_seats") c.policy[dev].sharedSeats = (uint8_t)atoi(val.c_str());
         }
     }
+    // The Desktop is this PC's own desktop: fixed name, no account, always there, and nothing
+    // of its own to show on a monitor. Older files called the seats "Seat 1".."Seat 4" with the
+    // desktop as "Seat 1": default names follow the new numbering.
+    c.seats[0].name = SeatLabel(0);
+    c.seats[0].account.clear();
+    c.seats[0].enabled = true;
+    for (int i = 1; i < kMaxSeats; ++i)
+        if (c.seats[i].name == "Seat " + std::to_string(i + 1) || c.seats[i].name.empty()) c.seats[i].name = SeatLabel(i);
+    const size_t views = c.display.views.size();
+    for (auto it = c.display.views.begin(); it != c.display.views.end();)
+        it = it->seat == 0 ? c.display.views.erase(it) : std::next(it);
+    if (c.display.views.size() != views) c.display.kvmActive.clear(); // indices moved: each group shows its first view
     // Records only matter for assigned devices.
     for (auto it = c.records.begin(); it != c.records.end();)
         it = c.assigned.count(it->first) ? std::next(it) : c.records.erase(it);

@@ -21,9 +21,9 @@ CPU and GPU share. The full design is in
 ## How the pieces talk
 
 ```
- MultiseatFrontend ──┐                       ┌── MultiseatAgent (seat 1 session)
+ MultiseatFrontend ──┐                       ┌── MultiseatAgent (Seat 1 session)
    (any session)     ├── \\.\pipe\multiseat ──┤
- MultiseatService ◄──┘   .service            └── MultiseatAgent (seat 2 session)
+ MultiseatService ◄──┘   .service            └── MultiseatAgent (Seat 2 session)
    (session 0)  owns the active config, relays agents' ground truth to frontends
        │
        └── later: IOCTLs to the drivers (routing, access, WFP), session creation
@@ -94,7 +94,12 @@ yet, so the frontend runs the probes itself.
   plugged into an assigned hub inherits its seat (shown as "via hub").
   The tree refreshes by itself when devices are plugged in or removed.
 - **Seats**: per-seat cards for account/session, network, CPU affinity and
-  assigned devices. **Pair device** assigns the next device you press a key or
+  assigned devices. The **Desktop** is this PC's own desktop (whoever is signed in here, with
+  this window); **Seat 1-3** pick a Windows account (or create one) and store its password so
+  Multiseat can sign them in. While Multiseat is on, **Ctrl+Alt+PageUp** hides or shows the seat
+  screens (hidden: every keyboard and mouse types into the Desktop) and **Ctrl+Alt+PageDown**
+  moves this PC's keyboard and mouse to the next signed-in seat and back; both can be changed
+  (Seats > Shortcuts). **Pair device** assigns the next device you press a key or
   click on (Raw Input with `RIDEV_INPUTSINK`), climbing from the HID interface
   up to the physical USB device.
 - **Device Inspector**: properties, sharing mode, and the follow-device vs.

@@ -175,11 +175,12 @@ std::wstring ReadSecret(const wchar_t* prompt)
 // --set-password <seat> and --start-seat <seat> (elevated administrators).
 int RunSeatCommand(bool setPassword, const std::wstring& seatArg)
 {
-    const int seat = _wtoi(seatArg.c_str()) - 1;
-    if (seat < 0 || seat >= kMaxSeats) { printf("Seat must be 1..%d.\n", kMaxSeats); return 1; }
+    const int seat = _wtoi(seatArg.c_str()); // Seat 1..3 (the Desktop has no account)
+    if (seat < 1 || seat >= kMaxSeats) { printf("Seat must be 1..%d (the Desktop needs no account).\n", kMaxSeats - 1); return 1; }
     Writer w(setPassword ? MsgType::SetSeatPassword : MsgType::StartSeat);
     w.u8((uint8_t)seat);
     if (setPassword) {
+        w.str(""); // the account in the service's config
         std::wstring pw = ReadSecret(L"Password for the seat's account (empty = forget it): ");
         std::string utf8 = Utf8(pw);
         SecureZeroMemory(pw.data(), pw.size() * sizeof(wchar_t));
@@ -200,7 +201,7 @@ int ForgetPasswords()
     int rc = 0;
     for (int seat = 0; seat < kMaxSeats; ++seat) { // (L$ secrets cannot be read by administrators: just delete)
         std::string err;
-        if (!seatcred::Store(seat, L"", &err)) { printf("Seat %d: %s\n", seat + 1, err.c_str()); rc = 1; }
+        if (!seatcred::Store(seat, L"", L"", &err)) { printf("%s: %s\n", SeatLabel(seat).c_str(), err.c_str()); rc = 1; }
     }
     if (!rc) printf("Seat passwords forgotten.\n");
     return rc;
@@ -361,8 +362,8 @@ void Usage()
            "  --status     show the running service's status\n"
            "  --get        print the active config\n"
            "  --drivers    driver state pushed by the policy engine, with live counters\n"
-           "  --set-password N  store seat N's account password (prompted; LSA secret; elevated)\n"
-           "  --start-seat N    start seat N's session now (elevated; normally automatic)\n"
+           "  --set-password N  store Seat N's account password, N = 1..3 (prompted; LSA secret; elevated)\n"
+           "  --start-seat N    start Seat N's session now (elevated; normally automatic)\n"
            "  --forget-passwords  delete every stored seat password (elevated)\n"
            "  --activate   turn Multiseat on (routing, seat sessions); it is off after every start\n"
            "  --deactivate turn it off: drivers to pass-through, seat sessions signed out\n"

@@ -2,6 +2,7 @@
 #include "probes.h"
 #include "service_client.h"
 #include "app_displays.h"
+#include "screen_notice.h"
 #include <multiseat/config.h>
 #include <multiseat/protocol.h>
 
@@ -256,6 +257,36 @@ public:
     bool ConfirmExit();                     // closing while on: turn everything off (false = cancelled)
 private:
     void DrawPowerSwitch();                 // in the menu bar
+    void DrawFocusSwitch();                 // in the menu bar: who has this PC's keyboard and mouse
+    int Focus() const;                      // seat with this PC's keyboard and mouse (0 = this PC)
+    int focusSent_ = -1;                    // last focus sent to the compositor
+    // Seat screens hidden (the Desktop gets every keyboard and mouse) and the shortcuts.
+public:
+    void OnHotkey(int id);                  // WM_HOTKEY (fallback for keyboards the input filter is not on)
+private:
+    bool ViewsHidden() const;
+    void ToggleViews();
+    void UpdateHotkeys();                   // (re)register the shortcuts on our window
+    void DrawScreensSwitch();               // in the menu bar
+    void DrawShortcutsPopup();
+    void DrawViewsToast();                  // ImGui notice in this window when screens hide/show
+    std::string hotkeyViews_ = multiseat::kDefaultHotkeyViews, hotkeyNext_ = multiseat::kDefaultHotkeyNext;
+    std::string registeredViews_, registeredNext_;
+    bool localHidden_ = false;              // without the service (compositor only)
+    int hiddenSent_ = -1;                   // last hidden state sent to the compositor
+    int toastHidden_ = -1;                  // last hidden state the ImGui toast saw
+    double toastAt_ = -100;
+    ScreenNotice notice_;
+    bool openShortcuts_ = false;
+    int capturing_ = -1;                    // shortcut being recorded: 0 = show/hide, 1 = next seat
+    std::string captureError_;
+    // Seat accounts and passwords (Seats window)
+    void DrawSeatAccount(struct Seat& seat, int s);
+    void DrawAccountPopups();
+    int passwordSeat_ = -1, newAccountSeat_ = -1;
+    bool openPasswordPopup_ = false, openNewAccountPopup_ = false;
+    char pwBuf_[128] = {}, pw2Buf_[128] = {}, nameBuf_[32] = {};
+    std::string accountPopupError_;
     void TurnOn();
     void TurnOff();
     bool IsOn() const;

@@ -3,6 +3,7 @@
 // (documents the user saves) and the service (the active config).
 #pragma once
 #include <multiseat/display_layout.h>
+#include <multiseat/hotkey.h>
 #include <multiseat/protocol.h>
 
 #include <array>
@@ -18,9 +19,15 @@ enum class NetMode : uint8_t {
     Static, // one of the PC's addresses, bound by the WFP redirect
 };
 
+// Seat index 0 is the Desktop: this PC's own desktop (the console session, whoever is signed
+// in here; the admin, and a player too if they like). It has no account and Multiseat never
+// signs it in or out. Indices 1-3 are Seat 1-3: sessions of their own, each with its own
+// Windows account, shown on the monitors by the compositor.
+std::string SeatLabel(int index); // "Desktop", "Seat 1", ...
+
 struct SeatConfig {
-    std::string name;
-    std::string account;      // Windows user the seat logs in as, e.g. "seat1"
+    std::string name;         // index 0: always "Desktop"
+    std::string account;      // Windows user the seat logs in as, e.g. "seat1" (index 0: none)
     bool enabled = true;
     NetMode netMode = NetMode::Shared;
     std::string staticIp;     // NetMode::Static
@@ -46,12 +53,14 @@ struct DeviceRecord {
 };
 
 struct Config {
-    int seatCount = 2;
+    int seatCount = 2;                            // the Desktop + seatCount - 1 seats
     std::array<SeatConfig, kMaxSeats> seats;
     std::map<std::string, int> assigned;          // instance ID (upper-case) -> seat index
     std::map<std::string, DevicePolicy> policy;
     std::map<std::string, DeviceRecord> records;  // for assigned devices
     DisplayLayout display;                        // where seats' screens appear
+    std::string hotkeyViews = kDefaultHotkeyViews; // show/hide every seat screen (everything types into the Desktop while hidden)
+    std::string hotkeyNext = kDefaultHotkeyNext;   // this PC's keyboard and mouse to the next seat
 
     Config() { Reset(); }
     void Reset();                                 // default seats, no devices

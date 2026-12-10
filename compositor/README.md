@@ -40,7 +40,13 @@ MultiseatCompositor --owner <pid>        exit when that process exits
 
 Logs to the console and `%TEMP%\MultiseatCompositor.log`. One compositor per session (its
 control pipe `\\.\pipe\MultiseatCompositor-<session>` is single-instance).
-**Ctrl+Alt+PageDown** switches every KVM group to its next seat; **Ctrl+Alt+End** hides or
+The shortcuts are not the compositor's: the input filter catches them on every filtered
+keyboard (the frontend registers them too, for other keyboards) and the frontend tells the
+compositor what to show. **Show/hide screens** (default Ctrl+Alt+PageUp) hides every view
+(`CompositorHideViews`) so the Desktop underneath is visible; **next seat** (default
+Ctrl+Alt+PageDown) moves the PC's own keyboard and mouse (`CompositorFocus`). Views marked
+"only while this seat has the keyboard and mouse" are shown only then, and each KVM group shows
+that seat's view. The Desktop (seat index 0) has no frames: views of it are never shown. **Ctrl+Alt+End** hides or
 shows every view.
 
 ## How it draws (latency)

@@ -362,7 +362,19 @@ void App::PollCompositor()
         DisplayView& v = layout_.views[m.view];
         v.winX = m.x; v.winY = m.y; v.winW = m.w; v.winH = m.h;
     }
-    if (compositor_->TakeJustConnected()) { layoutSendPending_ = true; editorSent_ = (HWND)-1; }
+    if (compositor_->TakeJustConnected()) { layoutSendPending_ = true; editorSent_ = (HWND)-1; focusSent_ = -1; hiddenSent_ = -1; }
+    if (compositor_->Connected() && (ViewsHidden() ? 1 : 0) != hiddenSent_) {
+        multiseat::Writer w(multiseat::MsgType::CompositorHideViews);
+        w.u8(ViewsHidden() ? 1 : 0);
+        if (compositor_->Send(w.data())) hiddenSent_ = ViewsHidden() ? 1 : 0;
+    }
+    // KVM: views of the seat that has the keyboard and mouse.
+    if (compositor_->Connected() && Focus() != focusSent_) {
+        multiseat::Writer w(multiseat::MsgType::CompositorFocus);
+        w.u8((uint8_t)Focus());
+        if (compositor_->Send(w.data())) focusSent_ = Focus();
+    }
+
     // Keep the editor above the views: it is topmost while a compositor runs, and the
     // compositor stacks every view just below it, so dragging a view can never bury it.
     const HWND wantEditor = compositor_->Connected() && keepAbove_ ? hwnd_ : nullptr;
@@ -504,6 +516,8 @@ bool App::IsOn() const
 void App::TurnOn()
 {
     localOn_ = true;
+    // The seats as shown here (accounts, devices, screens) are what turns on.
+    if (service_.Connected() && !ServiceInSync()) PushConfigToService();
     if (service_.Connected()) service_.SendActive(true);
     if (!compositor_ || !compositor_->Connected()) StartCompositor();
     if (simulate_ && testSources_.empty()) StartTestSources();
@@ -569,6 +583,220 @@ void App::DrawPowerSwitch()
         if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
+}
+
+int App::Focus() const
+{
+    return service_.Connected() && service_.active == 1 ? service_.focus : 0;
+}
+
+void App::DrawFocusSwitch()
+{
+    if (!service_.Connected() || service_.active != 1) return;
+    const auto& seats = service_.focusSeats;
+    const int focus = service_.focus;
+    auto label = [&](int s) { return seats_[std::clamp(s, 0, multiseat::kMaxSeats - 1)].name; };
+    ImGui::SameLine();
+    ImGui::TextColored(kDim, "Keyboard + mouse:");
+    ImGui::SameLine();
+    const ImVec4 c = seats_[std::clamp(focus, 0, multiseat::kMaxSeats - 1)].color;
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(c.x * 0.45f, c.y * 0.45f, c.z * 0.45f, 1));
+    const std::string text = "  " + label(focus) + "  ";
+    if (ImGui::SmallButton(text.c_str()) && seats.size() > 1) service_.SendFocus(-1);
+    ImGui::PopStyleColor();
+    if (ImGui::BeginItemTooltip()) {
+        ImGui::TextUnformatted("Which seat this PC's own keyboard and mouse type into (the ones not assigned to a seat).");
+        ImGui::Text("%s moves them to the next seat, and from the last seat back to the Desktop.", hotkeyNext_.c_str());
+        ImGui::TextUnformatted("Screens marked \"only while this seat has the keyboard and mouse\" show up with it.");
+        ImGui::Separator();
+        if (seats.size() <= 1)
+            ImGui::TextColored(kWarn, "No seat can take them yet: a seat needs to be signed in by Multiseat first.");
+        else
+            for (int s : seats) ImGui::BulletText("%s%s", label(s).c_str(), s == focus ? "  (now)" : "");
+        ImGui::TextColored(kDim, "Click to move them to the next seat.");
+        ImGui::EndTooltip();
+    }
+}
+
+bool App::ViewsHidden() const
+{
+    if (service_.Connected() && service_.active == 1) return service_.viewsHidden;
+    return localHidden_;
+}
+
+void App::ToggleViews()
+{
+    if (service_.Connected() && service_.active == 1) service_.SendViewsHidden(-1);
+    else localHidden_ = !localHidden_;
+}
+
+// Fallback for keyboards the input filter does not see (Multiseat off, or a keyboard it could
+// not attach to): the filter swallows the shortcut on every keyboard it is on.
+constexpr int kHotkeyIdViews = 0xB001, kHotkeyIdNext = 0xB002;
+
+void App::UpdateHotkeys()
+{
+    if (!hwnd_ || (registeredViews_ == hotkeyViews_ && registeredNext_ == hotkeyNext_)) return;
+    UnregisterHotKey(hwnd_, kHotkeyIdViews);
+    UnregisterHotKey(hwnd_, kHotkeyIdNext);
+    auto reg = [&](int id, const std::string& text) {
+        multiseat::Hotkey h;
+        if (!multiseat::ParseHotkey(text, h)) return;
+        UINT mods = MOD_NOREPEAT;
+        if (h.mods & multiseat::kHotkeyCtrl) mods |= MOD_CONTROL;
+        if (h.mods & multiseat::kHotkeyAlt) mods |= MOD_ALT;
+        if (h.mods & multiseat::kHotkeyShift) mods |= MOD_SHIFT;
+        if (h.mods & multiseat::kHotkeyWin) mods |= MOD_WIN;
+        RegisterHotKey(hwnd_, id, mods, h.key->vk); // taken by another program: the filter still catches it
+    };
+    reg(kHotkeyIdViews, hotkeyViews_);
+    reg(kHotkeyIdNext, hotkeyNext_);
+    registeredViews_ = hotkeyViews_;
+    registeredNext_ = hotkeyNext_;
+}
+
+void App::OnHotkey(int id)
+{
+    if (id == kHotkeyIdViews) ToggleViews();
+    else if (id == kHotkeyIdNext && service_.Connected() && service_.active == 1) service_.SendFocus(-1);
+}
+
+void App::DrawScreensSwitch()
+{
+    if (!IsOn()) return;
+    const bool hidden = ViewsHidden();
+    ImGui::SameLine();
+    if (hidden) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.40f, 0.08f, 1));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.65f, 0.48f, 0.12f, 1));
+    } else {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.22f, 0.24f, 0.28f, 1));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.30f, 0.32f, 0.37f, 1));
+    }
+    const std::string text = hidden ? "  Seat screens: HIDDEN  " : "  Seat screens: shown  ";
+    if (ImGui::SmallButton(text.c_str())) ToggleViews();
+    ImGui::PopStyleColor(2);
+    if (ImGui::BeginItemTooltip()) {
+        if (hidden) {
+            ImGui::TextUnformatted("The seat screens are hidden: you are looking at the Desktop, and every keyboard and\n"
+                                   "mouse types here (the seats' own ones too). The seats keep running.");
+            ImGui::Text("Click, or press %s on any keyboard, to show them again.", hotkeyViews_.c_str());
+        } else {
+            ImGui::TextUnformatted("The seat screens are shown where the Displays layout puts them, and each seat's\n"
+                                   "keyboard and mouse type into it.");
+            ImGui::Text("Click, or press %s on any keyboard, to hide them and use the Desktop.", hotkeyViews_.c_str());
+        }
+        ImGui::TextColored(kDim, "Change the shortcut: Seats > Shortcuts...");
+        ImGui::EndTooltip();
+    }
+}
+
+// A short notice in the corner of this window when the screens are hidden or shown again (the
+// on-screen notice does the same above everything else).
+void App::DrawViewsToast()
+{
+    const double now = ImGui::GetTime();
+    const int hidden = IsOn() ? (ViewsHidden() ? 1 : 0) : -1;
+    if (hidden != toastHidden_) {
+        if (toastHidden_ >= 0 && hidden >= 0) toastAt_ = now; // a change while on (not turning on/off)
+        else if (toastHidden_ < 0 && hidden == 1) toastAt_ = now;
+        toastHidden_ = hidden;
+    }
+    const double age = now - toastAt_;
+    if (hidden < 0 || age > 5.0) return;
+    const float alpha = (float)std::clamp((5.0 - age) / 0.6, 0.0, 1.0);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float pad = ImGui::GetFontSize();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x - pad, vp->WorkPos.y + vp->WorkSize.y - pad), ImGuiCond_Always, ImVec2(1, 1));
+    ImGui::SetNextWindowBgAlpha(0.92f * alpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad, pad * 0.8f));
+    if (ImGui::Begin("##viewstoast", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoDocking)) {
+        if (hidden) {
+            ImGui::TextColored(kWarn, "Seat screens hidden");
+            ImGui::TextUnformatted("You're on the Desktop: every keyboard and mouse types here.");
+            ImGui::Text("%s (or the menu bar button) shows them again.", hotkeyViews_.c_str());
+        } else {
+            ImGui::TextColored(kGood, "Seat screens shown");
+            ImGui::Text("Each seat types into its own screen again. %s goes back to the Desktop.", hotkeyViews_.c_str());
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(3);
+}
+
+void App::DrawShortcutsPopup()
+{
+    if (openShortcuts_) { ImGui::OpenPopup("Shortcuts"); openShortcuts_ = false; capturing_ = -1; captureError_.clear(); }
+    if (!ImGui::BeginPopupModal("Shortcuts", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    ImGui::TextUnformatted("These work on every keyboard Multiseat filters, whichever seat it types into,");
+    ImGui::TextUnformatted("and on this PC's other keyboards while this window runs.");
+    ImGui::Spacing();
+    struct Row { const char* what; const char* help; std::string* value; const char* def; };
+    Row rows[2] = {
+        { "Show / hide the seat screens", "Hidden: you see the Desktop and every keyboard and mouse types into it.", &hotkeyViews_, multiseat::kDefaultHotkeyViews },
+        { "Keyboard + mouse to the next seat", "Moves this PC's own keyboard and mouse (not assigned to a seat).", &hotkeyNext_, multiseat::kDefaultHotkeyNext },
+    };
+    if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
+        for (int i = 0; i < 2; ++i) {
+            ImGui::PushID(i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(rows[i].what);
+            ImGui::TextColored(kDim, "%s", rows[i].help);
+            ImGui::TableNextColumn();
+            if (capturing_ == i) ImGui::TextColored(kWarn, "Press the new shortcut...");
+            else ImGui::TextUnformatted(rows[i].value->c_str());
+            ImGui::TableNextColumn();
+            if (ImGui::Button(capturing_ == i ? "Cancel" : "Change")) { capturing_ = capturing_ == i ? -1 : i; captureError_.clear(); }
+            ImGui::SameLine();
+            ImGui::BeginDisabled(*rows[i].value == rows[i].def);
+            if (ImGui::Button("Default")) *rows[i].value = rows[i].def;
+            ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    // Record: the first listed key that goes down, with the modifiers held at that moment.
+    static std::vector<char> wasDown;
+    static int wasCapturing = -1;
+    if (capturing_ < 0) wasCapturing = -1;
+    if (capturing_ >= 0) {
+        size_t n = 0;
+        const multiseat::HotkeyKey* keys = multiseat::HotkeyKeys(n);
+        if (wasCapturing != capturing_ || wasDown.size() != n) { // keys already down when recording starts do not count
+            wasDown.assign(n, 0);
+            for (size_t k = 0; k < n; ++k) wasDown[k] = (GetAsyncKeyState(keys[k].vk) & 0x8000) != 0;
+        }
+        wasCapturing = capturing_;
+        for (size_t k = 0; k < n; ++k) {
+            const bool down = (GetAsyncKeyState(keys[k].vk) & 0x8000) != 0;
+            const bool pressed = down && !wasDown[k];
+            wasDown[k] = down;
+            if (!pressed) continue;
+            multiseat::Hotkey h;
+            h.key = &keys[k];
+            if (GetAsyncKeyState(VK_CONTROL) & 0x8000) h.mods |= multiseat::kHotkeyCtrl;
+            if (GetAsyncKeyState(VK_MENU) & 0x8000) h.mods |= multiseat::kHotkeyAlt;
+            if (GetAsyncKeyState(VK_SHIFT) & 0x8000) h.mods |= multiseat::kHotkeyShift;
+            if ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) h.mods |= multiseat::kHotkeyWin;
+            const std::string problem = multiseat::HotkeyProblem(h);
+            const std::string text = multiseat::FormatHotkey(h);
+            const std::string& other = capturing_ == 0 ? hotkeyNext_ : hotkeyViews_;
+            if (!problem.empty()) captureError_ = text + ": " + problem + ".";
+            else if (text == other) captureError_ = text + " is already the other shortcut.";
+            else { (capturing_ == 0 ? hotkeyViews_ : hotkeyNext_) = text; capturing_ = -1; captureError_.clear(); }
+            break;
+        }
+    }
+    if (!captureError_.empty()) ImGui::TextColored(kBad, "%s", captureError_.c_str());
+    ImGui::TextColored(kDim, "Saved with the config; Multiseat uses them as soon as the config is applied (switching on applies it).");
+    ImGui::Checkbox("Show a small \"seat screens hidden\" notice at the top of the screen while they are hidden", &notice_.enabled);
+    if (ImGui::Button("Close")) { capturing_ = -1; ImGui::CloseCurrentPopup(); }
+    ImGui::EndPopup();
 }
 
 void App::SetKvm(int group, int view)
@@ -766,6 +994,11 @@ void App::DrawDisplays()
             if (ImGui::DragInt4("x y w h px", r, 1.0f)) { v.winX = r[0]; v.winY = r[1]; v.winW = std::max(64, r[2]); v.winH = std::max(36, r[3]); changed = true; }
         }
         ImGui::SetNextItemWidth(-90);
+        if (ImGui::Checkbox("Only while this seat has the keyboard and mouse", &v.focusOnly)) changed = true;
+        ImGui::SetItemTooltip("On: this screen appears when Ctrl+Alt+PageDown gives this seat the PC's own keyboard and\n"
+                              "mouse, and disappears when they move on (for a seat that shares your screen and keyboard).\n"
+                              "Off: always shown (a seat with its own monitor, keyboard and mouse).");
+        ImGui::SetNextItemWidth(-90);
         if (ImGui::InputInt("KVM group", &v.kvmGroup)) { v.kvmGroup = std::clamp(v.kvmGroup, 0, 16); changed = true; }
         ImGui::SetItemTooltip("%s", kKvmHelp);
         if (v.kvmGroup) {
@@ -797,14 +1030,11 @@ void App::DrawDisplayToolbar()
         ImGui::SetItemTooltip("The compositor is running: the views below are live on your monitors.\n"
                               "Turn Multiseat off (menu bar) to close them all.");
         ImGui::SameLine();
-        const bool hidden = compositor_->ViewsHidden();
-        if (ImGui::Button(hidden ? "Show views" : "Hide views")) {
-            multiseat::Writer w(multiseat::MsgType::CompositorHideViews);
-            w.u8(hidden ? 0 : 1);
-            compositor_->Send(w.data());
-        }
-        ImGui::SetItemTooltip("Hides (or shows again) every seat screen at once, without changing the layout.\n"
-                              "Works from anywhere with Ctrl+Alt+End, even if a view covers this window.");
+        const bool hidden = ViewsHidden();
+        if (ImGui::Button(hidden ? "Show seat screens" : "Hide seat screens")) ToggleViews();
+        ImGui::SetItemTooltip("Hides (or shows again) every seat screen at once, without changing the layout. While\n"
+                              "they are hidden every keyboard and mouse types into the Desktop. From any keyboard: %s.",
+                              hotkeyViews_.c_str());
     } else {
         ImGui::TextColored(kDim, IsOn() ? "Seat screens are not shown (compositor not running)" : "Multiseat is off: nothing is shown");
         ImGui::SameLine();
@@ -822,8 +1052,8 @@ void App::DrawDisplayToolbar()
         if (simulate_) StartTestSources(); else StopTestSources();
         LayoutChanged();
     }
-    ImGui::SetItemTooltip("Shows a moving test pattern in place of each seat's screen (seat 1 blue, seat 2\n"
-                          "orange, ...), so you can try layouts without seat sessions or drivers.\n"
+    ImGui::SetItemTooltip("Shows a moving test pattern in place of each seat's screen (Seat 1 orange, Seat 2\n"
+                          "green, ...), so you can try layouts without seat sessions or drivers.\n"
                           "The bar sweeping across shows smoothness; the blocks count frames (jumps = dropped).\n"
                           "Changes nothing in the config.");
     ImGui::SameLine();
@@ -838,6 +1068,7 @@ void App::DrawDisplayToolbar()
     // Seats to drag in.
     ImGui::TextColored(kDim, "Drag onto a monitor:");
     for (int s = 0; s < seatCount_; ++s) {
+        if (s == 0) continue; // the Desktop is this PC's own desktop: it is already on the monitors
         ImGui::SameLine();
         const ImVec4 c = seats_[s].color;
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(c.x * 0.35f, c.y * 0.35f, c.z * 0.35f, 1));
@@ -1267,34 +1498,33 @@ void App::DrawMonitorMenu(const MonitorInfo& m)
     };
     bool changed = false;
     auto col = [&](int s) { return ImGui::GetColorU32(seats_[std::clamp(s, 0, multiseat::kMaxSeats - 1)].color); };
-    if (ImGui::BeginMenu("Full screen")) {
-        for (int s = 0; s < seatCount_; ++s)
+    const int seats = seatCount_ - 1; // seats besides the Desktop (index 1..)
+    if (seats < 1) ImGui::TextDisabled("Add a seat (Seats menu) to place its screen here.");
+    if (seats >= 1 && ImGui::BeginMenu("Full screen")) {
+        for (int s = 1; s < seatCount_; ++s)
             if (IconMenuItem(seats_[s].name.c_str(), { { 0, 0, 1, 1, col(s) } })) { clear(); add(s, 0, 0, 1, 1); changed = true; }
         ImGui::EndMenu();
     }
-    if (seatCount_ >= 2) {
-        if (IconMenuItem("Split: side by side (seats 1 | 2)", { { 0, 0, 0.5f, 1, col(0) }, { 0.5f, 0, 0.5f, 1, col(1) } })) {
-            clear(); add(0, 0, 0, 0.5f, 1); add(1, 0.5f, 0, 0.5f, 1); changed = true;
+    if (seats >= 2) {
+        if (IconMenuItem("Split: side by side (Seat 1 | Seat 2)", { { 0, 0, 0.5f, 1, col(1) }, { 0.5f, 0, 0.5f, 1, col(2) } })) {
+            clear(); add(1, 0, 0, 0.5f, 1); add(2, 0.5f, 0, 0.5f, 1); changed = true;
         }
-        if (IconMenuItem("Split: stacked (seats 1 / 2)", { { 0, 0, 1, 0.5f, col(0) }, { 0, 0.5f, 1, 0.5f, col(1) } })) {
-            clear(); add(0, 0, 0, 1, 0.5f); add(1, 0, 0.5f, 1, 0.5f); changed = true;
+        if (IconMenuItem("Split: top and bottom (Seat 1 / Seat 2)", { { 0, 0, 1, 0.5f, col(1) }, { 0, 0.5f, 1, 0.5f, col(2) } })) {
+            clear(); add(1, 0, 0, 1, 0.5f); add(2, 0, 0.5f, 1, 0.5f); changed = true;
         }
     }
-    if (seatCount_ >= 3 && IconMenuItem("Split: 2 x 2 grid", { { 0, 0, 0.5f, 0.5f, col(0) }, { 0.5f, 0, 0.5f, 0.5f, col(1) }, { 0, 0.5f, 0.5f, 0.5f, col(2) },
-                                                              { 0.5f, 0.5f, 0.5f, 0.5f, seatCount_ >= 4 ? col(3) : IM_COL32(40, 42, 48, 255) } })) {
-        clear();
-        for (int s = 0; s < std::min(4, seatCount_); ++s) add(s, (s % 2) * 0.5f, (s / 2) * 0.5f, 0.5f, 0.5f);
-        changed = true;
+    if (seats >= 3 && IconMenuItem("Split: three across", { { 0, 0, 0.333f, 1, col(1) }, { 0.333f, 0, 0.334f, 1, col(2) }, { 0.667f, 0, 0.333f, 1, col(3) } })) {
+        clear(); add(1, 0, 0, 0.3333f, 1); add(2, 0.3333f, 0, 0.3334f, 1); add(3, 0.6667f, 0, 0.3333f, 1); changed = true;
     }
-    if (seatCount_ >= 2 && IconMenuItem("KVM: every seat full screen, taking turns", { { 0, 0, 1, 1, col(0) }, { 0, 0, 1, 1, col(1) } }, true)) {
+    if (seats >= 2 && IconMenuItem("KVM: every seat full screen, taking turns", { { 0, 0, 1, 1, col(1) }, { 0, 0, 1, 1, col(2) } }, true)) {
         clear();
         const int g = NextKvmGroup(layout_);
-        for (int s = 0; s < seatCount_; ++s) add(s, 0, 0, 1, 1, g);
-        layout_.kvmActive[g] = (int)layout_.views.size() - seatCount_;
+        for (int s = 1; s < seatCount_; ++s) add(s, 0, 0, 1, 1, g);
+        layout_.kvmActive[g] = (int)layout_.views.size() - seats;
         changed = true;
     }
     auto as = assigned_.find(ToUpper(m.instanceId));
-    if (as != assigned_.end() && as->second < seatCount_) {
+    if (as != assigned_.end() && as->second > 0 && as->second < seatCount_) {
         char label[96];
         snprintf(label, sizeof(label), "Full screen: %s (assigned in the device tree)", seats_[as->second].name.c_str());
         if (ImGui::MenuItem(label)) { clear(); add(as->second, 0, 0, 1, 1); changed = true; }

@@ -110,6 +110,8 @@ multiseat::Config App::ToConfig() const
     c.policy.insert(policy_.begin(), policy_.end());
     c.records.insert(records_.begin(), records_.end());
     c.display = layout_;
+    c.hotkeyViews = hotkeyViews_;
+    c.hotkeyNext = hotkeyNext_;
     return c;
 }
 
@@ -132,6 +134,8 @@ void App::FromConfig(const multiseat::Config& c)
     policy_ = { c.policy.begin(), c.policy.end() };
     records_ = { c.records.begin(), c.records.end() };
     layout_ = c.display;
+    hotkeyViews_ = c.hotkeyViews;
+    hotkeyNext_ = c.hotkeyNext;
     selectedView_ = -1;
     LayoutChanged();
 }
@@ -145,8 +149,8 @@ void App::ResetSeats()
 {
     for (int i = 0; i < multiseat::kMaxSeats; ++i) {
         seats_[i] = Seat{};
-        seats_[i].name = "Seat " + std::to_string(i + 1);
-        seats_[i].account = "seat" + std::to_string(i + 1);
+        seats_[i].name = multiseat::SeatLabel(i);
+        seats_[i].account = i == 0 ? std::string() : "seat" + std::to_string(i);
         seats_[i].color = kSeatColors[i];
     }
 }
@@ -243,6 +247,8 @@ void App::NewConfig()
 {
     ResetSeats();
     seatCount_ = 2;
+    hotkeyViews_ = multiseat::kDefaultHotkeyViews;
+    hotkeyNext_ = multiseat::kDefaultHotkeyNext;
     assigned_.clear();
     policy_.clear();
     records_.clear();

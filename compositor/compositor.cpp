@@ -9,8 +9,14 @@
 // Each view is its own window with a flip-model swap chain: borderless and topmost on its
 // monitor (one covering the whole monitor can be scanned out directly), or framed (test
 // mode). A seat shown in several views is one frame source. A view is redrawn as soon as its
-// seat's driver announces a frame. Ctrl+Alt+PageDown switches every KVM group to its next
-// seat.
+// seat's driver announces a frame.
+//
+// KVM: the service moves the PC's own keyboard and mouse between the Desktop and the seats
+// (the "next seat" shortcut, caught by the input filter); the frontend tells us who has them
+// (CompositorFocus). Views marked "focus" are shown only while their seat has them, and each
+// KVM group shows the focused seat's view. The "show/hide screens" shortcut hides every view
+// (CompositorHideViews), so the Desktop underneath is visible. The Desktop (seat index 0) has
+// no frames of its own: views of it are never shown.
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
@@ -47,8 +53,6 @@ static HINSTANCE g_inst;
 static HWND g_msgWnd;
 constexpr UINT WM_APP_PIPE = WM_APP + 1;    // lParam: std::string* message
 constexpr UINT WM_APP_CLIENT = WM_APP + 2;  // a frontend connected
-constexpr int kHotkeyKvmNext = 1;
-constexpr int kHotkeyHideViews = 2;
 
 static void Log(const char* fmt, ...)
 {
@@ -180,7 +184,7 @@ struct Source {
             MssfFormat(name, MssfName::Event, session, (ULONG)monitor);
             event = OpenEventW(SYNCHRONIZE, FALSE, name);
             if (!header || !event || header->Magic != MSSF_MAGIC || header->Version != MSSF_VERSION) { Close(); return; }
-            Log("seat %d monitor %d: frames of session %lu", seat + 1, monitor + 1, session);
+            Log("%s monitor %d: frames of session %lu", SeatLabel(seat).c_str(), monitor + 1, session);
         }
         EnsureRing();
     }
@@ -195,7 +199,7 @@ struct Source {
         LUID want = header->Adapter;
         if (!gpu || memcmp(&gpu->luid, &want, sizeof(LUID)) != 0) {
             auto g = std::make_shared<Gpu>();
-            if (!g->Create(&want)) { Log("seat %d: cannot open the frames' adapter", seat + 1); return false; }
+            if (!g->Create(&want)) { Log("%s: cannot open the frames' adapter", SeatLabel(seat).c_str()); return false; }
             gpu = g;
             ++gpuGen;
         }
@@ -207,10 +211,10 @@ struct Source {
             HRESULT hr = gpu->device->OpenSharedResourceByName(name, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, IID_PPV_ARGS(&ring[i].tex));
             if (SUCCEEDED(hr)) hr = ring[i].tex.As(&ring[i].mutex);
             if (SUCCEEDED(hr)) hr = gpu->device->CreateShaderResourceView(ring[i].tex.Get(), nullptr, &ring[i].srv);
-            if (FAILED(hr)) { Log("seat %d: cannot open %s: 0x%08lx", seat + 1, Utf8(name).c_str(), hr); return false; }
+            if (FAILED(hr)) { Log("%s: cannot open %s: 0x%08lx", SeatLabel(seat).c_str(), Utf8(name).c_str(), hr); return false; }
         }
         generation = gen;
-        Log("seat %d monitor %d: %lux%lu frames (generation %ld)", seat + 1, monitor + 1, header->Width, header->Height, gen);
+        Log("%s monitor %d: %lux%lu frames (generation %ld)", SeatLabel(seat).c_str(), monitor + 1, header->Width, header->Height, gen);
         return true;
     }
 };
@@ -290,7 +294,8 @@ private:
     HANDLE stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     std::thread pipeThread_;
     HWND editor_ = nullptr;   // the frontend's window: views stay below it
-    bool hidden_ = false;     // every view hidden (Ctrl+Alt+End / frontend)
+    bool hidden_ = false;     // every view hidden (the show/hide shortcut, through the frontend)
+    int focus_ = -1;          // seat with the PC's keyboard and mouse; -1 = not told (show every view)
 public:
     HANDLE owner_ = nullptr;  // --owner: exit when this process exits
 private:
@@ -313,10 +318,8 @@ bool Compositor::Init(const std::string& configPath)
     mc.lpszClassName = L"MultiseatCompositorMsg";
     RegisterClassExW(&mc);
     g_msgWnd = CreateWindowExW(0, mc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, g_inst, nullptr);
-    if (!RegisterHotKey(g_msgWnd, kHotkeyKvmNext, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_NEXT))
-        Log("Ctrl+Alt+PageDown is taken; KVM switching only from the frontend");
-    if (!RegisterHotKey(g_msgWnd, kHotkeyHideViews, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_END))
-        Log("Ctrl+Alt+End is taken; hiding the views only from the frontend");
+    // The shortcuts (show/hide the screens, next seat) are caught by the input filter and the
+    // frontend; the frontend tells us what to show (CompositorHideViews, CompositorFocus).
 
     fallback_ = std::make_shared<Gpu>();
     if (!fallback_->Create(nullptr)) { Log("no D3D11 device"); return false; }
@@ -428,6 +431,18 @@ void Compositor::OnPipeMessage(const std::string& msg)
         RestackAndShow();
         break;
     }
+    case MsgType::CompositorFocus: {
+        const int seat = r.u8();
+        if (!r.good()) return;
+        focus_ = seat;
+        // Each KVM group shows the focused seat, if it has a view there.
+        for (size_t i = 0; i < layout_.views.size(); ++i)
+            if (layout_.views[i].kvmGroup && layout_.views[i].seat == seat) layout_.kvmActive[layout_.views[i].kvmGroup] = (int)i;
+        Log("keyboard and mouse: %s", SeatLabel(seat).c_str());
+        RestackAndShow();
+        SendStatus();
+        break;
+    }
     case MsgType::CompositorHideViews: {
         const bool hide = r.u8() != 0;
         if (!r.good()) return;
@@ -481,7 +496,7 @@ void Compositor::PlaceView(View& v)
     RECT r;
     DWORD style, ex;
     wchar_t title[64];
-    swprintf_s(title, L"Seat %d", v.cfg.seat + 1);
+    swprintf_s(title, L"%s", Wide(SeatLabel(v.cfg.seat)).c_str());
     if (v.cfg.IsWindow()) {
         style = WS_OVERLAPPEDWINDOW;
         ex = 0;
@@ -519,7 +534,7 @@ void Compositor::RestackAndShow()
     for (auto& v : views_) {
         if (!v->hwnd || v->state == ViewState::NoMonitor) continue;
         const int active = ActiveKvmView(layout_, v->cfg.kvmGroup);
-        v->shown = !hidden_ && (v->cfg.kvmGroup == 0 || active == v->index);
+        v->shown = !hidden_ && v->cfg.seat > 0 && (v->cfg.kvmGroup == 0 || active == v->index) && (!v->cfg.focusOnly || focus_ < 0 || focus_ == v->cfg.seat);
         if (!v->shown) ShowWindow(v->hwnd, SW_HIDE);
     }
     // With an editor registered, views go just below it (front to back, each one after the
@@ -724,14 +739,14 @@ bool Compositor::SendSeatMonitors(int seat, uint32_t session, const std::vector<
     if (!service_) {
         DWORD e = 0;
         service_ = PipeChannel::Connect(kServicePipeName, &e);
-        if (!service_) { Log("seat %d: the Multiseat service is not running (error %lu)", seat + 1, e); return false; }
+        if (!service_) { Log("%s: the Multiseat service is not running (error %lu)", SeatLabel(seat).c_str(), e); return false; }
         Writer hello(MsgType::Hello);
         hello.u32(kProtocolVersion);
         hello.u8((uint8_t)ClientRole::Tool);
         hello.str("compositor");
         std::string welcome;
         if (!service_->Write(hello.data()) || !service_->Read(welcome, nullptr, 3000) || Reader(welcome).type() != MsgType::Welcome) {
-            Log("seat %d: the service did not answer", seat + 1);
+            Log("%s: the service did not answer", SeatLabel(seat).c_str());
             service_.reset();
             return false;
         }
@@ -748,13 +763,13 @@ bool Compositor::SendSeatMonitors(int seat, uint32_t session, const std::vector<
     }
     std::string reply;
     if (!service_->Write(w.data()) || !service_->Read(reply, nullptr, 8000)) {
-        Log("seat %d: no answer from the service", seat + 1);
+        Log("%s: no answer from the service", SeatLabel(seat).c_str());
         service_.reset();
         return false;
     }
     Reader r(reply);
-    if (r.type() == MsgType::Error) { Log("seat %d (session %lu): monitors %s: %s", seat + 1, session, desc.c_str(), r.str().c_str()); return false; }
-    Log("seat %d (session %lu): monitors %s", seat + 1, session, desc.c_str());
+    if (r.type() == MsgType::Error) { Log("%s (session %lu): monitors %s: %s", SeatLabel(seat).c_str(), session, desc.c_str(), r.str().c_str()); return false; }
+    Log("%s (session %lu): monitors %s", SeatLabel(seat).c_str(), session, desc.c_str());
     return true;
 }
 
@@ -852,24 +867,6 @@ LRESULT CALLBACK Compositor::MsgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     case WM_APP_CLIENT: Log("frontend connected"); g_comp->SendStatus(); return 0;
-    case WM_HOTKEY:
-        if (wp == kHotkeyHideViews) {
-            Writer w(MsgType::CompositorHideViews);
-            w.u8(g_comp->hidden_ ? 0 : 1);
-            g_comp->OnPipeMessage(w.data());
-        }
-        if (wp == kHotkeyKvmNext) {
-            std::vector<int> groups;
-            for (auto& v : g_comp->layout_.views)
-                if (v.kvmGroup && std::find(groups.begin(), groups.end(), v.kvmGroup) == groups.end()) groups.push_back(v.kvmGroup);
-            for (int gid : groups) {
-                Writer w(MsgType::CompositorKvmSwitch);
-                w.u32((uint32_t)gid);
-                w.u32(0xFFFFFFFF);
-                g_comp->OnPipeMessage(w.data());
-            }
-        }
-        return 0;
     case WM_DISPLAYCHANGE:
         g_comp->ApplyLayout(g_comp->layout_);
         return 0;

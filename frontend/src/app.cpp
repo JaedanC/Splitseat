@@ -65,6 +65,11 @@ void App::Frame()
     }
 
     DrawMenuBar();
+    DrawShortcutsPopup();
+    DrawViewsToast();
+    UpdateHotkeys();
+    notice_.Update(IsOn() && (service_.Connected() || (compositor_ && compositor_->Connected())), ViewsHidden(), hotkeyViews_, now,
+                   [this] { if (ViewsHidden()) ToggleViews(); });
     DrawSeats();
     DrawDeviceTree();
     DrawInspector();
@@ -156,14 +161,20 @@ void App::DrawMenuBar()
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Seats")) {
+        int extra = seatCount_ - 1;
         ImGui::SetNextItemWidth(120);
-        ImGui::SliderInt("Seat count", &seatCount_, 1, multiseat::kMaxSeats);
+        if (ImGui::SliderInt("Seats besides the Desktop", &extra, 0, multiseat::kMaxSeats - 1)) seatCount_ = extra + 1;
+        ImGui::SetItemTooltip("The Desktop is this PC's own desktop (it is always there). Seats are extra sessions,\n"
+                              "each with its own Windows account, shown on the monitors.");
+        if (ImGui::MenuItem("Shortcuts...")) openShortcuts_ = true;
         if (ImGui::MenuItem("Clear all assignments")) { assigned_.clear(); records_.clear(); }
         ImGui::EndMenu();
     }
     DrawServiceMenu();
     ImGui::Dummy(ImVec2(ImGui::GetFontSize(), 0));
     DrawPowerSwitch();
+    DrawScreensSwitch();
+    DrawFocusSwitch();
     if (ImGui::IsKeyPressed(ImGuiKey_F5)) RefreshDevices();
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_N) && ConfirmClose()) NewConfig();
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O)) OpenDialog();
@@ -179,11 +190,135 @@ void App::DrawMenuBar()
     ImGui::TextColored(statusColor, "%s", status);
     if (ImGui::IsItemHovered() && service_.Connected() && !ServiceInSync())
         ImGui::SetTooltip("The service's active config differs from this one. Use the Service menu to apply or load.");
-    if (!service_.lastError.empty() && ImGui::GetTime() - service_.lastErrorAt < 8.0) {
+    if (!service_.lastError.empty() && ImGui::GetTime() - service_.lastErrorAt < 8.0 && service_.lastErrorAt >= service_.lastAckAt) {
         ImGui::SameLine(ImGui::GetWindowWidth() - w - ImGui::CalcTextSize(service_.lastError.c_str()).x - 40);
         ImGui::TextColored(kBad, "%s", service_.lastError.c_str());
+    } else if (!service_.lastAck.empty() && ImGui::GetTime() - service_.lastAckAt < 6.0) {
+        ImGui::SameLine(ImGui::GetWindowWidth() - w - ImGui::CalcTextSize(service_.lastAck.c_str()).x - 40);
+        ImGui::TextColored(kGood, "%s", service_.lastAck.c_str());
     }
     ImGui::EndMainMenuBar();
+}
+
+static bool SameUser(const std::string& a, const std::string& b)
+{
+    auto user = [](const std::string& s) { const size_t k = s.find_last_of('\\'); return k == std::string::npos ? s : s.substr(k + 1); };
+    return EqualsI(user(a), user(b));
+}
+
+// Seats 2-4: which account the seat signs in as, and its stored password.
+void App::DrawSeatAccount(Seat& seat, int s)
+{
+    const bool svc = service_.Connected() && service_.hasSeatAccounts;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Account");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo("##account", seat.account.empty() ? "(none)" : seat.account.c_str())) {
+        for (auto& a : service_.localAccounts)
+            if (ImGui::Selectable(a.name.c_str(), SameUser(a.name, seat.account))) seat.account = a.name;
+        if (!svc) ImGui::TextDisabled("The Multiseat service is not running,\nso the PC's accounts cannot be listed.");
+        ImGui::Separator();
+        if (ImGui::Selectable("New account...")) { newAccountSeat_ = s; openNewAccountPopup_ = true; }
+        ImGui::EndCombo();
+    }
+    ImGui::SetItemTooltip("The Windows account this seat signs in as. Each seat needs its own account\n"
+                          "(not the one you use on this PC): it gets its own desktop, files and game logins.");
+    if (!svc) {
+        ImGui::TextColored(kDim, "Start the Multiseat service to check the account and store its password.");
+        return;
+    }
+    const LocalAccount* acct = nullptr;
+    for (auto& a : service_.localAccounts)
+        if (SameUser(a.name, seat.account)) acct = &a;
+    if (seat.account.empty()) {
+        ImGui::TextColored(kWarn, "Pick an account for this seat, or create one.");
+        return;
+    }
+    if (!acct) {
+        ImGui::TextColored(kWarn, "There is no account called %s on this PC.", seat.account.c_str());
+        if (ImGui::SmallButton("Create it...")) {
+            newAccountSeat_ = s;
+            openNewAccountPopup_ = true;
+            snprintf(nameBuf_, sizeof(nameBuf_), "%s", seat.account.c_str());
+        }
+        return;
+    }
+    const bool stored = service_.passwordStored[s];
+    const std::string& storedFor = service_.passwordAccount[s];
+    const bool ok = stored && (storedFor.empty() || SameUser(storedFor, seat.account));
+    if (ok) ImGui::TextColored(kGood, "Password stored");
+    else if (stored) ImGui::TextColored(kWarn, "The stored password is for %s", storedFor.c_str());
+    else ImGui::TextColored(kWarn, "No password stored");
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ok ? "Change..." : "Set password...")) { passwordSeat_ = s; openPasswordPopup_ = true; }
+    if (!ok) ImGui::TextColored(kDim, "Multiseat needs it to sign this seat in by itself.");
+    if (!acct->canSignIn) ImGui::TextColored(kDim, "Setting the password also allows %s to sign in to a seat.", acct->name.c_str());
+}
+
+void App::DrawAccountPopups()
+{
+    if (openPasswordPopup_) { ImGui::OpenPopup("Seat password"); openPasswordPopup_ = false; accountPopupError_.clear(); }
+    if (openNewAccountPopup_) { ImGui::OpenPopup("New seat account"); openNewAccountPopup_ = false; accountPopupError_.clear(); }
+    auto wipe = [&] { SecureZeroMemory(pwBuf_, sizeof(pwBuf_)); SecureZeroMemory(pw2Buf_, sizeof(pw2Buf_)); };
+    const char* privacy = "Windows checks the password first. Multiseat then keeps it as a Windows secret only the\n"
+                          "system can read, and uses it only to sign this seat in. It is never shown or put in a config file.";
+
+    if (ImGui::BeginPopupModal("Seat password", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const int s = std::clamp(passwordSeat_, 1, multiseat::kMaxSeats - 1);
+        const std::string account = seats_[s].account;
+        ImGui::Text("Password of %s (%s)", account.c_str(), seats_[s].name.c_str());
+        ImGui::TextColored(kDim, "%s", privacy);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(260);
+        const bool enter = ImGui::InputText("Password", pwBuf_, sizeof(pwBuf_), ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+        if (ImGui::Button("Store") || enter) {
+            if (!pwBuf_[0]) accountPopupError_ = "Type the password first.";
+            else {
+                service_.SendSeatPassword(s, account, pwBuf_);
+                wipe();
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::SameLine();
+        if (service_.passwordStored[s] && ImGui::Button("Forget the stored one")) { service_.SendSeatPassword(s, account, ""); wipe(); ImGui::CloseCurrentPopup(); }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) { wipe(); ImGui::CloseCurrentPopup(); }
+        if (!accountPopupError_.empty()) ImGui::TextColored(kBad, "%s", accountPopupError_.c_str());
+        ImGui::EndPopup();
+    }
+
+    if (ImGui::BeginPopupModal("New seat account", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        const int s = std::clamp(newAccountSeat_, 1, multiseat::kMaxSeats - 1);
+        ImGui::Text("A new local Windows account for %s", seats_[s].name.c_str());
+        ImGui::TextColored(kDim, "A normal (not administrator) account, allowed to sign in to a seat. Needs an\n"
+                                 "administrator: this program elevated, or signed in here as one.");
+        ImGui::TextColored(kDim, "%s", privacy);
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(260);
+        ImGui::InputText("Name", nameBuf_, sizeof(nameBuf_));
+        ImGui::SetNextItemWidth(260);
+        ImGui::InputText("Password", pwBuf_, sizeof(pwBuf_), ImGuiInputTextFlags_Password);
+        ImGui::SetNextItemWidth(260);
+        const bool enter = ImGui::InputText("Password again", pw2Buf_, sizeof(pw2Buf_), ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+        if (ImGui::Button("Create") || enter) {
+            if (!nameBuf_[0]) accountPopupError_ = "Give the account a name.";
+            else if (!pwBuf_[0]) accountPopupError_ = "A seat's account needs a password.";
+            else if (strcmp(pwBuf_, pw2Buf_) != 0) accountPopupError_ = "The two passwords are different.";
+            else if (!service_.Connected()) accountPopupError_ = "The Multiseat service is not running.";
+            else {
+                service_.SendCreateAccount(s, nameBuf_, pwBuf_);
+                seats_[s].account = nameBuf_;
+                wipe();
+                nameBuf_[0] = 0;
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) { wipe(); ImGui::CloseCurrentPopup(); }
+        if (!accountPopupError_.empty()) ImGui::TextColored(kBad, "%s", accountPopupError_.c_str());
+        ImGui::EndPopup();
+    }
 }
 
 void App::DrawSeats()
@@ -217,8 +352,10 @@ void App::DrawSeats()
 
         SeatChip(seat.color);
         ImGui::TextColored(seat.color, "%s", seat.name.c_str());
-        ImGui::SameLine();
-        ImGui::Checkbox("Enabled", &seat.enabled);
+        if (s > 0) {
+            ImGui::SameLine();
+            ImGui::Checkbox("Enabled", &seat.enabled);
+        }
 
         // Session: match the seat's account against logged-on sessions.
         const SessionInfo* sess = nullptr;
@@ -227,7 +364,17 @@ void App::DrawSeats()
             const std::string a = "\\" + ToUpper(seat.account);
             if (u.size() >= a.size() && u.compare(u.size() - a.size(), a.size(), a) == 0) sess = &si;
         }
-        ImGui::Text("Account: %s", seat.account.c_str());
+        if (s == 0) {
+            // The Desktop: this PC's own desktop, whoever is signed in at the console.
+            sess = nullptr;
+            const DWORD console = WTSGetActiveConsoleSessionId();
+            for (auto& si : sessions_) if (si.id == console) sess = &si;
+            ImGui::TextWrapped("This PC's own desktop: whoever is signed in here, with this window. Use it to run "
+                               "Multiseat, or to play too. It needs no account; Multiseat never signs it in or out.");
+            ImGui::TextColored(kDim, "%s shows or hides the seat screens: while hidden, every keyboard and mouse types here.", hotkeyViews_.c_str());
+        } else {
+            DrawSeatAccount(seat, s);
+        }
         if (sess) ImGui::Text("Session: %lu (%s, %s)", sess->id, sess->station.c_str(), sess->state.c_str());
         else ImGui::TextColored(kDim, "Session: not logged on");
 
@@ -318,6 +465,7 @@ void App::DrawSeats()
         DeviceDropTarget(s);
         ImGui::PopID();
     }
+    DrawAccountPopups();
     ImGui::End();
 }
 

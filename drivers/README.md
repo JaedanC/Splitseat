@@ -111,18 +111,41 @@ KBD01; a mouse redirected to a keyboard delivers nothing.
 
 - **Attach:** Multiseat's own virtual devices (`VID_1209`) and the physical devices the
   service lists in `AttachInstances` (REG_MULTI_SZ under the filter's
-  `Services\<name>\Parameters`): the devices assigned to a seat, while Multiseat is on
-  (`shared/include/multiseat/attach_list.h`). Everything else is declined, so its stack is
+  `Services\<name>\Parameters`), while Multiseat is on: the devices assigned to a seat, and
+  (while a seat besides the Desktop is enabled) the PC's own keyboards and mice, so the
+  shortcuts can move them (`shared/include/multiseat/attach_list.h`). Everything else is declined, so its stack is
   exactly as without Multiseat. The list is read when a stack is built; the service restarts
   a device when it joins or leaves the list (`DIF_PROPERTYCHANGE`, like replugging it).
 - **Registered:** the service lists the filters in the Keyboard/Mouse/HIDClass
   `UpperFilters` only while Multiseat is on, and removes them (and empties the list) on Off
   and whenever it starts. A normal boot therefore never loads them: a class filter that cannot
   load (say, after Secure Boot is turned back on) would otherwise leave every keyboard and
-  mouse dead. Devices built while on (virtual devices, restarted assigned devices) get them;
-  the PC's other keyboards and mice are never restarted and keep their unfiltered stacks.
+  mouse dead. Devices built while on (virtual devices, restarted listed devices) get them;
+  devices that are not listed are never restarted and keep their unfiltered stacks.
 - **Guard:** if every keyboard (or every mouse) would be taken away from the console, the
   service leaves those devices with the console (no filter, route or policy) and says so.
+
+## Shortcuts (input filter)
+
+On every filtered keyboard the input filter watches for the configured shortcuts (modifiers +
+one key; PageDown-style keys with or without the E0 prefix): slot 1 **show/hide the seat
+screens** (default Ctrl+Alt+PageUp), slot 0 **next seat** (default Ctrl+Alt+PageDown). The key's
+press, repeats and release are swallowed. Once every modifier and the key are up, the slot's
+counter goes up and the keyboard is remembered (`IOCTL_MSIN_HOTKEY_STATUS`), so whoever got
+the modifier presses also got their releases and no key stays stuck. Checked before routing,
+so they work whichever seat the keyboard feeds. The service sets them from the config
+(`IOCTL_MSIN_SET_HOTKEY`; Ctrl+Alt+Del is refused) and polls the counters every 50 ms:
+
+- show/hide (any keyboard): the seat screens are hidden and every route is cleared, so every
+  keyboard and mouse types into the Desktop; again, and the routes come back.
+- next seat (the PC's own keyboards only): the PC's own keyboards and mice are redirected into
+  the next seat's virtual keyboard and mouse (seats whose session Multiseat started), and from
+  the last seat back to the Desktop (no route).
+
+`MultiseatInputCtl status` shows the counters. Verified in the VM with a virtual test keyboard:
+next seat sent the Hyper-V keyboard and mouse to Seat 1's session, hide cleared every route,
+next seat was refused while hidden, show restored the routes, next seat came back to the
+Desktop; Off released everything.
 
 `MultiseatInputCtl install` / `MultiseatAccessCtl install` still list the filters
 permanently (development); the service takes them out again when it starts. For real PCs use

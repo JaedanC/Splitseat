@@ -111,4 +111,15 @@ std::unique_ptr<MSIN_STATUS> InputClient::Query()
     return s;
 }
 
+bool InputClient::SetHotkey(ULONG slot, ULONG makeCode, ULONG modifiers, bool enabled)
+{
+    MSIN_HOTKEY h{ slot, makeCode, modifiers, enabled ? 1ul : 0ul };
+    return Ioctl(IOCTL_MSIN_SET_HOTKEY, &h, sizeof(h), nullptr, 0);
+}
+
+bool InputClient::HotkeyStatus(MSIN_HOTKEY_STATUS& out)
+{
+    return Ioctl(IOCTL_MSIN_HOTKEY_STATUS, nullptr, 0, &out, sizeof(out));
+}
+
 } // namespace multiseat

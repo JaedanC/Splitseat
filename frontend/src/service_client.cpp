@@ -69,6 +69,11 @@ void ServiceClient::Poll(double now)
         status_ = "connected";
     }
 
+    if (ch_ && connected_ && now >= nextAccounts_) {
+        nextAccounts_ = now + 3.0;
+        ch_->Write(Writer(MsgType::GetSeatAccounts).data());
+    }
+
     std::deque<std::string> batch;
     {
         std::lock_guard<std::mutex> lock(inboxMutex_);
@@ -125,9 +130,40 @@ void ServiceClient::Apply(const std::string& msg, double now)
     }
     case MsgType::ActiveState: {
         const uint8_t on = r.u8();
-        if (r.good()) active = on ? 1 : 0;
+        if (r.good()) { active = on ? 1 : 0; if (!on) { viewsHidden = false; focus = 0; } }
         break;
     }
+    case MsgType::FocusState: {
+        const int f = r.u8();
+        std::vector<int> seats(r.u8());
+        for (auto& s : seats) s = r.u8();
+        const bool hidden = !r.atEnd() && r.u8() != 0;
+        if (r.good() && !seats.empty()) { focus = f; focusSeats = std::move(seats); viewsHidden = hidden; }
+        break;
+    }
+    case MsgType::SeatAccounts: {
+        std::vector<LocalAccount> list(r.u8());
+        for (auto& a : list) { a.name = r.str(); a.canSignIn = r.u8() != 0; }
+        const int seats = r.u8();
+        bool stored[multiseat::kMaxSeats] = {};
+        std::string account[multiseat::kMaxSeats];
+        for (int s = 0; s < seats; ++s) {
+            const bool st = r.u8() != 0;
+            std::string a = r.str();
+            if (s < multiseat::kMaxSeats) { stored[s] = st; account[s] = std::move(a); }
+        }
+        if (r.good()) {
+            localAccounts = std::move(list);
+            for (int s = 0; s < multiseat::kMaxSeats; ++s) { passwordStored[s] = stored[s]; passwordAccount[s] = account[s]; }
+            hasSeatAccounts = true;
+        }
+        break;
+    }
+    case MsgType::Ack:
+        lastAck = r.str();
+        lastAckAt = now;
+        nextAccounts_ = 0; // something changed: refresh the accounts now
+        break;
     case MsgType::Error:
         lastError = r.str();
         lastErrorAt = now;
@@ -143,6 +179,44 @@ bool ServiceClient::SendActive(bool on)
     Writer w(MsgType::SetActive);
     w.u8(on ? 1 : 0);
     return ch_->Write(w.data());
+}
+
+bool ServiceClient::SendViewsHidden(int hidden)
+{
+    if (!ch_) return false;
+    Writer w(MsgType::SetViewsHidden);
+    w.u8(hidden < 0 ? 0xFF : (uint8_t)(hidden ? 1 : 0));
+    return ch_->Write(w.data());
+}
+
+bool ServiceClient::SendFocus(int seat)
+{
+    if (!ch_) return false;
+    Writer w(MsgType::SetFocus);
+    w.u8(seat < 0 ? 0xFF : (uint8_t)seat);
+    return ch_->Write(w.data());
+}
+
+static bool SendSecret(PipeChannel* ch, MsgType type, int seat, const std::string& account, const std::string& password)
+{
+    if (!ch) return false;
+    Writer w(type);
+    w.u8((uint8_t)seat);
+    w.str(account);
+    w.str(password);
+    const bool ok = ch->Write(w.data());
+    SecureZeroMemory(const_cast<std::string&>(w.data()).data(), w.data().size());
+    return ok;
+}
+
+bool ServiceClient::SendSeatPassword(int seat, const std::string& account, const std::string& password)
+{
+    return SendSecret(ch_.get(), MsgType::SetSeatPassword, seat, account, password);
+}
+
+bool ServiceClient::SendCreateAccount(int seat, const std::string& account, const std::string& password)
+{
+    return SendSecret(ch_.get(), MsgType::CreateSeatAccount, seat, account, password);
 }
 
 bool ServiceClient::SendConfig(const std::string& text)

@@ -4,6 +4,7 @@
 #pragma once
 #include <multiseat/pipe.h>
 #include <multiseat/driver_report.h>
+#include <multiseat/protocol.h>
 #include <multiseat/snapshot.h>
 
 #include <atomic>
@@ -22,6 +23,11 @@ struct AgentInfo {
     multiseat::Snapshot snapshot;
 };
 
+struct LocalAccount {
+    std::string name;
+    bool canSignIn = false; // Remote Desktop Users or Administrators: may sign in to a seat
+};
+
 class ServiceClient {
 public:
     ServiceClient();
@@ -31,6 +37,11 @@ public:
     const std::string& Status() const { return status_; }
     bool SendConfig(const std::string& text);
     bool SendActive(bool on);    // Multiseat on/off
+    bool SendFocus(int seat);    // KVM: this PC's keyboard and mouse to 'seat' (0 = the Desktop, -1 = next)
+    bool SendViewsHidden(int hidden); // 0, 1, -1 = toggle
+    // Seat accounts. The password is only passed on (never kept); "" = forget.
+    bool SendSeatPassword(int seat, const std::string& account, const std::string& password);
+    bool SendCreateAccount(int seat, const std::string& account, const std::string& password);
 
     // Received from the service; valid while connected.
     std::string serviceBuild, serviceConfigPath;
@@ -45,8 +56,18 @@ public:
     double driverReportAt = 0;
     double agentsReceivedAt = 0;
     int active = -1;             // Multiseat on (1) / off (0) as the service reports it; -1 = unknown
+    int focus = 0;               // seat with this PC's keyboard and mouse (0 = the Desktop)
+    bool viewsHidden = false;    // seat screens hidden: everything types into the Desktop
+    std::vector<int> focusSeats{ 0 }; // seats they can move to now
     std::string lastError;       // last Error message from the service
     double lastErrorAt = -100;
+    std::string lastAck;         // last Ack message (a request succeeded)
+    double lastAckAt = -100;
+    // Local accounts and stored seat passwords (refreshed every few seconds).
+    bool hasSeatAccounts = false;
+    std::vector<LocalAccount> localAccounts;
+    bool passwordStored[multiseat::kMaxSeats] = {};
+    std::string passwordAccount[multiseat::kMaxSeats]; // account a seat's password was stored for ("" = unknown)
 
 private:
     void Disconnect(const char* why);
@@ -61,5 +82,6 @@ private:
     std::atomic<bool> readerDone_{ false };
     bool connected_ = false;
     double nextTry_ = 0;
+    double nextAccounts_ = 0;
     std::string status_ = "not connected";
 };

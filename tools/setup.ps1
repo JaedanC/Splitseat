@@ -4,8 +4,9 @@
 #   tools\setup.ps1 package [-Bin d] [-Drivers d] [-Out d]
 #                                               collect a build into an installable folder
 #   tools\setup.ps1 install [-Package d] [-Yes] elevated: install everything (journalled)
-#   tools\setup.ps1 add-seat -Seat 2 -Account seat2
-#                                               elevated: the seat's local account + its password
+#   tools\setup.ps1 add-seat -Seat 1 -Account seat1
+#                                               elevated: Seat 1-3's local account + its password
+#                                               (the Desktop, this PC's own desktop, needs none)
 #   tools\setup.ps1 status                      what is installed
 #   tools\setup.ps1 uninstall [-Yes] [-RemoveSeatAccounts] [-KeepTestSigning] [-KeepData]
 #                                               elevated: remove everything, back to normal
@@ -443,7 +444,7 @@ function Invoke-Install {
 
     Say ''
     Good 'Multiseat is installed. It is Off: nothing changes until you switch it On in the Multiseat app.'
-    Say 'Next: "setup.ps1 add-seat -Seat 2 -Account seat2" for each extra seat, then open Multiseat (Start menu).'
+    Say 'Next: open Multiseat (Start menu) and pick each seat''s account and password on its card (or "setup.ps1 add-seat -Seat 1 -Account seat1").'
     Say "Emergency removal without a keyboard: $Recovery (from the Windows Recovery Environment)."
 }
 
@@ -451,11 +452,12 @@ function Invoke-Install {
 
 function Invoke-AddSeat {
     Assert-Admin
-    if ($Seat -lt 2 -or $Seat -gt 4 -or -not $Account) { throw 'usage: setup.ps1 add-seat -Seat <2..4> -Account <local account name>' }
+    if ($Seat -eq 0) { throw 'The Desktop is this PC''s own desktop (whoever is signed in here): it needs no account. Add Seat 1 to 3.' }
+    if ($Seat -lt 1 -or $Seat -gt 3 -or -not $Account) { throw 'usage: setup.ps1 add-seat -Seat <1..3> -Account <local account name>' }
     if (-not @(Get-Journal).Count) { throw 'Multiseat is not installed.' }
     $user = Get-LocalUser -Name $Account -ErrorAction SilentlyContinue
     if (-not $user) {
-        Say "Creating local account '$Account' for seat $Seat (type its password; it is passed straight to Windows)."
+        Say "Creating local account '$Account' for Seat $Seat (type its password; it is passed straight to Windows)."
         $pw = Read-Host "Password for $Account" -AsSecureString
         $pw2 = Read-Host 'Again' -AsSecureString
         $a = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($pw))
@@ -472,9 +474,9 @@ function Invoke-AddSeat {
         Add-Journal @{ kind = 'group-member'; group = 'S-1-5-32-555'; name = $Account }
         Add-LocalGroupMember $rdu -Member $Account
     }
-    Say "Now the password once more, for Multiseat to sign seat $Seat in automatically (kept as a SYSTEM-only secret):"
+    Say "Now the password once more, for Multiseat to sign Seat $Seat in automatically (kept as a SYSTEM-only secret):"
     & (Join-Path $InstallDir 'MultiseatService.exe') --set-password $Seat
-    Say "In the Multiseat app, set seat $Seat's account to '$Account' and assign it a keyboard and mouse."
+    Say "In the Multiseat app, set Seat $Seat's account to '$Account' and place its screen in Displays."
 }
 
 # ------------------------------------------------------------------ status

@@ -15,7 +15,15 @@
  *             keyboard feeding a seat's virtual keyboard)
  * It attaches to Multiseat's virtual devices (hardware ID contains VID_1209)
  * and to the physical devices the service lists (attach_list.h). Control device: \\.\MultiseatInput,
- * SYSTEM and Administrators only, present while any device is attached. */
+ * SYSTEM and Administrators only, present while any device is attached.
+ *
+ * Hotkeys: on every filtered keyboard the filter watches for a few shortcuts (modifiers + one
+ * key; slot MSIN_HOTKEY_VIEWS: show/hide the seat screens, default Ctrl+Alt+PageUp; slot
+ * MSIN_HOTKEY_NEXT_SEAT: the PC's keyboard and mouse to the next seat, default
+ * Ctrl+Alt+PageDown). The key's press, repeats and release are swallowed (nobody sees them);
+ * once every modifier and the key are released, the slot's counter goes up and the keyboard
+ * is remembered. The service polls IOCTL_MSIN_HOTKEY_STATUS. Detected before routing, so they
+ * work whichever seat the keyboard currently feeds. */
 #pragma once
 
 #ifdef _KERNEL_MODE
@@ -47,6 +55,29 @@
 #define IOCTL_MSIN_SET_ROUTE   MSIN_IOCTL(0, FILE_WRITE_ACCESS) /* in MSIN_ROUTE                        */
 #define IOCTL_MSIN_CLEAR_ROUTE MSIN_IOCTL(1, FILE_WRITE_ACCESS) /* in MSIN_ROUTE (InstanceId "" = all)  */
 #define IOCTL_MSIN_QUERY       MSIN_IOCTL(2, FILE_READ_ACCESS)  /* out MSIN_STATUS                      */
+#define IOCTL_MSIN_SET_HOTKEY  MSIN_IOCTL(3, FILE_WRITE_ACCESS) /* in MSIN_HOTKEY                       */
+#define IOCTL_MSIN_HOTKEY_STATUS MSIN_IOCTL(4, FILE_READ_ACCESS) /* out MSIN_HOTKEY_STATUS              */
+
+#define MSIN_MAX_HOTKEYS      4
+#define MSIN_HOTKEY_NEXT_SEAT 0   /* default Ctrl+Alt+PageDown */
+#define MSIN_HOTKEY_VIEWS     1   /* default Ctrl+Alt+PageUp */
+
+#define MSIN_HOTKEY_MOD_CTRL  1   /* either side; the held set must match exactly */
+#define MSIN_HOTKEY_MOD_ALT   2
+#define MSIN_HOTKEY_MOD_SHIFT 4
+#define MSIN_HOTKEY_MOD_WIN   8
+
+typedef struct _MSIN_HOTKEY {
+    ULONG Slot;                          /* < MSIN_MAX_HOTKEYS */
+    ULONG MakeCode;                      /* set-1 scan code (with or without the E0 prefix) */
+    ULONG Modifiers;                     /* MSIN_HOTKEY_MOD_*: needs CTRL, ALT or WIN */
+    ULONG Enabled;                       /* 0 = slot unused */
+} MSIN_HOTKEY;
+
+typedef struct _MSIN_HOTKEY_STATUS {
+    ULONG Count[MSIN_MAX_HOTKEYS];                     /* completed since the driver loaded */
+    WCHAR LastInstanceId[MSIN_MAX_HOTKEYS][MSIN_MAX_ID]; /* keyboard that completed the last one */
+} MSIN_HOTKEY_STATUS;
 
 typedef struct _MSIN_ROUTE {
     WCHAR InstanceId[MSIN_MAX_ID];       /* source device (its keyboard/mouse collection) */

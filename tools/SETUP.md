@@ -28,17 +28,42 @@ powershell -ExecutionPolicy Bypass -File setup.ps1 check     # what is still nee
 # Secure Boot on? Suspend BitLocker, turn Secure Boot off in the UEFI/BIOS setup, start Windows.
 powershell -ExecutionPolicy Bypass -File setup.ps1 install   # 1st time: turns test signing on -> restart
 powershell -ExecutionPolicy Bypass -File setup.ps1 install   # 2nd time: installs everything
-powershell -ExecutionPolicy Bypass -File setup.ps1 add-seat -Seat 2 -Account seat2
 ```
 
-`add-seat` creates the seat's local account if it does not exist (you type its password;
-it goes straight to Windows), lets it sign in as a seat (Remote Desktop Users), and stores
-the password so Multiseat can sign the seat in by itself (a SYSTEM-only secret). It asks for
-the password twice for a new account and once more for Multiseat.
+**The Desktop and the seats.** The **Desktop** is this PC's own desktop: whoever is signed in
+at the PC, with the Multiseat window. Use it to run Multiseat, or to play as well. It has no
+account of its own and Multiseat never signs it in or out. **Seat 1, Seat 2, Seat 3** are extra
+sessions, each with its own Windows account; the compositor shows their screens on top of the
+Desktop wherever the Displays layout puts them.
 
-Then open **Multiseat** from the Start menu, set seat 2's account, assign it a keyboard and
-mouse (drag them onto the seat), place its screen in the Displays window, and switch
-**Multiseat: ON**.
+Then open **Multiseat** from the Start menu. On Seat 1's card pick its **Account** (or
+**New account...**, which needs an administrator) and **Set password...**. Windows checks the
+password first; Multiseat keeps it as a SYSTEM-only secret and uses it only to sign the seat in
+by itself. Place Seat 1's screen in the Displays window (right-click a monitor for full screen
+or split presets), assign it a keyboard and mouse or gamepad if it has its own (drag them onto
+the seat), and switch **Multiseat: ON**.
+
+Example, two players on one monitor: Seats menu > "Seats besides the Desktop" = 2;
+right-click the monitor > Split: top and bottom (Seat 1 / Seat 2); give each seat its own
+keyboard and mouse (or controller); switch on.
+
+**Shortcuts** (change them under Seats > Shortcuts...; they work on every keyboard):
+
+- **Ctrl+Alt+PageUp: show / hide the seat screens.** Hidden, you see the Desktop and every keyboard
+  and mouse types into it (the seats' own ones too); the seats keep running. A message at the top
+  of the screen says so, then stays as a small pill ("Seat screens hidden - Ctrl+Alt+PageUp or click
+  to show") until they are shown again; the menu bar says **Seat screens: HIDDEN** too.
+- **Ctrl+Alt+PageDown: this PC's keyboard and mouse to the next seat** (the ones not assigned to
+  a seat), and from the last one back to the Desktop. The menu bar shows who has them. A seat's
+  screen can be marked "only while this seat has the keyboard and mouse" (Displays, off by
+  default): then it appears only with them.
+
+In a Hyper-V VM use a basic session (View > Enhanced Session off): an enhanced session's
+keyboard is Remote Desktop's, which the filter does not see.
+
+`setup.ps1 add-seat -Seat 1 -Account seat1` does the account part from PowerShell instead: it
+creates the account if needed (you type its password; it goes straight to Windows), lets it
+sign in as a seat (Remote Desktop Users) and stores the password.
 
 What `install` does:
 
@@ -59,14 +84,15 @@ What `install` does:
   puts every device back. If anything goes wrong, restarting the PC gives you a normal PC.
 - **Your keyboard and mouse are never filtered at boot.** The keyboard/mouse filter drivers
   are installed but not registered for any device. The service registers them only while
-  Multiseat is On, and only devices you assigned to a seat get them (that device is restarted
-  once, like replugging it). Other keyboards and mice keep running as normal. So even a broken
-  filter driver could not take your keyboard away at start-up.
+  Multiseat is On: for devices you assigned to a seat, and for the PC's own keyboards and mice
+  so Ctrl+Alt+PageDown can move them to a seat (each is restarted once when Multiseat turns on
+  and once when it turns off, like replugging it). So even a broken filter driver could not take
+  your keyboard away at start-up.
 - **The console keeps a keyboard and a mouse.** If every keyboard (or every mouse) is
   assigned to a seat, Multiseat leaves them with the console and tells you to plug in
   another one.
-- **Closing or killing the Multiseat app turns Multiseat Off.** Ctrl+Alt+End hides all seat
-  screens at any time.
+- **Closing or killing the Multiseat app turns Multiseat Off.** Ctrl+Alt+PageUp hides every seat
+  screen and gives every keyboard and mouse to the Desktop at any time, from any keyboard.
 - **Emergency removal without a keyboard:** `C:\ProgramData\Multiseat\install\recovery.cmd`.
   Start the Windows Recovery Environment (hold Shift while clicking Restart, or let Windows
   fail to start twice), Troubleshoot > Advanced options > Command Prompt, then run

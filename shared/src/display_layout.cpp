@@ -27,7 +27,8 @@ bool SameView(const DisplayView& a, const DisplayView& b)
 {
     return a.seat == b.seat && a.monitor == b.monitor && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.winX == b.winX &&
            a.winY == b.winY && a.winW == b.winW && a.winH == b.winH && a.fit == b.fit && a.kvmGroup == b.kvmGroup &&
-           a.seatMonitor == b.seatMonitor && a.native == b.native && a.resW == b.resW && a.resH == b.resH;
+           a.seatMonitor == b.seatMonitor && a.native == b.native && a.resW == b.resW && a.resH == b.resH &&
+           a.focusOnly == b.focusOnly;
 }
 
 } // namespace
@@ -41,6 +42,7 @@ bool DisplayLayout::operator==(const DisplayLayout& o) const
 }
 
 // view=<seat1> | <monitor or "window"> | x y w h | winX winY winW winH | fit | kvm | seat monitor | native or WxH
+//      | "focus" (shown only while the seat has the keyboard and mouse) or "always"
 std::string SerializeDisplayLayout(const DisplayLayout& l)
 {
     std::ostringstream o;
@@ -51,6 +53,7 @@ std::string SerializeDisplayLayout(const DisplayLayout& l)
           << " | " << v.kvmGroup << " | " << v.seatMonitor << " | ";
         if (v.native) o << "native";
         else o << v.resW << "x" << v.resH;
+        o << " | " << (v.focusOnly ? "focus" : "always");
         o << "\n";
     }
     for (auto& [group, view] : l.kvmActive) o << "kvm=" << group << " " << view << "\n";
@@ -85,6 +88,7 @@ void ParseDisplayLine(const std::string& key, const std::string& value, DisplayL
         int w = 0, h = 0;
         if (sscanf_s(f[7].c_str(), "%dx%d", &w, &h) == 2 && w >= 320 && h >= 200) { v.native = false; v.resW = w; v.resH = h; }
     }
+    if (f.size() > 8) v.focusOnly = f[8] == "focus";
     v.w = std::clamp(v.w, 0.01f, 1.0f);
     v.h = std::clamp(v.h, 0.01f, 1.0f);
     v.winW = std::max(v.winW, 64);

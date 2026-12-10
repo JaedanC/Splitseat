@@ -11,6 +11,7 @@
 #include <multiseat/strings.h>
 #include <probes.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <map>
 #include <set>
@@ -255,9 +256,11 @@ void PolicyEngine::Start(const Config& config, uint64_t revision)
         config_ = config;
         revision_ = revision;
     }
+    TakeHotkeys(config);
     SetClassFilters(true); // devices built from now on can get the filters (see SetClassFilters)
     ResetEvent(stop_);
     thread_ = std::thread(&PolicyEngine::Run, this);
+    hotkeyThread_ = std::thread(&PolicyEngine::HotkeyLoop, this);
 }
 
 void PolicyEngine::SetConfig(const Config& config, uint64_t revision)
@@ -267,6 +270,7 @@ void PolicyEngine::SetConfig(const Config& config, uint64_t revision)
         config_ = config;
         revision_ = revision;
     }
+    TakeHotkeys(config);
     SetEvent(wake_);
 }
 
@@ -281,7 +285,169 @@ void PolicyEngine::Stop()
     if (!thread_.joinable()) return;
     SetEvent(stop_);
     thread_.join();
+    if (hotkeyThread_.joinable()) hotkeyThread_.join();
+    bool focusChanged;
+    {
+        std::lock_guard<std::mutex> lock(focusMu_);
+        focusChanged = focus_ != 0 || focusSeats_.size() != 1 || viewsHidden_;
+        focus_ = 0;
+        viewsHidden_ = false;
+        baseRoutes_.clear();
+        focusSeats_ = { 0 };
+        for (auto& c : consoleInputs_) c.clear();
+        focusInput_.Close(); // see ResetDrivers
+    }
     ResetDrivers();
+    if (focusChanged && onFocus_) onFocus_();
+}
+
+std::vector<int> PolicyEngine::FocusSeats() const
+{
+    std::lock_guard<std::mutex> lock(focusMu_);
+    return focusSeats_;
+}
+
+void PolicyEngine::TakeHotkeys(const Config& c)
+{
+    std::lock_guard<std::mutex> lock(focusMu_);
+    ParseHotkey(c.hotkeyNext, hotkeys_[MSIN_HOTKEY_NEXT_SEAT]) || ParseHotkey(kDefaultHotkeyNext, hotkeys_[MSIN_HOTKEY_NEXT_SEAT]);
+    ParseHotkey(c.hotkeyViews, hotkeys_[MSIN_HOTKEY_VIEWS]) || ParseHotkey(kDefaultHotkeyViews, hotkeys_[MSIN_HOTKEY_VIEWS]);
+    hotkeysDirty_ = true;
+}
+
+std::map<std::string, std::pair<ULONG, std::string>> PolicyEngine::FullRoutesLocked() const
+{
+    auto routes = baseRoutes_;
+    const int f = focus_;
+    if (f > 0 && f < kMaxSeats)
+        for (int k = 0; k < 2; ++k)
+            for (auto& id : consoleInputs_[k])
+                routes[id] = focusTarget_[f][k].empty() ? std::make_pair((ULONG)MSIN_MODE_DROP, std::string())
+                                                        : std::make_pair((ULONG)MSIN_MODE_REDIRECT, focusTarget_[f][k]);
+    return routes;
+}
+
+// Makes the filter's routes exactly 'want' (devices it is not attached to are skipped).
+bool PolicyEngine::PushRoutesLocked(InputClient& client, const std::map<std::string, std::pair<ULONG, std::string>>& want, bool log)
+{
+    std::unique_ptr<MSIN_STATUS> st = client.Query();
+    if (!st) return false;
+    std::set<std::string> attached;
+    for (ULONG i = 0; i < st->DeviceCount; ++i) attached.insert(WideToUtf8Upper(st->Devices[i].InstanceId));
+    std::map<std::string, std::pair<ULONG, std::string>> current;
+    for (ULONG i = 0; i < st->RouteCount; ++i)
+        current[WideToUtf8Upper(st->Routes[i].InstanceId)] = { st->Routes[i].Mode, WideToUtf8Upper(st->Routes[i].TargetInstanceId) };
+    for (auto& [inst, r] : want) {
+        if (!attached.count(inst)) continue;
+        auto c = current.find(inst);
+        if (c != current.end() && c->second == r) continue;
+        if (client.SetRoute(inst, r.first, r.second) && log)
+            Log("Route %s -> %s %s", inst.c_str(), r.first == MSIN_MODE_DROP ? "drop" : "redirect", r.second.c_str());
+    }
+    for (auto& [inst, r] : current)
+        if (!want.count(inst) && client.ClearRoute(inst) && log) Log("Route %s cleared", inst.c_str());
+    return true;
+}
+
+std::string PolicyEngine::SetFocus(int seat)
+{
+    {
+        std::lock_guard<std::mutex> lock(focusMu_);
+        if (seat < 0 && focusSeats_.size() <= 1) return "no seat can take the keyboard and mouse yet: none has been signed in by Multiseat";
+        if (seat < 0) {
+            const auto cur = std::find(focusSeats_.begin(), focusSeats_.end(), focus_.load());
+            const size_t i = cur == focusSeats_.end() ? 0 : (size_t)(cur - focusSeats_.begin());
+            seat = focusSeats_[(i + 1) % focusSeats_.size()];
+        }
+        if (std::find(focusSeats_.begin(), focusSeats_.end(), seat) == focusSeats_.end())
+            return SeatLabel(seat) + " cannot take the keyboard and mouse: it has no session started by Multiseat";
+        if (seat == focus_) return {};
+        focus_ = seat;
+        // While the screens are hidden everything stays with the Desktop; the focus applies when
+        // they are shown again.
+        if (!viewsHidden_) {
+            if (!focusInput_.IsOpen() && !focusInput_.Open()) return "input filter: " + focusInput_.LastError();
+            PushRoutesLocked(focusInput_, FullRoutesLocked(), false);
+        }
+    }
+    Log("Keyboard and mouse now go to %s", seat == 0 ? "the Desktop" : SeatLabel(seat).c_str());
+    if (onFocus_) onFocus_();
+    return {};
+}
+
+void PolicyEngine::SetViewsHidden(int hidden)
+{
+    {
+        std::lock_guard<std::mutex> lock(focusMu_);
+        const bool want = hidden < 0 ? !viewsHidden_ : hidden != 0;
+        if (want == viewsHidden_) return;
+        viewsHidden_ = want;
+        if (focusInput_.IsOpen() || focusInput_.Open()) {
+            if (want) focusInput_.ClearRoute(""); // every keyboard and mouse: the Desktop
+            else PushRoutesLocked(focusInput_, FullRoutesLocked(), false);
+        }
+    }
+    Log("Seat screens %s", viewsHidden_ ? "hidden: every keyboard and mouse types into the Desktop" : "shown again");
+    if (onFocus_) onFocus_();
+}
+
+// Polls the input filter's hotkey counters (see input_ioctl.h) and gives it the configured
+// shortcuts.
+void PolicyEngine::HotkeyLoop()
+{
+    ULONG last[2] = {};
+    bool baseline = false;
+    ULONGLONG nextOpen = 0;
+    while (WaitForSingleObject(stop_, 50) == WAIT_TIMEOUT) {
+        std::string id[2];
+        std::string name[2];
+        bool fired[2] = {}, fromConsole = false;
+        {
+            std::lock_guard<std::mutex> lock(focusMu_);
+            if (!focusInput_.IsOpen()) {
+                if (GetTickCount64() < nextOpen) continue;
+                nextOpen = GetTickCount64() + 1000;
+                if (!focusInput_.Open()) continue;
+                baseline = false;
+                hotkeysDirty_ = true;
+            }
+            if (hotkeysDirty_) {
+                for (ULONG slot = 0; slot < 2; ++slot) {
+                    const Hotkey& h = hotkeys_[slot];
+                    if (h.Valid() && !focusInput_.SetHotkey(slot, h.key->scan, h.mods, true))
+                        Log("Shortcut %s not accepted by the input filter: %s", FormatHotkey(h).c_str(), focusInput_.LastError().c_str());
+                }
+                hotkeysDirty_ = false;
+            }
+            MSIN_HOTKEY_STATUS st{};
+            if (!focusInput_.HotkeyStatus(st)) { focusInput_.Close(); baseline = false; continue; }
+            for (int slot = 0; slot < 2; ++slot) {
+                if (baseline && st.Count[slot] != last[slot]) {
+                    fired[slot] = true;
+                    st.LastInstanceId[slot][MSIN_MAX_ID - 1] = 0;
+                    id[slot] = WideToUtf8Upper(st.LastInstanceId[slot]);
+                    name[slot] = FormatHotkey(hotkeys_[slot]);
+                }
+                last[slot] = st.Count[slot];
+            }
+            baseline = true;
+            fromConsole = fired[MSIN_HOTKEY_NEXT_SEAT] && consoleInputs_[0].count(id[MSIN_HOTKEY_NEXT_SEAT]) > 0;
+        }
+        // Show/hide the screens: from any keyboard (a seat's player can get to the Desktop too).
+        if (fired[MSIN_HOTKEY_VIEWS]) SetViewsHidden(-1);
+        if (fired[MSIN_HOTKEY_NEXT_SEAT]) {
+            // A seat's own keyboard keeps its seat; this shortcut only moves the PC's own devices.
+            if (!fromConsole) {
+                Log("%s on %s ignored: that keyboard belongs to a seat", name[0].c_str(), id[0].c_str());
+                continue;
+            }
+            const std::string err = viewsHidden_ ? std::string("the seat screens are hidden: show them first") : SetFocus(-1);
+            if (!err.empty()) {
+                Log("%s: %s", name[0].c_str(), err.c_str());
+                if (onHotkeyError_) onHotkeyError_(name[0] + ": " + err);
+            }
+        }
+    }
 }
 
 void PolicyEngine::Run()
@@ -314,7 +480,7 @@ SeatInputResult PolicyEngine::DoSeatInput(int seat, uint32_t session, DWORD pid)
         std::lock_guard<std::mutex> lock(mu_);
         cfg = config_;
     }
-    if (seat < 0 || seat >= cfg.seatCount || !cfg.seats[seat].enabled) { res.error = "seat is not enabled"; return res; }
+    if (seat <= 0 || seat >= cfg.seatCount || !cfg.seats[seat].enabled) { res.error = seat == 0 ? "the Desktop is this PC's own desktop" : "seat is not enabled"; return res; }
     if (!access.Open()) { res.error = "access filter: " + access.LastError(); return res; }
     const ULONG index = kSeatDeviceIndexBase + seat;
     const DeviceKind kinds[2] = { DeviceKind::Keyboard, DeviceKind::Mouse };
@@ -341,7 +507,7 @@ SeatInputResult PolicyEngine::DoSeatInput(int seat, uint32_t session, DWORD pid)
     // Tag the seat's devices for the new session and recreate them: the session a device belongs
     // to is fixed when its stack is added (the access filter sets DEVPKEY_Device_SessionId then).
     // Between connections the engine keeps them tagged 0, so the console never claims them.
-    Log("Seat %d input for session %lu: tagging and recreating its devices", seat + 1, (unsigned long)session);
+    Log("%s input for session %lu: tagging and recreating its devices", SeatLabel(seat).c_str(), (unsigned long)session);
     for (int k = 0; k < 2; ++k)
         if (!access.SetSessionTag(inst[k], session)) { res.error = "session tag: " + access.LastError(); return res; }
     {
@@ -378,7 +544,7 @@ SeatInputResult PolicyEngine::DoSeatInput(int seat, uint32_t session, DWORD pid)
             if (!ok) { res.error = std::string("recreating the seat's devices: ") + vinput.LastError(); return res; }
         }
     }
-    Log("Seat %d input: recreated, opening", seat + 1);
+    Log("%s input: recreated, opening", SeatLabel(seat).c_str());
     // 2. Open them from kernel mode once their stacks are up (retry while PnP starts them).
     HANDLE mine[2] = { nullptr, nullptr };
     const ULONGLONG deadline = GetTickCount64() + 10000;
@@ -386,7 +552,7 @@ SeatInputResult PolicyEngine::DoSeatInput(int seat, uint32_t session, DWORD pid)
         for (int k = 0; k < 2; ++k)
             if (!mine[k]) {
                 mine[k] = access.OpenDevice(inst[k]);
-                if (mine[k]) Log("Seat %d input: %s opened", seat + 1, k ? "mouse" : "keyboard");
+                if (mine[k]) Log("%s input: %s opened", SeatLabel(seat).c_str(), k ? "mouse" : "keyboard");
             }
         if (!mine[0] || !mine[1]) Sleep(200);
     }
@@ -411,7 +577,7 @@ SeatInputResult PolicyEngine::DoSeatInput(int seat, uint32_t session, DWORD pid)
     res.ok = true;
     res.keyboard = (uint64_t)(ULONG_PTR)dup[0];
     res.mouse = (uint64_t)(ULONG_PTR)dup[1];
-    Log("Seat %d input prepared for session %lu: keyboard %s, mouse %s", seat + 1, (unsigned long)session, inst[0].c_str(), inst[1].c_str());
+    Log("%s input prepared for session %lu: keyboard %s, mouse %s", SeatLabel(seat).c_str(), (unsigned long)session, inst[0].c_str(), inst[1].c_str());
     return res;
 }
 
@@ -472,6 +638,10 @@ void PolicyEngine::ApplyOnce()
     DriverReport rep;
     rep.configRevision = revision;
     auto seatEnabled = [&](int s) { return s >= 0 && s < cfg.seatCount && cfg.seats[s].enabled; };
+    // Seats with virtual devices and a session of their own: Seat 1-3 (index 1-3). The Desktop
+    // (index 0) is this PC's own desktop (the console): its devices are left as Windows has them.
+    auto extraSeat = [&](int s) { return s > 0 && seatEnabled(s); };
+    bool changedDevices[kMaxSeats] = {}; // created or recreated this pass: not ready for a sign-in yet
 
     // ------------------------------------------------ 1. seat virtual devices
     rep.vinputOk = vinput_.IsOpen() || vinput_.Open() == VInputState::Ready;
@@ -487,16 +657,17 @@ void PolicyEngine::ApplyOnce()
                 const MSVI_DEVICE_INFO* existing = nullptr;
                 for (auto& d : vdevs)
                     if (d.Kind == kind && d.Index == index) existing = &d;
-                if (seatEnabled(s) && !existing) {
+                if (extraSeat(s) && !existing) {
                     if (vinput_.Create(kind, index)) {
                         created = true;
-                        Log("Created seat %d virtual %s", s + 1, kind == MSVI_KIND_KEYBOARD ? "keyboard" : "mouse");
+                        changedDevices[s] = true;
+                        Log("Created %s virtual %s", SeatLabel(s).c_str(), kind == MSVI_KIND_KEYBOARD ? "keyboard" : "mouse");
                     } else {
-                        rep.notes.push_back("Seat " + std::to_string(s + 1) + ": cannot create its virtual device: " + vinput_.LastError());
+                        rep.notes.push_back(SeatLabel(s) + ": cannot create its virtual device: " + vinput_.LastError());
                     }
-                } else if (!seatEnabled(s) && existing) {
+                } else if (!extraSeat(s) && existing) {
                     vinput_.Destroy(existing->Id);
-                    Log("Removed seat %d virtual %s", s + 1, kind == MSVI_KIND_KEYBOARD ? "keyboard" : "mouse");
+                    Log("Removed %s virtual %s", SeatLabel(s).c_str(), kind == MSVI_KIND_KEYBOARD ? "keyboard" : "mouse");
                 }
             }
         }
@@ -509,21 +680,13 @@ void PolicyEngine::ApplyOnce()
     int seatSession[kMaxSeats];
     for (int s = 0; s < kMaxSeats; ++s) {
         seatSession[s] = -1;
+        // The Desktop is this PC's own desktop: the console session, whoever is signed in there.
+        if (s == 0) { seatSession[s] = (int)WTSGetActiveConsoleSessionId(); continue; }
         const std::string& account = cfg.seats[s].account;
         if (!seatEnabled(s) || account.empty()) continue;
         for (auto& si : sessions)
             if (!si.user.empty() && (EqualsI(si.user, account) || EndsWithI(si.user, "\\" + account))) seatSession[s] = (int)si.id;
     }
-    // Seats with an account nobody is signed in to: ask the server to start their session
-    // (it checks for stored credentials and the protocol provider). Once a minute at most.
-    if (seatStarter_)
-        for (int s = 0; s < kMaxSeats; ++s)
-            if (seatEnabled(s) && !cfg.seats[s].account.empty() && seatSession[s] < 0 &&
-                GetTickCount64() - lastStartAttempt_[s] > 60000) {
-                lastStartAttempt_[s] = GetTickCount64();
-                seatStarter_(s);
-            }
-
     // Session 0 is where Windows services run (e.g. ShellHWDetection opens HID
     // devices); it is never a seat, so it is always allowed. Isolation is between
     // seats' interactive sessions.
@@ -541,7 +704,7 @@ void PolicyEngine::ApplyOnce()
     int seatCollection[kMaxSeats][2]; // [seat][0 keyboard, 1 mouse] -> node
     for (int s = 0; s < kMaxSeats; ++s) {
         seatCollection[s][0] = seatCollection[s][1] = -1;
-        if (!seatEnabled(s)) continue;
+        if (!extraSeat(s)) continue;
         SeatVirtualDevices sv;
         sv.seat = (uint8_t)s;
         sv.session = seatSession[s];
@@ -564,7 +727,7 @@ void PolicyEngine::ApplyOnce()
                 // that session's input (PrepareSeatInput did it before the restart).
                 if (inputSession_[s] < 0 && seatSession[s] > 0 && current == seatSession[s]) {
                     inputSession_[s] = seatSession[s];
-                    Log("Seat %d: its devices still feed session %d; resuming", s + 1, seatSession[s]);
+                    Log("%s: its devices still feed session %d; resuming", SeatLabel(s).c_str(), seatSession[s]);
                 }
                 // Tag when nobody is signed in to the seat or its session is fed by the provider;
                 // untag when it is on the console; leave a (briefly) disconnected session alone.
@@ -576,7 +739,8 @@ void PolicyEngine::ApplyOnce()
                         if (d.Index == kSeatDeviceIndexBase + (ULONG)s && d.Kind == (ULONG)(keyboard ? MSVI_KIND_KEYBOARD : MSVI_KIND_MOUSE))
                             vinput_.Destroy(d.Id);
                     inputSession_[s] = -1;
-                    Log("Seat %d virtual %s: %s; recreating it", s + 1, keyboard ? "keyboard" : "mouse",
+                    changedDevices[s] = true;
+                    Log("%s virtual %s: %s; recreating it", SeatLabel(s).c_str(), keyboard ? "keyboard" : "mouse",
                         onConsole ? "seat is on the console, removing its session tag" : "tagging it so the console leaves it alone");
                 }
             }
@@ -586,17 +750,29 @@ void PolicyEngine::ApplyOnce()
                 const std::string& id = tree.nodes[n].instanceId;
                 policies[id] = seatMask(s) | MSAC_POLICY_INCLUDE_KERNEL; // the console's win32k must not claim it
                 owners[id] = { "", s };
-                labels[id] = "Seat " + std::to_string(s + 1) + " virtual " + (keyboard ? "keyboard" : "mouse");
+                labels[id] = SeatLabel(s) + " virtual " + (keyboard ? "keyboard" : "mouse");
                 seatVirtual.insert(id);
             }
         }
         if (sv.keyboardInstance.empty() || sv.mouseInstance.empty())
-            rep.notes.push_back("Seat " + std::to_string(s + 1) + ": virtual keyboard/mouse not present yet");
+            rep.notes.push_back(SeatLabel(s) + ": virtual keyboard/mouse not present yet");
         if (seatSession[s] < 0)
-            rep.notes.push_back("Seat " + std::to_string(s + 1) + ": nobody is signed in as '" + cfg.seats[s].account +
+            rep.notes.push_back(SeatLabel(s) + ": nobody is signed in as '" + cfg.seats[s].account +
                                 "', so no user session can open its devices");
         rep.seats.push_back(sv);
     }
+
+    // Seats with an account nobody is signed in to: ask the server to start their session
+    // (it checks for stored credentials and the protocol provider). Once a minute at most, and
+    // only once the seat's virtual keyboard and mouse are present and settled: Windows asks for
+    // them while the seat signs in, and a seat that signs in without them has no input.
+    if (seatStarter_)
+        for (int s = 1; s < kMaxSeats; ++s)
+            if (extraSeat(s) && !cfg.seats[s].account.empty() && seatSession[s] < 0 && !changedDevices[s] &&
+                seatCollection[s][0] >= 0 && seatCollection[s][1] >= 0 && GetTickCount64() - lastStartAttempt_[s] > 60000) {
+                lastStartAttempt_[s] = GetTickCount64();
+                seatStarter_(s);
+            }
 
     // ------------------------------------------------ 3. assigned devices
     const DWORD consoleSession = WTSGetActiveConsoleSessionId();
@@ -621,6 +797,7 @@ void PolicyEngine::ApplyOnce()
             const DeviceNode& node = tree.nodes[n];
             owners[node.instanceId] = { id, seat };
             labels[node.instanceId] = name;
+            if (seat == 0) continue; // the Desktop: its devices work as without Multiseat
             policies[node.instanceId] = enabled ? seatMask(seat) : 1ull; // disabled seat: services only
             const bool keyboard = node.kind == DeviceKind::Keyboard, mouse = node.kind == DeviceKind::Mouse;
             if (!keyboard && !mouse) continue;
@@ -647,6 +824,8 @@ void PolicyEngine::ApplyOnce()
         }
     }
 
+    std::set<std::string> consoleIn[2]; // the PC's own keyboard/mouse collections (KVM)
+
     // ------------------------------------------------ 3b. physical devices the filters attach to
     // The filters only take over devices that are assigned to a seat (attach_list.h). Safety:
     // the console always keeps at least one keyboard and one mouse; a seat cannot take the last.
@@ -658,13 +837,30 @@ void PolicyEngine::ApplyOnce()
             }
             return false;
         };
+        auto underTerminal = [&](int n) {
+            for (; n >= 0; n = tree.nodes[n].parent)
+                if (StartsWith(tree.nodes[n].instanceId, "TERMINPUT_BUS\\")) return true;
+            return false;
+        };
+        // KVM: the PC's own keyboards and mice (assigned to no seat) are filtered too while some
+        // other seat is enabled, so Ctrl+Alt+PageDown can move them to a seat and back.
+        bool otherSeats = false;
+        for (int s = 1; s < kMaxSeats; ++s) otherSeats |= seatEnabled(s);
         std::set<std::string> want;
         int total[2] = {}, away[2] = {};
         std::vector<std::string> awayIds[2];
         for (size_t n = 0; n < tree.nodes.size(); ++n) {
             const DeviceNode& node = tree.nodes[n];
             const int k = node.kind == DeviceKind::Keyboard ? 0 : node.kind == DeviceKind::Mouse ? 1 : -1;
-            if (k < 0 || isVirtual((int)n)) continue;
+            if (k < 0) continue;
+            // Devices assigned to seat 1 (this PC) count as the PC's own as well.
+            const auto own = owners.find(node.instanceId);
+            const bool pcOwn = own == owners.end() || (!own->second.first.empty() && own->second.second == 0);
+            if (pcOwn && !underTerminal((int)n)) {
+                consoleIn[k].insert(node.instanceId);
+                if (otherSeats && !isVirtual((int)n)) want.insert(node.instanceId);
+            }
+            if (isVirtual((int)n)) continue;
             ++total[k];
             auto o = owners.find(node.instanceId);
             if (o == owners.end() || o->second.first.empty()) continue;
@@ -689,11 +885,31 @@ void PolicyEngine::ApplyOnce()
     }
 
     for (int s : heldBack)
-        rep.notes.push_back("Seat " + std::to_string(s + 1) + " is not the console session (" + std::to_string(consoleSession) +
+        rep.notes.push_back(SeatLabel(s) + " is not the console session (" + std::to_string(consoleSession) +
                             "), and its session was not created by the Multiseat protocol provider: its keyboard/mouse "
                             "input is held back, since Windows would deliver it to the console.");
 
     // ------------------------------------------------ 4. push differences to the filters
+    // KVM focus: seats the PC's keyboard and mouse can move to have a session whose input
+    // Multiseat set up (PrepareSeatInput) and both virtual devices.
+    std::vector<int> focusSeats = { 0 };
+    for (int s = 1; s < kMaxSeats; ++s)
+        if (seatEnabled(s) && seatSession[s] > 0 && inputSession_[s] == seatSession[s] && seatCollection[s][0] >= 0 && seatCollection[s][1] >= 0)
+            focusSeats.push_back(s);
+    std::unique_lock<std::mutex> focusLock(focusMu_);
+    bool focusChanged = focusSeats != focusSeats_;
+    focusSeats_ = focusSeats;
+    for (int k = 0; k < 2; ++k) consoleInputs_[k] = consoleIn[k];
+    for (int s = 0; s < kMaxSeats; ++s)
+        for (int k = 0; k < 2; ++k) focusTarget_[s][k] = seatCollection[s][k] >= 0 ? tree.nodes[seatCollection[s][k]].instanceId : "";
+    if (std::find(focusSeats.begin(), focusSeats.end(), focus_.load()) == focusSeats.end()) {
+        Log("%s can no longer take the keyboard and mouse; back to the Desktop", SeatLabel(focus_.load()).c_str());
+        focus_ = 0;
+        focusChanged = true;
+    }
+    baseRoutes_ = routes;
+    routes = FullRoutesLocked();
+    if (viewsHidden_) routes.clear(); // screens hidden: everything types into the Desktop
     rep.inputOk = input_.Open();
     std::unique_ptr<MSIN_STATUS> in = rep.inputOk ? input_.Query() : nullptr;
     if (rep.inputOk && !in) { rep.inputOk = false; input_.Close(); } // stale handle: reopen next time
@@ -715,6 +931,8 @@ void PolicyEngine::ApplyOnce()
             if (!routes.count(inst) && input_.ClearRoute(inst)) Log("Route %s cleared", inst.c_str());
         in = input_.Query(); // counters after the changes
     }
+    focusLock.unlock();
+    if (focusChanged && onFocus_) onFocus_();
 
     rep.accessOk = access_.Open();
     std::unique_ptr<MSAC_STATUS> ac = rep.accessOk ? access_.Query() : nullptr;

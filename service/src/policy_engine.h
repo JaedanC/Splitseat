@@ -11,13 +11,17 @@
 #include <multiseat/config.h>
 #include <multiseat/driver_report.h>
 #include <multiseat/filter_clients.h>
+#include <multiseat/hotkey.h>
 #include <multiseat/vinput_client.h>
 
 #include <atomic>
 #include <functional>
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
+#include <vector>
 
 // Seat input for a session created by the protocol provider (see PrepareSeatInput).
 struct SeatInputResult {
@@ -51,6 +55,23 @@ public:
 
     static constexpr ULONG kSeatDeviceIndexBase = 91; // seat 1 -> KBD91 / MOU91
 
+    // KVM: the seat the PC's own keyboards and mice (those not assigned to a seat) feed.
+    // 0 = the Desktop. The "next seat" shortcut on one of them moves them to the next seat
+    // (detected by the input filter). SetFocus(-1) = the next one. Takes effect at once.
+    // "" or why not.
+    std::string SetFocus(int seat);
+    // Seat screens hidden: every keyboard and mouse types into the Desktop (no routes at all)
+    // until they are shown again. The "show/hide screens" shortcut toggles it from any keyboard.
+    // hidden: 0, 1, or -1 = toggle.
+    void SetViewsHidden(int hidden);
+    bool ViewsHidden() const { return viewsHidden_; }
+    int Focus() const { return focus_; }
+    std::vector<int> FocusSeats() const; // seats they can feed now (always starts with 0)
+    // Called (on any thread) when the focus or the list of seats it can move to changes.
+    void SetFocusCallback(std::function<void()> cb) { onFocus_ = std::move(cb); }
+    // Called when Ctrl+Alt+PageDown could not switch (why), so the person at the PC can be told.
+    void SetHotkeyErrorCallback(std::function<void(const std::string&)> cb) { onHotkeyError_ = std::move(cb); }
+
     // Empty the filters' list of physical devices (attach_list.h) and restart those devices,
     // so none is filtered. Called on Off and when the service starts (after a crash or a
     // restart while On, the list may still name devices).
@@ -58,6 +79,7 @@ public:
 
 private:
     void Run();
+    void HotkeyLoop();
     void ApplyOnce();
     void ResetDrivers();
     SeatInputResult DoSeatInput(int seat, uint32_t session, DWORD pid);
@@ -79,4 +101,26 @@ private:
     multiseat::VInputClient vinput_;
     multiseat::AccessClient access_;
     multiseat::InputClient input_;
+
+    // KVM focus. focusMu_ also covers pushing routes (ApplyOnce step 4), so a switch and an
+    // engine pass never undo each other.
+    mutable std::mutex focusMu_;
+    std::atomic<int> focus_{ 0 };
+    std::atomic<bool> viewsHidden_{ false };
+    // Routes from the config (assigned devices), without the KVM overlay; pushed again when the
+    // screens are shown.
+    std::map<std::string, std::pair<ULONG, std::string>> baseRoutes_;
+    std::map<std::string, std::pair<ULONG, std::string>> FullRoutesLocked() const; // base + KVM focus
+    bool PushRoutesLocked(multiseat::InputClient& in, const std::map<std::string, std::pair<ULONG, std::string>>& want, bool log);
+    // Shortcuts from the config, given to the input filter by HotkeyLoop.
+    multiseat::Hotkey hotkeys_[2]; // [MSIN_HOTKEY_NEXT_SEAT, MSIN_HOTKEY_VIEWS], under focusMu_
+    bool hotkeysDirty_ = true;
+    void TakeHotkeys(const multiseat::Config& c);
+    std::vector<int> focusSeats_{ 0 };
+    std::set<std::string> consoleInputs_[2];           // [keyboard, mouse] collections not assigned to a seat
+    std::string focusTarget_[multiseat::kMaxSeats][2]; // seat virtual keyboard/mouse collections
+    multiseat::InputClient focusInput_;
+    std::thread hotkeyThread_;
+    std::function<void()> onFocus_;
+    std::function<void(const std::string&)> onHotkeyError_;
 };
