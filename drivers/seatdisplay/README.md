@@ -135,6 +135,20 @@ ever assigned. Next: trace RdpIdd during a real RDP connection (its TMF from the
 
 ## Lessons (each cost an iteration)
 
+- **Windows 10 (19041/19045), found 2026-12-11 with KDNET on a Win10 Pro VM:**
+  - No `wudfrd.inf` on Windows 10: `Include = wudfrd.inf` leaves the device without a function
+    driver (0xe0000219). The INF names `AddService = WUDFRd` itself, as Windows 10's rdpidd.inf does.
+  - dxgkrnl `DpiFdoValidateKmdAndPnpVersionMatch` refuses to start the adapter ("A mismatch
+    between the PNP/INF version and the KMD file version ... will fail to start", DbgPrint)
+    unless the PnP DriverVer equals IndirectKmd.sys's file version or both majors are below 21
+    (`IsKnownMismatchedVersionedDriver`). IddCx then never calls EvtIddCxAdapterInitFinished,
+    IndirectKmd never enables `GUID_INDIRECT_DISPLAY_DEVICE_ARRIVAL`, termsrv (which waits for
+    that interface on Windows 10) never calls OnDriverLoad, and drops the session after 60 s
+    (PreDisconnect reason 15). The WDK's default stamp is the build's time of day, so builds
+    from 21:00 on failed. The project now stamps `10.0.<day>.<minute>`. Windows 11 skips the check.
+  - termsrv only starts third-party listeners on Enterprise editions of Windows 10 (setup.py
+    `ensure_listener`, TermService `fForceRDVHLicensing`).
+
 - INF: `UmdfExtensions = IddCx0102` whatever IddCx version the driver uses: only
   `Wdf\UMDF\IddCx\Versions\1\2 = IddCx0102` is registered; `IddCx0104` fails the bind with
   0xD000000D before DriverEntry. Models section decorated `NT$ARCH$.10.0...17134`.

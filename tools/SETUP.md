@@ -57,13 +57,15 @@ keyboard and mouse (or controller); switch on.
 **Shortcuts** (change them under Seats > Shortcuts...; they work on every keyboard):
 
 - **Ctrl+Alt+PageUp: show / hide the seat screens.** Hidden, you see the Desktop and every keyboard
-  and mouse types into it (the seats' own ones too); the seats keep running. A message at the top
-  of the screen says so, then stays as a small pill ("Seat screens hidden - Ctrl+Alt+PageUp or click
-  to show") until they are shown again; the menu bar says **Seat screens: HIDDEN** too.
-- **Ctrl+Alt+PageDown: this PC's keyboard and mouse to the next seat** (the ones not assigned to
-  a seat), and from the last one back to the Desktop. The menu bar shows who has them. A seat's
-  screen can be marked "only while this seat has the keyboard and mouse" (Displays, off by
-  default): then it appears only with them.
+  and mouse types into it (the seats' own ones too); the seats keep running. Showing them again
+  gives each keyboard and mouse back to its own seat. The menu bar says **Seat screens: HIDDEN**
+  while they are hidden.
+- **Ctrl+Alt+PageDown: every keyboard and mouse to the next stop of the cycle**: all to Seat 1,
+  all to Seat 2, ..., all to the Desktop, then back to "each to its own seat" (Assigned). The menu
+  bar shows where they are; a message on each seat screen says so at every change.
+
+Devices assigned to a seat go only to that seat (the Desktop does not get them). Devices not
+assigned anywhere stay with the Desktop.
 
 In a Hyper-V VM use a basic session (View > Enhanced Session off): an enhanced session's
 keyboard is Remote Desktop's, which the filter does not see.
@@ -173,5 +175,11 @@ another PC with Python and installed there with `python setup.py install` (no bu
 **Tested in the VM** (2026-12-11): `install` updating an install made by the old setup.ps1 (in
 place, no restart), `uninstall` (no files, services, filters, driver packages or settings left),
 a first `install` after a restart (restore point, drivers, filters, provider, service), and
-Multiseat on/off on it. Not yet tested: the administrator prompt (the VM runs it over an
-already-elevated SSH session), the test-signing on/off path, `recovery.cmd` in WinRE.
+Multiseat on/off on it. Not yet tested: `recovery.cmd` in WinRE.
+
+**Windows 10** (22H2, tested 2026-12-11 in a Win10 Pro VM): seat sign-in, seat screen and seat
+input work. Two things differ from Windows 11 and are handled for you: Remote Desktop Services
+starts the seat listener on Windows 10 Pro only with TermService's `fForceRDVHLicensing = 1`,
+which `install` sets when the listener does not come up (and uninstall removes), and the seat
+display's driver version must have a major below 21 (see `drivers/seatdisplay/README.md`).
+Updating an older install removes its seat display driver packages first.

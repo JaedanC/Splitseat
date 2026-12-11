@@ -651,12 +651,18 @@ static void SeatEdid(ULONG index, BYTE (&edid)[128])
 // wide list means the compositor's first real request (moments after a seat signs in, while its
 // desktop is starting) needs no re-plug: a re-plug then leaves the taskbar without its clock and
 // notification area. Only a size outside the list (a native view) still re-plugs.
+// At most kMaxModes: IddCxMonitorArrival fails with STATUS_NOT_SUPPORTED for a longer list (VM-
+// tested: 99 modes arrive, 110 do not; a refresh rate outside kRates, such as 64 or 170 Hz, adds
+// a rate and went over). The most likely requests come first, so the cap drops the rarest ones.
+static constexpr size_t kMaxModes = 90;
+
 static std::vector<Mode> ModesFor(const MSSD_MONITOR& want)
 {
     static const DWORD kRates[] = { 60, 75, 100, 120, 144, 165, 180, 200, 240 };
     std::vector<Mode> list;
     const DWORD hz = want.RefreshHz ? want.RefreshHz : 60;
     auto add = [&](DWORD w, DWORD h, DWORD r) {
+        if (list.size() >= kMaxModes) return;
         for (const Mode& m : list)
             if (m.w == w && m.h == h && m.hz == r) return;
         list.push_back({ w, h, r });

@@ -26,19 +26,24 @@ MultiseatSeatDisplay.dll = 1
 [DestinationDirs]
 UMDriverCopy = 13
 
+; The UMDF reflector (WUDFRd) is named here directly rather than through Include = wudfrd.inf:
+; Windows 10 has no wudfrd.inf (it came with Windows 11), and without it the device gets no
+; function driver (0xe0000219), so a seat never gets a screen. This form works on both.
 [SeatDisplay_Install.NT]
 CopyFiles = UMDriverCopy
-Include   = wudfrd.inf
-Needs     = WUDFRD.NT
 
 [SeatDisplay_Install.NT.hw]
 AddReg  = SeatDisplay_HardwareDeviceSettings
-Include = wudfrd.inf
-Needs   = WUDFRD.NT.HW
 
 [SeatDisplay_Install.NT.Services]
-Include = wudfrd.inf
-Needs   = WUDFRD.NT.Services
+AddService = WUDFRd, 0x000001fa, WUDFRD_ServiceInstall
+
+[WUDFRD_ServiceInstall]
+DisplayName   = %WudfRdDisplayName%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %12%\WUDFRd.sys
 
 [SeatDisplay_Install.NT.Wdf]
 UmdfService                = MultiseatSeatDisplay, SeatDisplay_Install
@@ -64,4 +69,5 @@ HKR,, Security, , "D:P(A;;GA;;;WD)"
 ManufacturerName = "Multiseat"
 DiskName         = "Multiseat seat display installation disk"
 DeviceName       = "Multiseat seat display"
+WudfRdDisplayName = "Windows Driver Foundation - User-mode Driver Framework Reflector"
 REG_MULTI_SZ     = 0x00010000

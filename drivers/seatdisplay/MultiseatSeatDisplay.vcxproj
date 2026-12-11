@@ -64,8 +64,16 @@
     </DriverSign>
     <!-- DriverVer date in UTC: inf2cat rejects a date after today's UTC date, which the local date
          is for part of every day east of Greenwich ("postdated DriverVer", 22.9.7). -->
+    <!-- DriverVer version: major 10, never the default time-of-day stamp (hour.minute.second.ms).
+         Windows 10's dxgkrnl (DpiFdoValidateKmdAndPnpVersionMatch) refuses to start a display
+         adapter whose driver version differs from the kernel display driver's file version
+         (IndirectKmd.sys, 10.0.19041.x) unless both majors are below 21
+         (IsKnownMismatchedVersionedDriver): a build stamped from 21:00 on (22.6.50.112) left
+         the seat display unstarted, no screen and the seat dropped after 60 s. Windows 11
+         skips the check. Windows' own RdpIdd uses 10.0.<build>.<rev>. -->
     <Inf>
       <DateStamp>$([System.DateTime]::UtcNow.ToString("MM/dd/yyyy"))</DateStamp>
+      <TimeStamp>10.0.$([System.DateTime]::UtcNow.DayOfYear).$([MSBuild]::Add($([MSBuild]::Multiply($([System.DateTime]::UtcNow.Hour), 60)), $([System.DateTime]::UtcNow.Minute)))</TimeStamp>
     </Inf>
   </ItemDefinitionGroup>
   <ItemGroup>

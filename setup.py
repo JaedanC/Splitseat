@@ -65,12 +65,23 @@ class SetupError(RuntimeError):
 # ------------------------------------------------------------------ output
 
 os.system("")  # VT colours in the classic console
-def say(t=""): print(t, flush=True)
-def good(t): print(f"  \x1b[32m[ok]\x1b[0m   {t}", flush=True)
-def need(t): print(f"  \x1b[33m[need]\x1b[0m {t}", flush=True)
-def bad(t): print(f"  \x1b[31m[stop]\x1b[0m {t}", flush=True)
-def info(t): print(f"  \x1b[36m[info]\x1b[0m {t}", flush=True)
-def step(t): print(f"-> {t}", flush=True)
+# In the distributable folder (build.py --dist) people double-click Install.cmd etc.: name those.
+_LAUNCHERS = {"python setup.py install": "Install.cmd", "python setup.py uninstall": "Uninstall.cmd",
+              "python setup.py check": "Check.cmd"} if (HERE / "Install.cmd").exists() else {}
+
+
+def _t(t: str) -> str:
+    for k, v in _LAUNCHERS.items():
+        t = t.replace(k, v)
+    return t
+
+
+def say(t=""): print(_t(t), flush=True)
+def good(t): print(f"  \x1b[32m[ok]\x1b[0m   {_t(t)}", flush=True)
+def need(t): print(f"  \x1b[33m[need]\x1b[0m {_t(t)}", flush=True)
+def bad(t): print(f"  \x1b[31m[stop]\x1b[0m {_t(t)}", flush=True)
+def info(t): print(f"  \x1b[36m[info]\x1b[0m {_t(t)}", flush=True)
+def step(t): print(f"-> {_t(t)}", flush=True)
 
 
 def confirm(args, question: str) -> None:
@@ -228,6 +239,42 @@ def save_reg_value(path: str, name: str) -> None:
 def set_reg_value(path: str, name: str, value, typ=winreg.REG_DWORD) -> None:
     save_reg_value(path, name)
     reg_set(path, name, value, typ)
+
+
+TERMSERVICE_KEY = r"HKLM:\SYSTEM\CurrentControlSet\Services\TermService"
+
+
+def listener_started(wait: float = 10.0) -> bool:
+    """True once Remote Desktop Services lists the Multiseat listener (qwinsta: 'multiseat ... Listen')."""
+    end = time.time() + wait
+    while True:
+        out = run(["qwinsta"], check=False).stdout or ""
+        if re.search(r"^\s*multiseat\s+\d+\s+Listen", out, re.I | re.M):
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(1)
+
+
+def ensure_listener() -> None:
+    """Remote Desktop Services starts a third-party session provider only on some editions:
+    Windows 10 allows it on Enterprise (and LTSC/IoT) only, Windows 11 adds Pro, neither has
+    Education (termsrv's CRemoteConnectionManager::IsAllowNonRDPStack). Anywhere else it skips
+    the Multiseat listener without a word, and a seat never signs in. termsrv also starts such
+    a listener when TermService's fForceRDVHLicensing = 1 (meant for virtual desktop VMs; it
+    also points termsrv's licence policy at tssrvlic.dll, which made no difference to seat
+    sign-in on Windows 10 Pro 22H2), so it is set only where it is needed. Uninstall removes it."""
+    if listener_started():
+        return
+    info("Remote Desktop Services did not start the seat listener on this edition of Windows; "
+         "enabling it (TermService fForceRDVHLicensing = 1)")
+    set_reg_value(TERMSERVICE_KEY, "fForceRDVHLicensing", 1)
+    ps("Restart-Service TermService -Force", check=False)
+    if listener_started():
+        good("seat listener started")
+    else:
+        need("Remote Desktop Services still did not start the seat listener: seats cannot sign in. "
+             "Restart Windows and run Check.cmd; if it persists, send C:\\ProgramData\\Multiseat\\logs.")
 
 
 def restore_reg_value(e: dict) -> None:
@@ -518,6 +565,30 @@ def add_driver_packages(install_cmd) -> None:
             add_journal({"kind": "driver-package", "oem": oem})
 
 
+SEAT_DISPLAY_IDS = r"SWD\REMOTEDISPLAYENUM\MULTISEATSEATDISPLAY*"
+
+
+def forget_seat_displays() -> None:
+    """Before an update: removes the old seat display packages and the devices they were set up
+    for, so the next seat session installs the new one. PnP otherwise keeps an older package:
+    it picks the later DriverVer date, then the higher version, and builds before 2026-12-12 were
+    stamped with the time of day (22.6.50.112 beats 10.0.x on the same day), which Windows 10
+    refuses to start. Each seat session leaves its own device (...&SessionId_N), and a session
+    with that ID again reuses the driver it was set up with. Multiseat is off now; a seat
+    session that is still signing out keeps its device for a few seconds."""
+    query = f"Get-PnpDevice | Where-Object {{ $_.InstanceId -like '{SEAT_DISPLAY_IDS}' }}"
+    for _ in range(30):
+        if ps(f"@({query} | Where-Object Present).Count", check=False).strip() in ("", "0"):
+            break  # none present
+        time.sleep(1)
+    for dev in ps(f"{query} | Where-Object {{ -not $_.Present }} | ForEach-Object InstanceId", check=False).splitlines():
+        if dev.strip():
+            run(["pnputil", "/remove-device", dev.strip()], check=False)
+    for oem, orig in driver_packages():
+        if orig.lower() == "multiseatseatdisplay.inf":
+            run(["pnputil", "/delete-driver", oem, "/force"], check=False)
+
+
 def pnputil_install(inf: Path) -> bool:
     """True if Windows wants a restart for it."""
     r = run(["pnputil", "/add-driver", str(inf), "/install"], check=False)
@@ -617,6 +688,7 @@ def first_install(args, pkg: Path) -> None:
     set_reg_value(RDP_TCP, "fEnableWinStation", 0)
     ps("Start-Service TermService")
     add_journal({"kind": "restart-termservice"})
+    ensure_listener()
 
     step("Multiseat service")
     add_journal({"kind": "service"})
@@ -649,9 +721,11 @@ def update(args, pkg: Path) -> None:
         later = copy_programs(pkg)
     finally:
         ps("Start-Service TermService", check=False)
+    ensure_listener()
     step("Drivers")
     trust_certificate(INSTALL_DIR / "drivers" / "MultiseatVInput.cer")
     restart = False
+    forget_seat_displays()
     for name in FILTER_SERVICES:
         if not replace_file(INSTALL_DIR / "drivers" / f"{name}.sys", WINDIR / "System32" / "drivers" / f"{name}.sys"):
             later.append(f"{name}.sys")

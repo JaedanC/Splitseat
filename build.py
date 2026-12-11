@@ -5,6 +5,7 @@
     python build.py --run         ...then start the frontend
     python build.py --sln         Visual Studio solution build/vs/Multiseat.slnx (Debug + Release), opened in VS
     python build.py --vm          build the drivers in the test VM even if this PC has the WDK
+    python build.py --dist        ...and zip build/package into build/Multiseat-Win11-<date>.zip and -Win10- (same contents) to hand out
 
 Programs: finds Visual Studio with vswhere, loads its x64 developer environment and runs the
 CMake preset with the CMake + Ninja that come with VS. compile_commands.json is copied to the
@@ -184,8 +185,9 @@ def build_drivers(force_vm: bool = False) -> Path:
 
 # ------------------------------------------------------------------ package
 
-def make_package(bin_dir: Path, driver_dir: Path) -> Path:
+def make_package(bin_dir: Path, driver_dir: Path, dest: Path = PACKAGE) -> Path:
     """build/package: what setup.py installs (it can also be copied to another PC)."""
+    PACKAGE = dest
     if PACKAGE.exists():
         shutil.rmtree(PACKAGE)
     (PACKAGE / "bin").mkdir(parents=True)
@@ -200,6 +202,10 @@ def make_package(bin_dir: Path, driver_dir: Path) -> Path:
         shutil.copy2(src, dst)
     shutil.copy2(ROOT / "setup.py", PACKAGE / "setup.py")
     shutil.copy2(ROOT / "tools" / "SETUP.md", PACKAGE / "SETUP.md")
+    # Double-click scripts and the README for people who get the package without the repo.
+    for f in sorted((ROOT / "tools" / "dist").iterdir()):
+        text = "\r\n".join(f.read_text(encoding="utf-8").splitlines()) + "\r\n"  # cmd.exe needs CRLF
+        (PACKAGE / f.name).write_bytes(text.encode("utf-8"))
     lines = []
     for p in sorted(PACKAGE.rglob("*")):
         if p.is_file():
@@ -207,6 +213,24 @@ def make_package(bin_dir: Path, driver_dir: Path) -> Path:
     (PACKAGE / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="ascii")
     say(f"Package: {PACKAGE}")
     return PACKAGE
+
+
+def make_dist(package: Path) -> list:
+    """build/Multiseat-Win11-<date>.zip and Multiseat-Win10-<date>.zip: a package as one file to
+    hand to someone (no build tools needed). The contents are the same (setup.py handles what
+    differs on Windows 10 itself); the names just tell people which one is for their PC."""
+    import datetime
+    import zipfile
+    outs = []
+    for name in ("Win11", "Win10"):
+        out = ROOT / "build" / f"Multiseat-{name}-{datetime.date.today():%Y%m%d}.zip"
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for p in sorted(package.rglob("*")):
+                if p.is_file() and p.suffix != ".ini":  # not a frontend's settings from a test run
+                    z.write(p, Path("Multiseat") / p.relative_to(package))
+        say(f"Distributable: {out} (unzip, then README.txt)")
+        outs.append(out)
+    return outs
 
 
 def build_all(force_vm: bool = False) -> Path:
@@ -223,6 +247,7 @@ def main(argv=None) -> int:
     ap.add_argument("--sln", action="store_true", help="Visual Studio solution (Debug + Release), opened in VS")
     ap.add_argument("--no-open", action="store_true", help="with --sln: do not open VS")
     ap.add_argument("--vm", action="store_true", help="build the drivers in the test VM even with a local WDK")
+    ap.add_argument("--dist", action="store_true", help="also zip the package: build/Multiseat-Win11/Win10-<date>.zip")
     a = ap.parse_args(argv)
     try:
         if a.sln:
@@ -231,7 +256,10 @@ def main(argv=None) -> int:
         if a.debug:
             bin_dir = build_programs("debug")
         else:
-            build_all(a.vm)
+            if a.dist:  # staged separately: build/package may be in use (a running frontend)
+                make_dist(make_package(build_programs("release"), build_drivers(a.vm), ROOT / "build" / "dist" / "Multiseat"))
+            else:
+                build_all(a.vm)
             bin_dir = ROOT / "build" / "release" / "bin"
             say("")
             say("Install or update this PC: python setup.py install")
