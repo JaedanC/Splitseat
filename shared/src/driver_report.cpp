@@ -30,6 +30,14 @@ void DriverReport::Write(Writer& w) const
     for (int32_t s : steamSessions) w.u32((uint32_t)s);
     w.str(steamOwner);
     w.str(steamError);
+    w.u32((uint32_t)seatAudio.size());
+    for (auto& a : seatAudio) {
+        w.u8(a.seat); w.u32(a.session);
+        w.str(a.output); w.str(a.state); w.str(a.format); w.str(a.error);
+        w.u64(a.blocks); w.u32(a.droppedMs);
+    }
+    w.u32((uint32_t)seatOutputs.size());
+    for (auto& o : seatOutputs) { w.u8(o.seat); w.str(o.name); }
 }
 
 bool DriverReport::Read(Reader& r)
@@ -60,6 +68,14 @@ bool DriverReport::Read(Reader& r)
     for (auto& s : steamSessions) s = (int32_t)r.u32();
     steamOwner = r.str();
     steamError = r.str();
+    seatAudio.resize(r.count(64));
+    for (auto& a : seatAudio) {
+        a.seat = r.u8(); a.session = r.u32();
+        a.output = r.str(); a.state = r.str(); a.format = r.str(); a.error = r.str();
+        a.blocks = r.u64(); a.droppedMs = r.u32();
+    }
+    seatOutputs.resize(r.count(64));
+    for (auto& o : seatOutputs) { o.seat = r.u8(); o.name = r.str(); }
     return r.good();
 }
 

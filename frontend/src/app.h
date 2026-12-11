@@ -287,6 +287,8 @@ private:
     int toastHidden_ = -1;                  // last hidden state the ImGui toast saw
     double toastAt_ = -100;
     ScreenNotice notice_;
+    std::string defaultOutput_;             // Windows' default playback device (shared by every seat for now)
+    double nextOutputCheck_ = 0;
     // Notices on the seat screens (view_notice.h): where the keyboards and mice go after a KVM
     // switch, and the shortcuts when the screens appear.
     void UpdateViewNotices(double now);

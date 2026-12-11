@@ -25,10 +25,13 @@
 #include <multiseat/strings.h>
 #include <multiseat/wire.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
 
 // {2D3F3AB7-54D6-4DE8-AD1B-A10A5D0753BA}
 static const CLSID CLSID_MultiseatProtocolManager = { 0x2d3f3ab7, 0x54d6, 0x4de8, { 0xad, 0x1b, 0xa1, 0x0a, 0x5d, 0x07, 0x53, 0xba } };
@@ -106,6 +109,13 @@ static DWORD RegDword(const wchar_t* value, DWORD def)
     DWORD v = def, size = sizeof(v);
     RegGetValueW(HKEY_LOCAL_MACHINE, kWinStationKey, value, RRF_RT_DWORD, nullptr, &v, &size);
     return v;
+}
+
+// Each seat its own sound device (Remote Desktop audio, played by the service on the seat's
+// output). Knob SeatAudio on the WinStation key: 1 = on, 0 = seats play on this PC's devices.
+static bool SeatAudioEnabled()
+{
+    return RegDword(L"SeatAudio", 0) != 0;
 }
 
 // termsrv checks access against the listener's security descriptor (an empty one fails
@@ -364,6 +374,12 @@ public:
         // desktop composition are "enable" bits, so 0 means no ClearType/anti-aliased text in
         // the seat's session. The seat's screen is local, so leave everything on.
         d->PerformanceFlags = 0x00000080 /* TS_PERF_ENABLE_FONT_SMOOTHING */ | 0x00000100 /* TS_PERF_ENABLE_DESKTOP_COMPOSITION */;
+        // Seat audio (SeatAudio, see SeatAudioEnabled): Remote Desktop audio redirection. The
+        // session gets its own "Remote Audio" device (rdpendp.dll, WTS_QUERY_AUDIOENUM_DLL) whose
+        // sound comes to us over an audio channel (CreateVirtualChannel), and the service plays
+        // it on the seat's own output. Off: "leave audio at the remote computer", the seat plays
+        // on this PC's devices and shares Windows' one default output with every other seat.
+        d->fRemoteConsoleAudio = SeatAudioEnabled() ? FALSE : TRUE;
         d->ColorDepth = 32;              // WRDS uses bits per pixel here
         d->HRes = (USHORT)RegDword(L"SpikeSeatWidth", 1920);
         d->VRes = (USHORT)RegDword(L"SpikeSeatHeight", 1080);
@@ -590,8 +606,157 @@ public:
     STDMETHODIMP CreateVirtualChannel(CHAR* name, BOOL isStatic, ULONG prio, ULONG_PTR* ch) override
     {
         *ch = 0;
+        // Device redirection (RDPDR): the session's redirector (umrdp.dll, CDrNotify::NotifyConnect)
+        // opens it first and stops if it cannot, before it opens the audio channel. Accept it and
+        // ignore what comes (nothing is redirected: no drives, printers...).
+        if (name && SeatAudioEnabled() && _stricmp(name, "RDPDR") == 0) {
+            HANDLE ours = OpenSinkChannel();
+            if (ours) {
+                *ch = (ULONG_PTR)ours;
+                Log("#%lu CreateVirtualChannel(%s, static=%d, priority %lu) -> accepted, ignored (lets the audio channel open)", n_, name, isStatic, prio);
+                return S_OK;
+            }
+        }
+        if (name && SeatAudioEnabled() && IsAudioChannel(name)) {
+            // On a thread of its own: termsrv asks for dynamic channels while impersonating the
+            // session's user, who may not open the service's process to hand it the channel.
+            HANDLE ours = nullptr;
+            std::thread([&] { ours = OpenSeatAudioChannel(name, isStatic != FALSE); }).join();
+            if (ours) {
+                *ch = (ULONG_PTR)ours;
+                Log("#%lu CreateVirtualChannel(%s, static=%d, priority %lu) -> seat audio channel %s", n_, name, isStatic, prio,
+                    HandleInfo((HANDLE_PTR)ours).c_str());
+                return S_OK;
+            }
+        }
         Log("#%lu CreateVirtualChannel(%s, static=%d, priority %lu) -> E_NOTIMPL", n_, name ? name : "(null)", isStatic, prio);
         return E_NOTIMPL;
+    }
+
+    // Remote Desktop audio output: the dynamic channels (MS-RDPEA over DVC) and the static one.
+    static bool IsAudioChannel(const char* name)
+    {
+        return _stricmp(name, "AUDIO_PLAYBACK_DVC") == 0 || _stricmp(name, "AUDIO_PLAYBACK_LOSSY_DVC") == 0 || _stricmp(name, "rdpsnd") == 0;
+    }
+
+    // The client side of device redirection (MS-RDPEFS), as little as there is: announce, name,
+    // general capabilities, no devices. The session's redirector starts its audio output only once
+    // this handshake is done. Runs until the session closes the channel.
+    static void RdpdrClient(HANDLE h)
+    {
+        constexpr uint16_t CORE = 0x4472, SERVER_ANNOUNCE = 0x496E, CLIENTID_CONFIRM = 0x4343, CLIENT_NAME = 0x434E,
+                           SERVER_CAPABILITY = 0x5350, CLIENT_CAPABILITY = 0x4350, DEVICELIST_ANNOUNCE = 0x4441;
+        auto put16 = [](std::string& s, uint16_t v) { s.push_back((char)(v & 0xFF)); s.push_back((char)(v >> 8)); };
+        auto put32 = [&](std::string& s, uint32_t v) { put16(s, (uint16_t)v); put16(s, (uint16_t)(v >> 16)); };
+        auto send = [&](const std::string& s) {
+            DWORD wrote = 0;
+            WriteFile(h, s.data(), (DWORD)s.size(), &wrote, nullptr);
+        };
+        unsigned char buf[8192];
+        DWORD got = 0;
+        uint32_t clientId = 0;
+        for (;;) {
+            const BOOL ok = ReadFile(h, buf, sizeof(buf), &got, nullptr);
+            if (!ok && GetLastError() != ERROR_MORE_DATA) break;
+            if (got < 4) continue;
+            const uint16_t component = (uint16_t)(buf[0] | (buf[1] << 8)), packet = (uint16_t)(buf[2] | (buf[3] << 8));
+            if (component != CORE) continue;
+            std::string out;
+            if (packet == SERVER_ANNOUNCE && got >= 12) {
+                clientId = (uint32_t)buf[8] | ((uint32_t)buf[9] << 8) | ((uint32_t)buf[10] << 16) | ((uint32_t)buf[11] << 24);
+                put16(out, CORE); put16(out, CLIENTID_CONFIRM); put16(out, 1); put16(out, 0x000C); put32(out, clientId);
+                send(out);
+                static const wchar_t kClientName[] = L"MULTISEAT";
+                std::string name;
+                put16(name, CORE); put16(name, CLIENT_NAME); put32(name, 1 /* Unicode */); put32(name, 0); put32(name, sizeof(kClientName));
+                name.append((const char*)kClientName, sizeof(kClientName));
+                send(name);
+                Log("  device redirection: announce answered (client %lu)", clientId);
+            } else if (packet == SERVER_CAPABILITY) {
+                put16(out, CORE); put16(out, CLIENT_CAPABILITY); put16(out, 1); put16(out, 0);
+                put16(out, 1 /* CAP_GENERAL_TYPE */); put16(out, 44); put32(out, 2 /* GENERAL_CAPABILITY_VERSION_02 */);
+                put32(out, 0); put32(out, 0);             // osType, osVersion
+                put16(out, 1); put16(out, 0x000C);       // protocol 1.12
+                put32(out, 0x0000FFFF); put32(out, 0);   // ioCode1, ioCode2
+                put32(out, 0x7);                         // extendedPDU: device remove, display name, user logged on
+                put32(out, 0); put32(out, 0); put32(out, 0);
+                send(out);
+                Log("  device redirection: capabilities answered");
+            } else if (packet == CLIENTID_CONFIRM) {
+                put16(out, CORE); put16(out, DEVICELIST_ANNOUNCE); put32(out, 0); // no devices
+                send(out);
+                Log("  device redirection: ready (no devices)");
+            }
+        }
+        Log("  device redirection channel closed (error %lu)", GetLastError());
+    }
+
+    // A channel only Multiseat's minimal device-redirection client answers (RDPDR).
+    HANDLE OpenSinkChannel()
+    {
+        static std::atomic<ULONG> counter{ 0 };
+        wchar_t name[96];
+        swprintf_s(name, LR"(\\.\pipe\multiseat.sink.%lu.%lu)", GetCurrentProcessId(), ++counter);
+        HANDLE server = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 64 * 1024, 64 * 1024, 0,
+                                         nullptr);
+        if (server == INVALID_HANDLE_VALUE) return nullptr;
+        HANDLE client = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (client == INVALID_HANDLE_VALUE) { CloseHandle(server); return nullptr; }
+        DWORD mode = PIPE_READMODE_MESSAGE;
+        SetNamedPipeHandleState(client, &mode, nullptr, nullptr);
+        HANDLE t = CreateThread(nullptr, 0, [](void* p) -> DWORD {
+            HANDLE h = (HANDLE)p;
+            RdpdrClient(h);
+            CloseHandle(h);
+            return 0;
+        }, server, 0, nullptr);
+        if (!t) { CloseHandle(server); CloseHandle(client); return nullptr; }
+        CloseHandle(t);
+        return client;
+    }
+
+    // A pipe for the channel: termsrv gets our end (it hands it to the session's redirector,
+    // umrdp, which sends the seat's sound on it), the service opens the other end by name.
+    // Message mode keeps the audio PDUs whole. Returns termsrv's end, or null.
+    HANDLE OpenSeatAudioChannel(const char* channel, bool isStatic)
+    {
+        // The service creates the pipe and keeps its server end; we open the client end and
+        // termsrv gets that, exactly like Remote Desktop's own TSVCPIPE channel pipes.
+        DWORD err = 0;
+        auto svc = multiseat::PipeChannel::Connect(multiseat::kServicePipeName, &err);
+        std::string pipeName;
+        if (svc) {
+            multiseat::Writer hello(multiseat::MsgType::Hello);
+            hello.u32(multiseat::kProtocolVersion);
+            hello.u8((uint8_t)multiseat::ClientRole::Provider);
+            hello.str("termsrv protocol provider");
+            multiseat::Writer w(multiseat::MsgType::SeatAudioChannel);
+            w.u8((uint8_t)std::max(Seat(), 0));
+            w.u32(session_);
+            w.str(std::string(channel) + (isStatic ? " (static)" : ""));
+            std::string reply;
+            if (svc->Write(hello.data()) && svc->Write(w.data())) {
+                while (svc->Read(reply, nullptr, 3000)) {
+                    multiseat::Reader r(reply);
+                    if (r.type() == multiseat::MsgType::Ack) { pipeName = r.str(); break; }
+                    if (r.type() == multiseat::MsgType::Error) { Log("#%lu   seat audio: service: %s", n_, r.str().c_str()); break; }
+                }
+            }
+            err = GetLastError();
+        }
+        if (pipeName.empty()) {
+            Log("#%lu   seat audio: MultiseatService did not take the channel (error %lu)", n_, err);
+            return nullptr;
+        }
+        HANDLE ours = CreateFileW(Wide(pipeName).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (ours == INVALID_HANDLE_VALUE) {
+            Log("#%lu   seat audio: cannot open %s: error %lu", n_, pipeName.c_str(), GetLastError());
+            return nullptr;
+        }
+        DWORD mode = PIPE_READMODE_MESSAGE;
+        SetNamedPipeHandleState(ours, &mode, nullptr, nullptr);
+        return ours;
     }
     STDMETHODIMP QueryProperty(GUID type, ULONG in, ULONG out, PWRDS_PROPERTY_VALUE, PWRDS_PROPERTY_VALUE values) override
     {
@@ -610,6 +775,20 @@ public:
                 Log("#%lu QueryProperty(%s) -> ulong 0", n_, GuidText(type).c_str());
                 return S_OK;
             }
+        // Seat audio: the session's audio endpoint is Remote Desktop's own (see GetClientData).
+        // [string, size_is(size)] in the IDL: size in characters, the caller frees the string.
+        if (IsEqualGUID(type, WTS_QUERY_AUDIOENUM_DLL) && out >= 1 && values && SeatAudioEnabled()) {
+            static const wchar_t kDll[] = L"rdpendp.dll";
+            auto* s = (WCHAR*)CoTaskMemAlloc(sizeof(kDll));
+            if (s) {
+                memcpy(s, kDll, sizeof(kDll));
+                values[0].Type = WTS_VALUE_TYPE_STRING;
+                values[0].u.strVal.size = ARRAYSIZE(kDll);
+                values[0].u.strVal.pstrVal = s;
+                Log("#%lu QueryProperty(WTS_QUERY_AUDIOENUM_DLL) -> 'rdpendp.dll'", n_);
+                return S_OK;
+            }
+        }
         Log("#%lu QueryProperty(%s, in %lu, out %lu) -> E_NOTIMPL", n_, GuidText(type).c_str(), in, out);
         return E_NOTIMPL;
     }
@@ -1063,7 +1242,68 @@ public:
         const HRESULT hr = inner_->CreateVirtualChannel(name, isStatic, prio, ch);
         Log("[rdp] #%lu CreateVirtualChannel(%s, static %d, prio %lu) -> 0x%08lx: %s", n_, name ? name : "", isStatic, prio, hr,
             SUCCEEDED(hr) ? HandleInfo(*ch).c_str() : "-");
+        // SpikeRelayLog=1: put a logging relay between RDP's channel pipe and the session for the
+        // device redirection and audio channels, to see the bytes both ways.
+        if (SUCCEEDED(hr) && name && RegDword(L"SpikeRelayLog", 0) &&
+            (_stricmp(name, "RDPDR") == 0 || _stricmp(name, "AUDIO_PLAYBACK_DVC") == 0 || _stricmp(name, "AUDIO_PLAYBACK_LOSSY_DVC") == 0 ||
+             _stricmp(name, "RDPSND") == 0)) {
+            HANDLE relayed = Relay((HANDLE)*ch, name);
+            if (relayed) *ch = (ULONG_PTR)relayed;
+        }
         return hr;
+    }
+
+    // Returns a new handle for the session; a thread pair copies between it and RDP's handle,
+    // logging the first messages of each direction.
+    static HANDLE Relay(HANDLE rdp, const char* channel)
+    {
+        // Named like Remote Desktop's own channel pipes (TSVCPIPE-<guid>): the session's audio
+        // path may only accept those.
+        GUID g;
+        CoCreateGuid(&g);
+        wchar_t pname[96];
+        swprintf_s(pname, LR"(\\.\pipe\TSVCPIPE-%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x)", g.Data1, g.Data2, g.Data3, g.Data4[0], g.Data4[1],
+                   g.Data4[2], g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
+        HANDLE server = CreateNamedPipeW(pname, PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, nullptr);
+        if (server == INVALID_HANDLE_VALUE) return nullptr;
+        HANDLE client = CreateFileW(pname, GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+        if (client == INVALID_HANDLE_VALUE) { CloseHandle(server); return nullptr; }
+        DWORD mode = PIPE_READMODE_MESSAGE;
+        SetNamedPipeHandleState(client, &mode, nullptr, nullptr);
+        struct Dir { HANDLE from, to; std::string label; };
+        auto pump = [](Dir d) {
+            std::vector<unsigned char> buf(256 * 1024);
+            HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr), wev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            int logged = 0;
+            for (;;) {
+                OVERLAPPED ov{};
+                ov.hEvent = ev;
+                ResetEvent(ev);
+                DWORD got = 0;
+                BOOL ok = ReadFile(d.from, buf.data(), (DWORD)buf.size(), &got, &ov);
+                if (!ok && GetLastError() == ERROR_IO_PENDING) ok = GetOverlappedResult(d.from, &ov, &got, TRUE);
+                if (!ok && GetLastError() != ERROR_MORE_DATA) { Log("[relay] %s: closed (%lu)", d.label.c_str(), GetLastError()); break; }
+                if (logged < 12) {
+                    ++logged;
+                    char hex[200] = {};
+                    for (DWORD i = 0; i < got && i < 48; ++i) snprintf(hex + i * 3, 4, "%02x ", buf[i]);
+                    Log("[relay] %s: %lu bytes: %s", d.label.c_str(), got, hex);
+                }
+                OVERLAPPED wo{};
+                wo.hEvent = wev;
+                ResetEvent(wev);
+                DWORD wrote = 0;
+                BOOL wok = WriteFile(d.to, buf.data(), got, &wrote, &wo);
+                if (!wok && GetLastError() == ERROR_IO_PENDING) wok = GetOverlappedResult(d.to, &wo, &wrote, TRUE);
+                if (!wok) { Log("[relay] %s: write failed (%lu)", d.label.c_str(), GetLastError()); break; }
+            }
+            CloseHandle(ev);
+            CloseHandle(wev);
+        };
+        std::thread(pump, Dir{ server, rdp, std::string(channel) + " session->rdp" }).detach();
+        std::thread(pump, Dir{ rdp, server, std::string(channel) + " rdp->session" }).detach();
+        return client;
     }
     STDMETHODIMP QueryProperty(GUID type, ULONG in, ULONG out, PWRDS_PROPERTY_VALUE pin, PWRDS_PROPERTY_VALUE pout) override
     {

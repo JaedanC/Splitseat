@@ -2,6 +2,7 @@
 #include "probes.h"
 
 #include <mmdeviceapi.h>
+#include <functiondiscoverykeys_devpkey.h>
 #include <audioclient.h>
 #include <algorithm>
 #include <cmath>
@@ -186,6 +187,27 @@ std::string LastError()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_lastError;
+}
+
+std::string DefaultOutputName()
+{
+    std::string out;
+    IMMDeviceEnumerator* en = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en)))) return out;
+    IMMDevice* dev = nullptr;
+    if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eMultimedia, &dev))) {
+        IPropertyStore* props = nullptr;
+        if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props))) {
+            PROPVARIANT v;
+            PropVariantInit(&v);
+            if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &v)) && v.vt == VT_LPWSTR) out = Utf8(v.pwszVal);
+            PropVariantClear(&v);
+            props->Release();
+        }
+        dev->Release();
+    }
+    en->Release();
+    return out;
 }
 
 } // namespace audio

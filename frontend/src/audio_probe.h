@@ -17,4 +17,8 @@ bool IsPlaying(const std::string& instanceId);
 // Last failure (endpoint missing, in exclusive use, unsupported format...), "" if none.
 std::string LastError();
 
+// Windows' default playback device ("Speakers (Realtek(R) Audio)"), "" if none. One setting
+// for the whole PC: every seat that plays on this PC's devices shares it.
+std::string DefaultOutputName();
+
 } // namespace audio

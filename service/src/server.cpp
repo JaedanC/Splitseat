@@ -9,7 +9,9 @@
 #include "probes.h"
 
 #include <algorithm>
+#include <atomic>
 #include <lm.h>
+#include <sddl.h>
 #include <multiseat/driver_report.h>
 #include <multiseat/strings.h>
 #include <thread>
@@ -474,6 +476,43 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         if (!res.ok) return fail(res.error);
         w.u8(1); w.u64(res.keyboard); w.u64(res.mouse); w.str("");
         SendTo(c, w.data());
+        return true;
+    }
+    case MsgType::SeatAudioChannel: {
+        const int seat = r.u8();
+        const uint32_t session = r.u32();
+        const std::string channel = r.str();
+        if (!r.good() || c->role != ClientRole::Provider || c->pid != TermServicePid()) {
+            Log("Seat audio channel from pid %lu refused", c->pid);
+            return false;
+        }
+        std::string error;
+        HANDLE pipe = INVALID_HANDLE_VALUE;
+        static std::atomic<unsigned> counter{ 0 };
+        const std::string pipeName = std::string(R"(\\.\pipe\multiseat.audio.)") + std::to_string(session) + "." + std::to_string(++counter);
+        if (!engine_ || seat < 1 || seat >= kMaxSeats) {
+            error = engine_ ? "not a seat" : "Multiseat is off";
+        } else {
+            // Like Remote Desktop's own channel pipes: message mode, 64 KB, one instance. Only
+            // SYSTEM and termsrv's account (Network Service) may open it.
+            PSECURITY_DESCRIPTOR sd = nullptr;
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;NS)", SDDL_REVISION_1, &sd, nullptr);
+            SECURITY_ATTRIBUTES sa = { sizeof(sa), sd, FALSE };
+            pipe = CreateNamedPipeW(Wide(pipeName).c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                                    PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 64 * 1024, 64 * 1024, 0,
+                                    sd ? &sa : nullptr);
+            if (sd) LocalFree(sd);
+            if (pipe == INVALID_HANDLE_VALUE) error = "cannot create " + pipeName + ": error " + std::to_string(GetLastError());
+        }
+        if (!error.empty()) {
+            Log("Seat audio channel for %s refused: %s", SeatLabel(seat).c_str(), error.c_str());
+            SendTo(c, ErrorMessage(error));
+            return true;
+        }
+        engine_->AddAudioChannel(seat, session, channel, pipe); // waits for the provider to connect
+        Writer ack(MsgType::Ack);
+        ack.str(pipeName);
+        SendTo(c, ack.data());
         return true;
     }
     case MsgType::SeatSessionEvent: {

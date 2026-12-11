@@ -51,6 +51,22 @@ struct DriverReport {
     std::string steamOwner;             // account whose Steam holds the machine-wide event
     std::string steamError;             // SteamFailed: why
 
+    // Seat audio (service/src/seat_audio.h): each seat session's own sound device, played on the
+    // seat's output.
+    struct SeatAudioStatus {
+        uint8_t seat = 0;
+        uint32_t session = 0;
+        std::string output;             // the device it plays on now ("" = none yet)
+        std::string state;              // "waiting for the session", "ready", "playing", "idle", "error"...
+        std::string format;             // "PCM 48000 Hz 2 ch 16-bit"
+        std::string error;
+        uint64_t blocks = 0;            // audio blocks received
+        uint32_t droppedMs = 0;         // sound dropped because the device's buffer was full
+    };
+    std::vector<SeatAudioStatus> seatAudio; // one per open audio channel
+    struct SeatOutput { uint8_t seat = 0; std::string name; };
+    std::vector<SeatOutput> seatOutputs;    // playback devices of the sound devices assigned to each seat
+
     void Write(Writer& w) const;
     bool Read(Reader& r);
 };

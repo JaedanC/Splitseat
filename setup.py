@@ -483,6 +483,15 @@ def replace_file(src: Path, dst: Path) -> bool:
     True if it was replaced now."""
     try:
         shutil.copy2(src, dst)
+        # An earlier update may have left "<name>.new" scheduled to replace the file at the next
+        # restart: without it, that stale rename has nothing to apply and cannot bring the old
+        # version back over the one just copied.
+        stale = dst.with_name(dst.name + ".new")
+        if stale.exists():
+            try:
+                stale.unlink()
+            except OSError:
+                ctypes.windll.kernel32.MoveFileExW(str(stale), None, 0x4)  # delete at the next restart instead
         return True
     except PermissionError:
         pending = dst.with_name(dst.name + ".new")

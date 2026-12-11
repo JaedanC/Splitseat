@@ -19,11 +19,13 @@
  *
  * Hotkeys: on every filtered keyboard the filter watches for a few shortcuts (modifiers + one
  * key; slot MSIN_HOTKEY_VIEWS: show/hide the seat screens, default Ctrl+Alt+PageUp; slot
- * MSIN_HOTKEY_NEXT_SEAT: the PC's keyboard and mouse to the next seat, default
- * Ctrl+Alt+PageDown). The key's press, repeats and release are swallowed (nobody sees them);
- * once every modifier and the key are released, the slot's counter goes up and the keyboard
- * is remembered. The service polls IOCTL_MSIN_HOTKEY_STATUS. Detected before routing, so they
- * work whichever seat the keyboard currently feeds. */
+ * MSIN_HOTKEY_NEXT_SEAT: the KVM's next step, default Ctrl+Alt+PageDown). The key's press,
+ * repeats and release are swallowed (nobody sees them). On the key's press the slot's counter
+ * goes up and the keyboard is remembered, and whoever got the held modifiers' presses gets their
+ * releases at once (so none stays stuck when the keyboard moves); pressing the key again with
+ * the modifiers still held fires again, like Alt+Tab. The service polls
+ * IOCTL_MSIN_HOTKEY_STATUS. Detected before routing, so they work whichever seat the keyboard
+ * currently feeds. */
 #pragma once
 
 #ifdef _KERNEL_MODE

@@ -44,7 +44,6 @@ typedef struct _MSIN_FILTER_CONTEXT {
     UCHAR Modifiers;                 /* MSIN_MOD_* held down */
     UCHAR DownSlot;                  /* slot + 1 whose key is down and being swallowed; 0 = none */
     UCHAR DownKey;                   /* its scan code */
-    UCHAR PendingSlot;               /* slot + 1 pressed; fires once everything is released */
     volatile LONG Packets, Passed, Dropped, Redirected, RedirectFailed;
 } MSIN_FILTER_CONTEXT, *PMSIN_FILTER_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MSIN_FILTER_CONTEXT, MsinGetContext)
@@ -129,9 +128,12 @@ static ULONG MsinModifierGroups(_In_ UCHAR m)
            ((m & (MSIN_MOD_LSHIFT | MSIN_MOD_RSHIFT)) ? MSIN_HOTKEY_MOD_SHIFT : 0) | ((m & (MSIN_MOD_LWIN | MSIN_MOD_RWIN)) ? MSIN_HOTKEY_MOD_WIN : 0);
 }
 
-/* Hotkeys (see input_ioctl.h). TRUE = swallow this packet. Caller holds g_Lock. */
-static BOOLEAN MsinHotkeyFilter(_Inout_ PMSIN_FILTER_CONTEXT src, _In_ const KEYBOARD_INPUT_DATA* k)
+/* Hotkeys (see input_ioctl.h). TRUE = swallow this packet. *fired: the shortcut went off with
+ * this press (it fires on the press, like Alt+Tab: keep the modifiers held and press the key
+ * again to fire again). Caller holds g_Lock. */
+static BOOLEAN MsinHotkeyFilter(_Inout_ PMSIN_FILTER_CONTEXT src, _In_ const KEYBOARD_INPUT_DATA* k, _Out_ PBOOLEAN fired)
 {
+    *fired = FALSE;
     const BOOLEAN up = (k->Flags & KEY_BREAK) != 0, e0 = (k->Flags & KEY_E0) != 0;
     BOOLEAN swallow = FALSE;
     UCHAR bit = 0;
@@ -154,9 +156,12 @@ static BOOLEAN MsinHotkeyFilter(_Inout_ PMSIN_FILTER_CONTEXT src, _In_ const KEY
             const ULONG held = MsinModifierGroups(src->Modifiers);
             for (i = 0; i < MSIN_MAX_HOTKEYS; ++i)
                 if (g_Hotkeys[i].Enabled && g_Hotkeys[i].MakeCode == k->MakeCode && g_Hotkeys[i].Modifiers == held) {
-                    src->DownSlot = src->PendingSlot = (UCHAR)(i + 1);
+                    src->DownSlot = (UCHAR)(i + 1);
                     src->DownKey = (UCHAR)k->MakeCode;
                     swallow = TRUE;
+                    *fired = TRUE;
+                    ++g_HotkeyStatus.Count[i];
+                    RtlCopyMemory(g_HotkeyStatus.LastInstanceId[i], src->InstanceId, sizeof(g_HotkeyStatus.LastInstanceId[i]));
                     break;
                 }
         }
@@ -164,15 +169,29 @@ static BOOLEAN MsinHotkeyFilter(_Inout_ PMSIN_FILTER_CONTEXT src, _In_ const KEY
         src->DownSlot = 0;
         swallow = TRUE;
     }
-    /* Fire only when the modifiers and the key are all up: whoever got their presses also gets
-     * their releases before the keyboard moves, so no key stays stuck down anywhere. */
-    if (src->PendingSlot && !src->DownSlot && !src->Modifiers) {
-        i = src->PendingSlot - 1u;
-        src->PendingSlot = 0;
-        ++g_HotkeyStatus.Count[i];
-        RtlCopyMemory(g_HotkeyStatus.LastInstanceId[i], src->InstanceId, sizeof(g_HotkeyStatus.LastInstanceId[i]));
-    }
     return swallow;
+}
+
+/* Releases of the modifiers 'src' holds, for whoever got their presses: sent when a shortcut
+ * fires, before the keyboard may move elsewhere, so no key stays stuck down there. The real
+ * releases later go wherever the keyboard types by then (a release of a key that is not down
+ * is ignored). Returns the number of packets written to 'out' (at most 8). */
+static ULONG MsinModifierReleases(_In_ const MSIN_FILTER_CONTEXT* src, _In_ USHORT unitId, _Out_writes_(8) KEYBOARD_INPUT_DATA* out)
+{
+    static const struct { UCHAR bit; USHORT make; USHORT flags; } kMods[] = {
+        { MSIN_MOD_LCTRL, 0x1D, 0 },      { MSIN_MOD_RCTRL, 0x1D, KEY_E0 }, { MSIN_MOD_LALT, 0x38, 0 },      { MSIN_MOD_RALT, 0x38, KEY_E0 },
+        { MSIN_MOD_LSHIFT, 0x2A, 0 },     { MSIN_MOD_RSHIFT, 0x36, 0 },     { MSIN_MOD_LWIN, 0x5B, KEY_E0 }, { MSIN_MOD_RWIN, 0x5C, KEY_E0 },
+    };
+    ULONG i, n = 0;
+    for (i = 0; i < ARRAYSIZE(kMods); ++i) {
+        if (!(src->Modifiers & kMods[i].bit)) continue;
+        RtlZeroMemory(&out[n], sizeof(out[n]));
+        out[n].UnitId = unitId;
+        out[n].MakeCode = kMods[i].make;
+        out[n].Flags = (USHORT)(KEY_BREAK | kMods[i].flags);
+        ++n;
+    }
+    return n;
 }
 
 /* The routing decision for one batch of packets (DISPATCH_LEVEL). */
@@ -208,8 +227,15 @@ static VOID MsinRoute(_In_ PMSIN_FILTER_CONTEXT src, _In_ PVOID start, _In_ PVOI
         /* Deliver the packets in runs, leaving out the hotkey's own. */
         PUCHAR run = (PUCHAR)start, p;
         for (p = (PUCHAR)start; p < (PUCHAR)end; p += elementSize) {
-            if (!MsinHotkeyFilter(src, (const KEYBOARD_INPUT_DATA*)p)) continue;
+            BOOLEAN fired;
+            if (!MsinHotkeyFilter(src, (const KEYBOARD_INPUT_DATA*)p, &fired)) continue;
             if (dst && p > run) MsinCallClass(dst, run, p, &used);
+            if (fired && dst) {
+                KEYBOARD_INPUT_DATA releases[8];
+                const ULONG n = MsinModifierReleases(src, ((const KEYBOARD_INPUT_DATA*)p)->UnitId, releases);
+                ULONG took = 0;
+                if (n) MsinCallClass(dst, releases, releases + n, &took);
+            }
             run = p + elementSize;
             ++swallowed;
         }

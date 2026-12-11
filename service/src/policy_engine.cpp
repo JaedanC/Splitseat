@@ -12,6 +12,7 @@
 #include <probes.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <map>
 #include <set>
@@ -241,12 +242,14 @@ PolicyEngine::PolicyEngine(ReportCallback onReportChanged)
       stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 {
     steam_ = std::make_unique<SteamGuard>([this] { SetEvent(wake_); }); // report the change now
+    audio_ = std::make_unique<SeatAudio>([this] { SetEvent(wake_); });
 }
 
 PolicyEngine::~PolicyEngine()
 {
     Stop();
     steam_.reset();
+    audio_.reset();
     CloseHandle(wake_);
     CloseHandle(stop_);
 }
@@ -409,7 +412,7 @@ void PolicyEngine::HotkeyLoop()
     ULONG last[2] = {};
     bool baseline = false;
     ULONGLONG nextOpen = 0;
-    while (WaitForSingleObject(stop_, 50) == WAIT_TIMEOUT) {
+    while (WaitForSingleObject(stop_, 15) == WAIT_TIMEOUT) { // a shortcut takes effect within ~15 ms
         std::string id[2];
         std::string name[2];
         bool fired[2] = {};
@@ -997,6 +1000,23 @@ void PolicyEngine::ApplyOnce()
     for (auto& [inst, d] : devices) rep.devices.push_back(d);
 
     steam_->Status(rep);
+    // Seat audio: each seat's output is the playback endpoint of a sound device assigned to it
+    // (in the device tree, endpoints are children of their sound device).
+    {
+        std::array<std::vector<SeatAudio::Endpoint>, kMaxSeats> outputs;
+        for (auto& [id, seat] : cfg.assigned) {
+            const int idx = tree.Find(id);
+            if (idx < 0 || seat < 0 || seat >= kMaxSeats) continue;
+            std::vector<int> nodes;
+            Subtree(tree, idx, nodes);
+            for (int n : nodes) {
+                const std::string& inst = tree.nodes[n].instanceId;
+                if (StartsWith(ToUpper(inst), R"(SWD\MMDEVAPI\{0.0.0.)")) outputs[seat].push_back({ inst.substr(13), tree.nodes[n].name });
+            }
+        }
+        audio_->SetOutputs(outputs);
+        audio_->Status(rep);
+    }
     Writer w(MsgType::DriverStatus);
     rep.Write(w);
     bool changed;

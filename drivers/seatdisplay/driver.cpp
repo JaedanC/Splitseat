@@ -646,14 +646,27 @@ static void SeatEdid(ULONG index, BYTE (&edid)[128])
     edid[127] = (BYTE)(0x100 - sum);
 }
 
-// ---- modes: the monitor's requested size first (preferred), then the standard sizes
+// ---- modes: the monitor's requested size first (preferred), then the standard sizes at the
+// requested and the common refresh rates. The OS keeps a monitor's modes from its arrival, so a
+// wide list means the compositor's first real request (moments after a seat signs in, while its
+// desktop is starting) needs no re-plug: a re-plug then leaves the taskbar without its clock and
+// notification area. Only a size outside the list (a native view) still re-plugs.
 static std::vector<Mode> ModesFor(const MSSD_MONITOR& want)
 {
+    static const DWORD kRates[] = { 60, 75, 100, 120, 144, 165, 180, 200, 240 };
     std::vector<Mode> list;
     const DWORD hz = want.RefreshHz ? want.RefreshHz : 60;
-    list.push_back({ want.Width, want.Height, hz });
-    for (UINT i = 0; i < ModeCount(); ++i)
-        if (kModes[i].w != want.Width || kModes[i].h != want.Height) list.push_back({ kModes[i].w, kModes[i].h, hz });
+    auto add = [&](DWORD w, DWORD h, DWORD r) {
+        for (const Mode& m : list)
+            if (m.w == w && m.h == h && m.hz == r) return;
+        list.push_back({ w, h, r });
+    };
+    add(want.Width, want.Height, hz);
+    for (UINT i = 0; i < ModeCount(); ++i) add(kModes[i].w, kModes[i].h, hz);
+    for (DWORD r : kRates) {
+        add(want.Width, want.Height, r);
+        for (UINT i = 0; i < ModeCount(); ++i) add(kModes[i].w, kModes[i].h, r);
+    }
     return list;
 }
 

@@ -64,6 +64,12 @@ enum class MsgType : uint16_t {
     SeatInputRequest = 40, // u8 seat, u32 session
     // Provider only: u8 seat, u32 session, u8 SeatSessionEventKind
     SeatSessionEvent = 41,
+    // Provider only: the seat session's audio channel (Remote Desktop audio, MS-RDPEA) was opened.
+    // u8 seat, u32 session, str channel name. The service creates a pipe for it and keeps the
+    // server end (it plays the seat's sound on the seat's own output device, service/src/seat_audio.h);
+    // the provider opens the client end and hands it to the session, as Remote Desktop's own
+    // provider does with its TSVCPIPE pipes.                       -> Ack (str pipe name) or Error
+    SeatAudioChannel = 42,
     // Seat 2-4's account password: u8 seat, str account ("" = the config's), str password (empty =
     // forget). Windows must accept it first (LogonUser); stored as an LSA secret with the account;
     // the account is let into Remote Desktop Users (seat sessions need it). Administrators, or

@@ -1,4 +1,5 @@
 #include "app.h"
+#include "audio_probe.h"
 #include "rawinput.h"
 #include "ui_common.h"
 
@@ -387,6 +388,17 @@ void App::DrawSeats()
         }
         if (sess) ImGui::Text("Session: %lu (%s, %s)", sess->id, sess->station.c_str(), sess->state.c_str());
         else ImGui::TextColored(kDim, "Session: not logged on");
+        // Interim: until each seat has its own sound device, every seat plays on Windows' one
+        // default output, whatever is assigned.
+        if (ImGui::GetTime() >= nextOutputCheck_) {
+            nextOutputCheck_ = ImGui::GetTime() + 2.0;
+            defaultOutput_ = audio::DefaultOutputName();
+        }
+        ImGui::TextColored(kWarn, "Sound: %s", defaultOutput_.empty() ? "(no output device)" : defaultOutput_.c_str());
+        ImGui::SetItemTooltip("For now every seat plays on Windows' default output device, which is one setting for the\n"
+                              "whole PC: changing it in any seat changes it for all of them. Sound devices assigned to a\n"
+                              "seat are not used yet. Coming: each seat gets its own sound device, played on the one\n"
+                              "assigned to it.");
 
         DrawSeatNetwork(seat, s);
 

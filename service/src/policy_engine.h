@@ -14,6 +14,7 @@
 #include <multiseat/hotkey.h>
 #include <multiseat/vinput_client.h>
 
+#include "seat_audio.h"
 #include "steam_guard.h"
 
 #include <atomic>
@@ -44,6 +45,8 @@ public:
     void Stop();                                   // clears routes/policies, removes seat virtual devices
     multiseat::DriverReport Report() const;
     void Wake() { SetEvent(wake_); } // re-apply now
+    // A seat session's audio channel from the protocol provider (our end, owned from now on).
+    void AddAudioChannel(int seat, uint32_t session, const std::string& channel, HANDLE pipe) { audio_->AddChannel(seat, session, channel, pipe); }
 
     // Make seat 'seat' (0-based) the input of session 'session': tag its virtual keyboard/mouse
     // with DEVPKEY_Device_SessionId (win32k scopes input devices by it), recreate them, open
@@ -99,6 +102,7 @@ private:
     uint64_t revision_ = 0;
     multiseat::DriverReport report_;
     std::unique_ptr<SteamGuard> steam_; // one Steam per seat, while on
+    std::unique_ptr<SeatAudio> audio_;  // each seat session's own sound device, played on the seat's output
     std::string reportFingerprint_;
     HANDLE wake_ = nullptr, stop_ = nullptr;
     std::thread thread_;
