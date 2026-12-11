@@ -64,6 +64,7 @@ std::string SerializeConfig(const Config& c)
         o << "enabled=" << (seat.enabled ? 1 : 0) << "\n";
         o << "network=" << (seat.netMode == NetMode::Dhcp ? "dhcp" : seat.netMode == NetMode::Static ? "static" : "shared") << "\n";
         if (!seat.staticIp.empty()) o << "static_ip=" << seat.staticIp << "\n";
+        if (!seat.audioOutput.empty()) o << "audio_output=" << seat.audioOutput << "\n";
         if (!seat.dhcpAdapter.empty()) o << "dhcp_adapter=" << seat.dhcpAdapter << "\n";
         char aff[32];
         snprintf(aff, sizeof(aff), "0x%llX", (unsigned long long)seat.affinity);
@@ -142,6 +143,7 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             else if (key == "enabled") s.enabled = val != "0";
             else if (key == "network") s.netMode = val == "dhcp" ? NetMode::Dhcp : val == "static" ? NetMode::Static : NetMode::Shared;
             else if (key == "static_ip") s.staticIp = val;
+            else if (key == "audio_output") s.audioOutput = ToUpper(val);
             else if (key == "dhcp_adapter") s.dhcpAdapter = val;
             else if (key == "affinity") s.affinity = strtoull(val.c_str(), nullptr, 0);
         } else if (section == DisplaySec) {

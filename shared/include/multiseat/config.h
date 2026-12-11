@@ -31,6 +31,10 @@ struct SeatConfig {
     bool enabled = true;
     NetMode netMode = NetMode::Shared;
     std::string staticIp;     // NetMode::Static
+    // Seat audio: the output the seat's sound plays on, as the playback endpoint's device instance
+    // ID ("SWD\MMDEVAPI\{0.0.0.00000000}.{guid}"), one of those of its assigned sound devices.
+    // "" = automatic (headphones, then speakers, then the others, e.g. a monitor's).
+    std::string audioOutput;
     std::string dhcpAdapter;  // NetMode::Dhcp: existing vEthernet name; empty = create "vEthernet (<seat>)"
     uint64_t affinity = 0;    // logical processor mask, 0 = all
 };

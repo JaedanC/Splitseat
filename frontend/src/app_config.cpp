@@ -103,6 +103,7 @@ multiseat::Config App::ToConfig() const
         b.enabled = a.enabled;
         b.netMode = a.netMode;
         b.staticIp = a.staticIp;
+        b.audioOutput = a.audioOutput;
         b.dhcpAdapter = a.dhcpAdapter;
         b.affinity = a.affinity;
     }
@@ -128,6 +129,7 @@ void App::FromConfig(const multiseat::Config& c)
         b.enabled = a.enabled;
         b.netMode = a.netMode;
         b.staticIp = a.staticIp;
+        b.audioOutput = a.audioOutput;
         b.dhcpAdapter = a.dhcpAdapter;
         b.affinity = a.affinity;
     }

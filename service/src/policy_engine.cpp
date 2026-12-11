@@ -879,8 +879,19 @@ void PolicyEngine::ApplyOnce()
                 if (otherSeats && !isVirtual((int)n)) want.insert(node.instanceId);
             }
         }
+        // Only devices with something the filters sit on (Keyboard, Mouse and HIDClass stacks) at or
+        // below them: a sound device or a monitor needs no filter, and restarting it achieves
+        // nothing (it often cannot be restarted while in use).
+        std::function<bool(int)> hasFilteredBelow = [&](int n) {
+            const std::string& c = tree.nodes[n].className;
+            if (EqualsI(c, "Keyboard") || EqualsI(c, "Mouse") || EqualsI(c, "HIDClass")) return true;
+            for (int child : tree.nodes[n].children)
+                if (hasFilteredBelow(child)) return true;
+            return false;
+        };
         for (auto& [inst, owner] : owners) {
             if (owner.first.empty()) continue;
+            if (const int at = tree.Find(inst); at < 0 || !hasFilteredBelow(at)) continue;
             // Assigned virtual devices too (the frontend's test keyboards/mice, VID_1209): the
             // filters always attach to them, but only to a stack started while they were listed in
             // UpperFilters (Multiseat on). Listing them here restarts one made while it was off,
@@ -1013,6 +1024,19 @@ void PolicyEngine::ApplyOnce()
                 const std::string& inst = tree.nodes[n].instanceId;
                 if (StartsWith(ToUpper(inst), R"(SWD\MMDEVAPI\{0.0.0.)")) outputs[seat].push_back({ inst.substr(13), tree.nodes[n].name });
             }
+        }
+        // The first plugged-in one is played on: the seat's chosen output first, then headphones,
+        // speakers, and the others last (a monitor's HDMI/DisplayPort audio, digital outputs).
+        for (int s = 0; s < kMaxSeats; ++s) {
+            const std::string chosen = ToUpper(cfg.seats[s].audioOutput);
+            auto rank = [&](const SeatAudio::Endpoint& e) {
+                const std::string name = ToUpper(e.name);
+                if (!chosen.empty() && chosen == ToUpper(R"(SWD\MMDEVAPI\)" + e.id)) return 0;
+                if (name.find("HEADPHONE") != std::string::npos || name.find("HEADSET") != std::string::npos) return 1;
+                if (name.find("SPEAKER") != std::string::npos) return 2;
+                return 3;
+            };
+            std::stable_sort(outputs[s].begin(), outputs[s].end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
         }
         audio_->SetOutputs(outputs);
         audio_->Status(rep);

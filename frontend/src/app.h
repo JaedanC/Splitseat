@@ -29,6 +29,7 @@ struct Seat {
     ImVec4 color;
     NetMode netMode = NetMode::Shared;
     std::string staticIp;     // NetMode::Static
+    std::string audioOutput;  // seat audio: chosen playback endpoint instance ID, "" = automatic
     std::string dhcpAdapter;  // NetMode::Dhcp: existing vEthernet name; empty = create "vEthernet (<seat>)"
     uint64_t affinity = 0;    // logical processor mask, 0 = all
     bool enabled = true;

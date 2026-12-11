@@ -420,6 +420,32 @@ void App::DrawSeats()
                                            "changing it in any seat changes it for all of them (seat audio is off or not started).");
         }
 
+        // Seat audio: which output of the seat's sound devices it plays on.
+        if (s > 0) {
+            std::vector<std::pair<std::string, std::string>> outs; // endpoint instance ID, name
+            for (auto& [id, owner] : assigned_) {
+                if (owner != s) continue;
+                const int idx = tree_.Find(id);
+                if (idx >= 0)
+                    for (int e : RenderEndpoints(idx)) outs.push_back({ tree_.nodes[e].instanceId, tree_.nodes[e].name });
+            }
+            std::string current = "Automatic (headphones, then speakers)";
+            for (auto& [inst, name] : outs)
+                if (EqualsI(inst, seat.audioOutput)) current = name;
+            if (!seat.audioOutput.empty() && current.rfind("Automatic", 0) == 0) current = "(chosen output is not connected)";
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::BeginCombo("##soundout", current.c_str())) {
+                if (ImGui::Selectable("Automatic (headphones, then speakers)", seat.audioOutput.empty())) seat.audioOutput.clear();
+                if (outs.empty()) ImGui::TextColored(kDim, "Assign a sound device to this seat to choose one of its outputs.");
+                for (auto& [inst, name] : outs)
+                    if (ImGui::Selectable(name.c_str(), EqualsI(inst, seat.audioOutput))) seat.audioOutput = ToUpper(inst);
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("Which output this seat's sound plays on: one of the sound devices assigned to it.\n"
+                                  "Automatic: headphones first, then speakers, then the others (a monitor's HDMI or\n"
+                                  "DisplayPort audio, digital outputs). If the chosen one is unplugged, Automatic applies.");
+        }
+
         DrawSeatNetwork(seat, s);
 
         // CPU affinity
