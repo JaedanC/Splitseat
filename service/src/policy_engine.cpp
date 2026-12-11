@@ -745,6 +745,7 @@ void PolicyEngine::ApplyOnce()
     const DeviceTree tree = EnumerateDevices();
     const std::vector<SessionInfo> sessions = EnumerateSessions();
     int seatSession[kMaxSeats];
+    bool seatDisconnected[kMaxSeats] = {}; // its session exists but has no connection (see the starter below)
     for (int s = 0; s < kMaxSeats; ++s) {
         seatSession[s] = -1;
         // The Desktop is this PC's own desktop: the console session, whoever is signed in there.
@@ -752,7 +753,10 @@ void PolicyEngine::ApplyOnce()
         const std::string& account = cfg.seats[s].account;
         if (!seatEnabled(s) || account.empty()) continue;
         for (auto& si : sessions)
-            if (!si.user.empty() && (EqualsI(si.user, account) || EndsWithI(si.user, "\\" + account))) seatSession[s] = (int)si.id;
+            if (!si.user.empty() && (EqualsI(si.user, account) || EndsWithI(si.user, "\\" + account))) {
+                seatSession[s] = (int)si.id;
+                seatDisconnected[s] = si.state == "Disconnected";
+            }
     }
     // Session 0 is where Windows services run (e.g. ShellHWDetection opens HID
     // devices); it is never a seat, so it is always allowed. Isolation is between
@@ -829,17 +833,24 @@ void PolicyEngine::ApplyOnce()
         rep.seats.push_back(sv);
     }
 
-    // Seats with an account nobody is signed in to: ask the server to start their session
-    // (it checks for stored credentials and the protocol provider). Once a minute at most, and
-    // only once the seat's virtual keyboard and mouse are present and settled: Windows asks for
-    // them while the seat signs in, and a seat that signs in without them has no input.
+    // Seats with an account nobody is signed in to, or whose session is disconnected (another
+    // seat's sign-in disconnects it for a moment; the server puts it back): ask the server to
+    // start or reconnect their session (it checks for stored credentials and the protocol
+    // provider). Once a minute at most (every 15 s for a disconnected one, a few seconds after a
+    // "busy" refusal), and only once the seat's virtual keyboard and mouse are present and
+    // settled: Windows asks for them while the seat signs in, and a seat that signs in without
+    // them has no input.
     if (seatStarter_)
-        for (int s = 1; s < kMaxSeats; ++s)
-            if (extraSeat(s) && !cfg.seats[s].account.empty() && seatSession[s] < 0 && !changedDevices[s] &&
-                seatCollection[s][0] >= 0 && seatCollection[s][1] >= 0 && GetTickCount64() - lastStartAttempt_[s] > 60000) {
+        for (int s = 1; s < kMaxSeats; ++s) {
+            const bool soon = s < 32 && (retrySoon_ & (1u << s));
+            const ULONGLONG wait = soon ? 3000 : seatDisconnected[s] ? 15000 : 60000;
+            if (extraSeat(s) && !cfg.seats[s].account.empty() && (seatSession[s] < 0 || seatDisconnected[s]) && !changedDevices[s] &&
+                seatCollection[s][0] >= 0 && seatCollection[s][1] >= 0 && GetTickCount64() - lastStartAttempt_[s] > wait) {
                 lastStartAttempt_[s] = GetTickCount64();
+                if (soon) retrySoon_ &= ~(1u << s);
                 seatStarter_(s);
             }
+        }
 
     // ------------------------------------------------ 3. assigned devices
     const DWORD consoleSession = WTSGetActiveConsoleSessionId();

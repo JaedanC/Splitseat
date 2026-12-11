@@ -329,14 +329,17 @@ public:
 
     IWRdsProtocolConnectionCallback* callback = nullptr;
 
-    // A connection the service asked for (StartSeatSession): the seat and its account.
+    // A connection the service asked for (StartSeatSession): the seat and its account. No account:
+    // a connection without sign-in (LogonUI), which the service moves the seat's disconnected
+    // session onto (WTSConnectSession).
     void SetSeat(int seat, const std::wstring& user, const std::wstring& domain, const std::wstring& password)
     {
         seat_ = seat;
         wcsncpy_s(user_, user.c_str(), _TRUNCATE);
         wcsncpy_s(domain_, domain.c_str(), _TRUNCATE);
         wcsncpy_s(password_, password.c_str(), _TRUNCATE);
-        hasCreds_ = true;
+        hasCreds_ = !user.empty();
+        fromService_ = true;
     }
     bool FillCredentials(WCHAR (&user)[WTS_USERNAME_LENGTH + 1], WCHAR (&domain)[WTS_DOMAIN_LENGTH + 1],
                          WCHAR (&password)[WTS_PASSWORD_LENGTH + 1])
@@ -347,6 +350,7 @@ public:
             wcsncpy_s(password, password_, _TRUNCATE);
             return true;
         }
+        if (fromService_) return false;
         if (!LoadCredential(user, password)) return false; // spike: spike.ps1 setcred
         wcsncpy_s(domain, L".", _TRUNCATE);
         return true;
@@ -466,7 +470,7 @@ public:
     HANDLE_PTR seatKeyboard_ = 0, seatMouse_ = 0;
     int seat_ = -1;
     ULONG session_ = 0;
-    bool hasCreds_ = false, loggedOn_ = false;
+    bool hasCreds_ = false, fromService_ = false, loggedOn_ = false;
     WCHAR user_[WTS_USERNAME_LENGTH + 1] = {}, domain_[WTS_DOMAIN_LENGTH + 1] = {}, password_[WTS_PASSWORD_LENGTH + 1] = {};
     // RDP returns read handles on per-session Keyboard/Mouse-class stacks (terminpt + kbdclass);
     // win32k reads KEYBOARD/MOUSE_INPUT_DATA from them. Experiment: hand the session a seat's
@@ -1029,7 +1033,8 @@ private:
                 SecureZeroMemory(pw.data(), pw.size());
                 SecureZeroMemory(msg.data(), msg.size());
                 if (r.good()) {
-                    Log("Control: start seat %d session for %s\\%s", seat + 1, Narrow(domain.c_str()).c_str(), Narrow(user.c_str()).c_str());
+                    if (user.empty()) Log("Control: seat %d connection without sign-in (its session is put back onto it)", seat + 1);
+                    else Log("Control: start seat %d session for %s\\%s", seat + 1, Narrow(domain.c_str()).c_str(), Narrow(user.c_str()).c_str());
                     Raise(seat, user, domain, password);
                 }
                 if (!password.empty()) SecureZeroMemory(password.data(), password.size() * sizeof(wchar_t));

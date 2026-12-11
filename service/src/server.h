@@ -44,11 +44,23 @@ private:
     bool SaveConfigLocked();
     std::string DriverStatusMessage() const;
     bool CallerIsAdmin(const ClientPtr& c);  // elevated administrator (impersonates the pipe client)
-    // Start seat 'seat's session through the protocol provider: disconnect the console user for
-    // the sign-in (client Windows asks "another user is signed in" only at sign-in, while another
-    // user is active), raise the connection, reattach the console once the seat signed in.
-    bool StartSeatSession(int seat, std::string& error);
+    // Start seat 'seat's session through the protocol provider. Client Windows has one session
+    // licence: a sign-in while any other session is active asks "Another user is signed in ...
+    // sign in anyway?" (termsrv: "No license is available"), also for a seat reconnecting to its
+    // own session. Only sign-ins are checked, so:
+    //  - a seat with no session signs in alone: the console and every active seat session are
+    //    disconnected first (they keep running) and put back once it signed in (or failed);
+    //  - a seat whose session is disconnected is put back without a sign-in: the provider raises
+    //    a connection without credentials and the old session is moved onto it
+    //    (WTSConnectSession, as the console is), see ReconnectSeatTo.
+    // restore: a seat RestoreSeats puts back (allowed while the others are being restored).
+    bool StartSeatSession(int seat, std::string& error, bool restore = false);
+    static constexpr const char* kSeatBusy = "another seat is signing in";
     void ReattachConsole(const char* why);
+    void ReconnectSeatTo(int seat, DWORD oldSession, DWORD tempSession);
+    // After a sign-in: the seats disconnected for it, one at a time.
+    void RestoreSeats(std::vector<int> seats);
+    DWORD SeatSession(int seat, std::string* state = nullptr); // the seat account's session, 0 if none
     // Multiseat on/off. Off (the state after every start): drivers in pass-through, seat
     // sessions signed out, no seat sign-ins. On: the policy engine runs, seats start.
     void SetActive(bool on, const char* why);
@@ -73,6 +85,10 @@ private:
     std::mutex startMu_;                   // one seat sign-in at a time
     int pendingConsole_ = -1;              // console session disconnected for a seat sign-in (startMu_... see cpp)
     int startingSeat_ = -1;
+    std::vector<int> pendingSeats_;        // seats whose sessions were disconnected for the current sign-in
+    int reconnectSeat_ = -1;               // seat being put back onto a credential-less connection
+    DWORD reconnectFrom_ = 0;              // ...its (disconnected) session
+    std::atomic<bool> restoring_{ false }; // RestoreSeats is putting seats back: no new sign-ins
     std::atomic<bool> active_{ false };
     std::weak_ptr<Client> activatedBy_;    // the frontend that turned Multiseat on (off when it disconnects)
     std::mutex activeMu_;                  // serializes SetActive

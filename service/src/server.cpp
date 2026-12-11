@@ -253,7 +253,12 @@ bool Server::Start(std::string& err)
         ++threads_;
         std::thread([this, seat] {
             std::string e;
-            if (!StartSeatSession(seat, e)) Log("%s session not started: %s", SeatLabel(seat).c_str(), e.c_str());
+            if (StartSeatSession(seat, e)) {
+            } else if (e == kSeatBusy) {
+                if (engine_) engine_->RetrySeatSoon(seat); // after the current sign-in, not in a minute
+            } else {
+                Log("%s session not started: %s", SeatLabel(seat).c_str(), e.c_str());
+            }
             --threads_;
         }).detach();
     });
@@ -476,6 +481,16 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         if (!res.ok) return fail(res.error);
         w.u8(1); w.u64(res.keyboard); w.u64(res.mouse); w.str("");
         SendTo(c, w.data());
+        // A credential-less connection for a seat being put back: this is its new session.
+        DWORD from = 0;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (reconnectSeat_ == seat && reconnectFrom_ && session != reconnectFrom_) {
+                from = reconnectFrom_;
+                reconnectFrom_ = 0;
+            }
+        }
+        if (from) ReconnectSeatTo(seat, from, session);
         return true;
     }
     case MsgType::SeatAudioChannel: {
@@ -523,7 +538,11 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         const uint32_t session = r.u32();
         const auto kind = (SeatSessionEventKind)r.u8();
         if (!r.good() || c->role != ClientRole::Provider || c->pid != TermServicePid()) return false;
-        const char* what = kind == SeatSessionEventKind::LoggedOn ? "signed in" : kind == SeatSessionEventKind::Closed ? "closed" : "failed";
+        // Closed/Failed: the provider's connection for the seat ended (the session ended, or was
+        // disconnected, e.g. for another seat's sign-in); Failed = nobody signed in on that connection.
+        const char* what = kind == SeatSessionEventKind::LoggedOn ? "signed in"
+                         : kind == SeatSessionEventKind::Closed   ? "connection closed"
+                                                                  : "connection closed without a sign-in";
         Log("%s session %lu %s", SeatLabel(seat).c_str(), (unsigned long)session, what);
         bool mine;
         {
@@ -972,7 +991,7 @@ bool Server::CallerIsAdmin(const ClientPtr& c)
     return member != FALSE;
 }
 
-bool Server::StartSeatSession(int seat, std::string& error)
+bool Server::StartSeatSession(int seat, std::string& error, bool restore)
 {
     Config cfg;
     {
@@ -996,18 +1015,77 @@ bool Server::StartSeatSession(int seat, std::string& error)
         error = SeatLabel(seat) + "'s stored password is for " + Utf8(storedFor) + ", not " + account + ": set its password again";
         return false;
     }
+    std::string state;
+    const DWORD existing = SeatSession(seat, &state);
+    if (existing && state != "Disconnected") {
+        seatcred::Wipe(password);
+        error = SeatLabel(seat) + " is already signed in (session " + std::to_string(existing) + ", " + state + ")";
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (startingSeat_ >= 0) { seatcred::Wipe(password); error = "another seat is signing in"; return false; }
+        if (startingSeat_ >= 0 || (restoring_ && !restore)) { seatcred::Wipe(password); error = kSeatBusy; return false; }
         startingSeat_ = seat;
+        reconnectSeat_ = existing ? seat : -1;
+        reconnectFrom_ = existing;
     }
+
+    // Its session is still there, disconnected: put it back without a sign-in (no "another user"
+    // question). The provider raises a connection without credentials; once termsrv reports that
+    // connection's (LogonUI) session, ReconnectSeatTo moves the old session onto it.
+    if (existing) {
+        seatcred::Wipe(password);
+        Writer w(MsgType::StartSeatSession);
+        w.u8((uint8_t)seat);
+        w.str("");
+        w.str("");
+        w.str("");
+        SendTo(prov, w.data());
+        Log("%s: reconnecting its session %lu", SeatLabel(seat).c_str(), (unsigned long)existing);
+        ++threads_;
+        std::thread([this, seat, existing] {
+            std::string st;
+            bool back = false;
+            for (int i = 0; i < 60 && !back; ++i) {
+                if (WaitForSingleObject(stop_, 500) == WAIT_OBJECT_0) break;
+                back = SeatSession(seat, &st) == existing && st == "Active";
+            }
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                if (reconnectSeat_ == seat) { reconnectSeat_ = -1; reconnectFrom_ = 0; }
+                if (startingSeat_ == seat) startingSeat_ = -1;
+            }
+            Log("%s session %lu %s", SeatLabel(seat).c_str(), (unsigned long)existing, back ? "reconnected" : "not reconnected within 30 s");
+            if (engine_) engine_->Wake();
+            --threads_;
+        }).detach();
+        return true;
+    }
+
     const size_t slash = account.find('\\');
     const std::string domain = slash == std::string::npos ? "." : account.substr(0, slash);
     const std::string user = slash == std::string::npos ? account : account.substr(slash + 1);
 
-    // Another user active on the console would make client Windows ask the seat "sign in anyway?"
-    // and the console user to agree. The check is made at sign-in only: disconnect the console
-    // session now (it keeps running) and reattach it once the seat has signed in.
+    // A sign-in while any other session is active makes client Windows ask "sign in anyway?"
+    // (and the other user to agree). The check is made at sign-in only: disconnect every other
+    // active session now (they keep running) and put them back once the seat has signed in.
+    std::vector<int> others;
+    for (int s = 1; s < cfg.seatCount; ++s) {
+        if (s == seat) continue;
+        std::string st;
+        const DWORD id = SeatSession(s, &st);
+        if (!id || st != "Active") continue;
+        if (WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, id, TRUE)) {
+            others.push_back(s);
+            Log("%s sign-in: %s's session %lu disconnected for it", SeatLabel(seat).c_str(), SeatLabel(s).c_str(), (unsigned long)id);
+        } else {
+            Log("%s sign-in: cannot disconnect %s's session %lu (error %lu)", SeatLabel(seat).c_str(), SeatLabel(s).c_str(), (unsigned long)id, GetLastError());
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        pendingSeats_ = others;
+    }
     const DWORD console = WTSGetActiveConsoleSessionId();
     const std::string consoleUser = SessionUser(console);
     if (!consoleUser.empty() && !EqualsI(consoleUser, account) && !EndsWithI(consoleUser, "\\" + user)) {
@@ -1047,15 +1125,83 @@ bool Server::StartSeatSession(int seat, std::string& error)
     return true;
 }
 
+DWORD Server::SeatSession(int seat, std::string* state)
+{
+    Config cfg;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        std::string perr;
+        ParseConfig(configText_, cfg, perr);
+    }
+    if (seat < 1 || seat >= cfg.seatCount) return 0;
+    const std::string& account = cfg.seats[seat].account;
+    if (account.empty()) return 0;
+    for (auto& si : EnumerateSessions())
+        if (si.id != 0 && !si.user.empty() && (EqualsI(si.user, account) || EndsWithI(si.user, "\\" + account))) {
+            if (state) *state = si.state;
+            return si.id;
+        }
+    return 0;
+}
+
+// termsrv reported the credential-less connection's session (its seat input request): move the
+// seat's old session onto it. Not on the caller's thread: termsrv waits for the input reply.
+void Server::ReconnectSeatTo(int seat, DWORD oldSession, DWORD tempSession)
+{
+    ++threads_;
+    std::thread([this, seat, oldSession, tempSession] {
+        for (int attempt = 1; attempt <= 10; ++attempt) {
+            if (WaitForSingleObject(stop_, 1000) == WAIT_OBJECT_0) break;
+            // The service runs as SYSTEM: no password needed.
+            if (WTSConnectSessionW(oldSession, tempSession, const_cast<PWSTR>(L""), TRUE)) {
+                Log("%s: session %lu moved onto its new connection (session %lu)", SeatLabel(seat).c_str(), (unsigned long)oldSession, (unsigned long)tempSession);
+                break;
+            }
+            Log("%s: moving session %lu onto session %lu failed (attempt %d, error %lu)", SeatLabel(seat).c_str(), (unsigned long)oldSession,
+                (unsigned long)tempSession, attempt, GetLastError());
+        }
+        --threads_;
+    }).detach();
+}
+
+void Server::RestoreSeats(std::vector<int> seats)
+{
+    restoring_ = true;
+    ++threads_;
+    std::thread([this, seats] {
+        for (int seat : seats) {
+            if (WaitForSingleObject(stop_, 500) == WAIT_OBJECT_0 || !active_) break;
+            std::string e;
+            if (!StartSeatSession(seat, e, true)) {
+                Log("%s: not reconnected: %s", SeatLabel(seat).c_str(), e.c_str());
+                continue;
+            }
+            for (int i = 0; i < 80; ++i) { // until its reconnect finished (StartSeatSession's watcher)
+                if (WaitForSingleObject(stop_, 500) == WAIT_OBJECT_0) break;
+                std::lock_guard<std::mutex> lock(mu_);
+                if (startingSeat_ != seat) break;
+            }
+        }
+        restoring_ = false;
+        if (engine_) engine_->Wake();
+        --threads_;
+    }).detach();
+}
+
 void Server::ReattachConsole(const char* why)
 {
     int session;
+    std::vector<int> seats;
     {
         std::lock_guard<std::mutex> lock(mu_);
         session = pendingConsole_;
         pendingConsole_ = -1;
         startingSeat_ = -1;
+        reconnectSeat_ = -1;
+        reconnectFrom_ = 0;
+        seats.swap(pendingSeats_);
     }
+    if (!seats.empty()) RestoreSeats(seats);
     if (session < 0) return;
     // Not on the caller's thread: WTS calls wait for termsrv, which may still be finishing the logon.
     ++threads_;

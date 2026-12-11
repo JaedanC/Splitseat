@@ -281,6 +281,7 @@ private:
         std::vector<SeatMonitorSpec> wanted, applied;
         uint32_t appliedSession = 0;
         ULONGLONG changedAt = 0, nextTry = 0;
+        ULONGLONG mismatchSince = 0; // frames not at the applied size since (0 = they are)
     };
     SeatDisplayState seatDisplays_[kMaxSeats];
     std::unique_ptr<PipeChannel> service_; // to the Multiseat service (seat monitors)
@@ -723,8 +724,24 @@ void Compositor::UpdateSeatDisplays()
         uint32_t session = 0;
         for (int k = 0; k < kMaxSeatMonitors && !session; ++k) session = sources_[s * kMaxSeatMonitors + k]->session;
         if (!session || session >= MSSF_TEST_SESSION_BASE) continue; // no seat session / a test source
-        if (d.wanted == d.applied && session == d.appliedSession) continue;
+        // The seat display can be recreated within the same session (a seat put back after
+        // another seat's sign-in gets a new connection, which starts at the provider's default
+        // size): frames at another size than applied for 3 s mean the monitors must be sent again.
+        bool sizeOff = false;
+        for (size_t k = 0; k < d.applied.size() && k < (size_t)kMaxSeatMonitors; ++k) {
+            const Source& src = *sources_[s * kMaxSeatMonitors + k];
+            if (src.Live() && (src.header->Width != (ULONG)d.applied[k].width || src.header->Height != (ULONG)d.applied[k].height)) sizeOff = true;
+        }
+        if (!sizeOff) d.mismatchSince = 0;
+        else if (!d.mismatchSince) d.mismatchSince = now;
+        const bool resend = sizeOff && now - d.mismatchSince > 3000;
+        if (d.wanted == d.applied && session == d.appliedSession && !resend) continue;
         if (now - d.changedAt < 600 || now < d.nextTry) continue;
+        if (resend) {
+            Log("%s: frames are not at the size sent to its display; sending its monitors again", SeatLabel(s).c_str());
+            d.mismatchSince = 0;
+            d.nextTry = now + 5000;
+        }
         if (SendSeatMonitors(s, session, d.wanted)) {
             d.applied = d.wanted;
             d.appliedSession = session;

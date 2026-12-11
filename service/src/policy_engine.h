@@ -58,6 +58,8 @@ public:
     // Called (on the engine thread; must not block) for an enabled seat with an account that
     // nobody is signed in to, at most once a minute per seat. Set before Start.
     void SetSeatStarter(std::function<void(int seat)> starter) { seatStarter_ = std::move(starter); }
+    // The starter was refused because another seat is signing in: try again within seconds.
+    void RetrySeatSoon(int seat) { if (seat >= 0 && seat < 32) retrySoon_ |= 1u << seat; }
 
     static constexpr ULONG kSeatDeviceIndexBase = 91; // seat 1 -> KBD91 / MOU91
 
@@ -94,6 +96,7 @@ private:
     std::mutex jobMu_; // one PrepareSeatInput at a time
     std::function<void(int)> seatStarter_;
     ULONGLONG lastStartAttempt_[multiseat::kMaxSeats] = {}; // engine thread
+    std::atomic<uint32_t> retrySoon_{ 0 };                  // seats to retry after a busy refusal
     std::atomic<int> inputSession_[multiseat::kMaxSeats] = { -1, -1, -1, -1 }; // session fed by the seat's devices
 
     ReportCallback onReportChanged_;

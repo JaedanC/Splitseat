@@ -102,22 +102,34 @@ asks for a session for every enabled seat with an account that nobody is
 signed in to (at most once a minute per seat, and right away when a seat
 session closes). `Server::StartSeatSession`:
 
-1. **Console disconnect.** Client Windows allows one active user. It checks
-   only at sign-in, by asking the new user "Another user is signed in…
-   sign in anyway?" and then asking the console user to agree. So if another
-   user is active on the console, that session is disconnected first (it
-   keeps running).
+1. **Everyone else disconnected.** Client Windows has one session licence:
+   a sign-in while *any* other session is active (the console, or another
+   seat) asks "Another user is signed in… sign in anyway?" (termsrv logs
+   "No license is available"), and nobody answers it, so the seat never
+   signs in. The check is made only at sign-in, so the console session and
+   every active seat session are disconnected first (they keep running).
 2. `StartSeatSession {seat, user, domain, password}` goes to the provider,
    which raises a connection; termsrv creates the session and signs in
    (input is prepared on the way, see above).
-3. On the provider's `SeatSessionEvent` (signed in / failed / closed), or
+3. On the provider's `SeatSessionEvent` (signed in / connection closed), or
    after 90 s, the console session is reattached (`WTSConnectSession`, as
-   `tscon` does).
+   `tscon` does) and the seats disconnected for it are put back, one at a
+   time (`RestoreSeats`).
+4. **Putting a seat back** (also any seat whose session is found
+   disconnected; the engine tries every 15 s): a reconnect through LogonUI
+   asks the same question, so instead the provider raises a connection
+   *without* credentials (`StartSeatSession` with an empty user), and when
+   termsrv reports its (LogonUI) session in the seat input request, the
+   service moves the seat's session onto it with `WTSConnectSession`. The
+   seat display is recreated at the provider's default size; the
+   compositor notices frames at another size and sends the seat's monitors
+   again.
 
-Verified: seat 2 signed in automatically about 1 s after the service asked,
-with no prompt; the console was back about 2.3 s after it was disconnected;
-seat 2's devices type and point into its session only; logging seat 2 off
-brings it back by itself.
+Verified (Windows 11 VM, 2026-12-11): Desktop + 3 seats, all signed in about
+35 s after On, no prompts; each sign-in blanks the seats already up for about
+3-5 s. Earlier: seat 2 signed in about 1 s after the service asked; the
+console was back about 2.3 s after it was disconnected; seat 2's devices type
+and point into its session only; logging seat 2 off brings it back by itself.
 
 Service restarts: stopping the service keeps the seat virtual devices of
 running seat sessions (tagged for a live session), so those sessions keep
@@ -125,14 +137,14 @@ their keyboard/mouse; on start the engine sees the tags and resumes routing
 to them. (Routes are cleared while the service is down, so input from
 assigned physical devices pauses for those seconds.)
 
-Known gaps: a seat whose user
-has a disconnected session is not reconnected; the console blinks for about
-2 s whenever a seat signs in while someone is on the console.
+Known gaps: the console and the seats already signed in blank for a few
+seconds whenever a seat signs in (at On, or when a seat's user signs out and
+the seat signs in again); a game running in a seat may notice its display
+going away and coming back.
 
 ## Still to come
 
-- Reconnecting disconnected seat sessions, per-seat
-  displays (milestone 4).
+- Per-seat displays (milestone 4).
 - Filters attaching to real devices (by config, not `VID_1209`), hiding
   devices from other seats' enumeration, sharing modes.
 - Change journal and dormant mode for clean disable (milestone 11).
