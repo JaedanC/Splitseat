@@ -240,11 +240,13 @@ PolicyEngine::PolicyEngine(ReportCallback onReportChanged)
       wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)),
       stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 {
+    steam_ = std::make_unique<SteamGuard>([this] { SetEvent(wake_); }); // report the change now
 }
 
 PolicyEngine::~PolicyEngine()
 {
     Stop();
+    steam_.reset();
     CloseHandle(wake_);
     CloseHandle(stop_);
 }
@@ -257,6 +259,7 @@ void PolicyEngine::Start(const Config& config, uint64_t revision)
         revision_ = revision;
     }
     TakeHotkeys(config);
+    steam_->SetEnabled(config.steamPerSeat);
     SetClassFilters(true); // devices built from now on can get the filters (see SetClassFilters)
     ResetEvent(stop_);
     thread_ = std::thread(&PolicyEngine::Run, this);
@@ -271,6 +274,7 @@ void PolicyEngine::SetConfig(const Config& config, uint64_t revision)
         revision_ = revision;
     }
     TakeHotkeys(config);
+    if (thread_.joinable()) steam_->SetEnabled(config.steamPerSeat);
     SetEvent(wake_);
 }
 
@@ -285,16 +289,19 @@ void PolicyEngine::Stop()
     if (!thread_.joinable()) return;
     SetEvent(stop_);
     thread_.join();
+    steam_->SetEnabled(false); // Steam's event as Steam made it
     if (hotkeyThread_.joinable()) hotkeyThread_.join();
     bool focusChanged;
     {
         std::lock_guard<std::mutex> lock(focusMu_);
-        focusChanged = focus_ != 0 || focusSeats_.size() != 1 || viewsHidden_;
-        focus_ = 0;
+        const std::vector<int> idle = { kFocusAssigned, kFocusAllDesktop };
+        focusChanged = focus_ != kFocusAssigned || focusSeats_ != idle || viewsHidden_;
+        focus_ = kFocusAssigned;
         viewsHidden_ = false;
         baseRoutes_.clear();
-        focusSeats_ = { 0 };
+        focusSeats_ = idle;
         for (auto& c : consoleInputs_) c.clear();
+        for (auto& c : allInputs_) c.clear();
         focusInput_.Close(); // see ResetDrivers
     }
     ResetDrivers();
@@ -317,13 +324,15 @@ void PolicyEngine::TakeHotkeys(const Config& c)
 
 std::map<std::string, std::pair<ULONG, std::string>> PolicyEngine::FullRoutesLocked() const
 {
-    auto routes = baseRoutes_;
     const int f = focus_;
-    if (f > 0 && f < kMaxSeats)
-        for (int k = 0; k < 2; ++k)
-            for (auto& id : consoleInputs_[k])
-                routes[id] = focusTarget_[f][k].empty() ? std::make_pair((ULONG)MSIN_MODE_DROP, std::string())
-                                                        : std::make_pair((ULONG)MSIN_MODE_REDIRECT, focusTarget_[f][k]);
+    if (f == kFocusAllDesktop) return {}; // no routes: every keyboard and mouse types into the Desktop
+    if (f <= 0 || f >= kMaxSeats) return baseRoutes_; // kFocusAssigned: each to its own seat
+    // Every keyboard and mouse to seat f, its own and the other seats' too.
+    std::map<std::string, std::pair<ULONG, std::string>> routes;
+    for (int k = 0; k < 2; ++k)
+        for (auto& id : allInputs_[k])
+            routes[id] = focusTarget_[f][k].empty() ? std::make_pair((ULONG)MSIN_MODE_DROP, std::string())
+                                                    : std::make_pair((ULONG)MSIN_MODE_REDIRECT, focusTarget_[f][k]);
     return routes;
 }
 
@@ -353,14 +362,13 @@ std::string PolicyEngine::SetFocus(int seat)
 {
     {
         std::lock_guard<std::mutex> lock(focusMu_);
-        if (seat < 0 && focusSeats_.size() <= 1) return "no seat can take the keyboard and mouse yet: none has been signed in by Multiseat";
-        if (seat < 0) {
+        if (seat < 0 || seat == kFocusNext) {
             const auto cur = std::find(focusSeats_.begin(), focusSeats_.end(), focus_.load());
             const size_t i = cur == focusSeats_.end() ? 0 : (size_t)(cur - focusSeats_.begin());
             seat = focusSeats_[(i + 1) % focusSeats_.size()];
         }
         if (std::find(focusSeats_.begin(), focusSeats_.end(), seat) == focusSeats_.end())
-            return SeatLabel(seat) + " cannot take the keyboard and mouse: it has no session started by Multiseat";
+            return SeatLabel(seat) + " cannot take the keyboards and mice: it has no session started by Multiseat";
         if (seat == focus_) return {};
         focus_ = seat;
         // While the screens are hidden everything stays with the Desktop; the focus applies when
@@ -370,7 +378,9 @@ std::string PolicyEngine::SetFocus(int seat)
             PushRoutesLocked(focusInput_, FullRoutesLocked(), false);
         }
     }
-    Log("Keyboard and mouse now go to %s", seat == 0 ? "the Desktop" : SeatLabel(seat).c_str());
+    Log("Keyboards and mice: %s", seat == kFocusAssigned    ? "each to the seat it is assigned to"
+                                  : seat == kFocusAllDesktop ? "all to the Desktop"
+                                                             : ("all to " + SeatLabel(seat)).c_str());
     if (onFocus_) onFocus_();
     return {};
 }
@@ -382,6 +392,7 @@ void PolicyEngine::SetViewsHidden(int hidden)
         const bool want = hidden < 0 ? !viewsHidden_ : hidden != 0;
         if (want == viewsHidden_) return;
         viewsHidden_ = want;
+        if (!want) focus_ = kFocusAssigned; // screens back: each keyboard and mouse to its own seat again
         if (focusInput_.IsOpen() || focusInput_.Open()) {
             if (want) focusInput_.ClearRoute(""); // every keyboard and mouse: the Desktop
             else PushRoutesLocked(focusInput_, FullRoutesLocked(), false);
@@ -401,7 +412,7 @@ void PolicyEngine::HotkeyLoop()
     while (WaitForSingleObject(stop_, 50) == WAIT_TIMEOUT) {
         std::string id[2];
         std::string name[2];
-        bool fired[2] = {}, fromConsole = false;
+        bool fired[2] = {};
         {
             std::lock_guard<std::mutex> lock(focusMu_);
             if (!focusInput_.IsOpen()) {
@@ -431,17 +442,16 @@ void PolicyEngine::HotkeyLoop()
                 last[slot] = st.Count[slot];
             }
             baseline = true;
-            fromConsole = fired[MSIN_HOTKEY_NEXT_SEAT] && consoleInputs_[0].count(id[MSIN_HOTKEY_NEXT_SEAT]) > 0;
         }
         // Show/hide the screens: from any keyboard (a seat's player can get to the Desktop too).
         if (fired[MSIN_HOTKEY_VIEWS]) SetViewsHidden(-1);
         if (fired[MSIN_HOTKEY_NEXT_SEAT]) {
-            // A seat's own keyboard keeps its seat; this shortcut only moves the PC's own devices.
-            if (!fromConsole) {
-                Log("%s on %s ignored: that keyboard belongs to a seat", name[0].c_str(), id[0].c_str());
-                continue;
-            }
-            const std::string err = viewsHidden_ ? std::string("the seat screens are hidden: show them first") : SetFocus(-1);
+            // From any keyboard: the fallback for a seat that lost its own keyboard or mouse, and
+            // for a Desktop with none. While the screens are hidden it shows them first (each to
+            // its own seat, which the screens' notice says); the next press moves on.
+            std::string err;
+            if (viewsHidden_) SetViewsHidden(0);
+            else err = SetFocus(kFocusNext);
             if (!err.empty()) {
                 Log("%s: %s", name[0].c_str(), err.c_str());
                 if (onHotkeyError_) onHotkeyError_(name[0] + ": " + err);
@@ -797,7 +807,10 @@ void PolicyEngine::ApplyOnce()
             const DeviceNode& node = tree.nodes[n];
             owners[node.instanceId] = { id, seat };
             labels[node.instanceId] = name;
-            if (seat == 0) continue; // the Desktop: its devices work as without Multiseat
+            // The Desktop: its keyboards and mice type into it (no route), and only the Desktop's
+            // session may open its devices (an unassigned gamepad, say, is usable from every seat;
+            // one assigned to the Desktop only there).
+            if (seat == 0) { policies[node.instanceId] = seatMask(0); continue; }
             policies[node.instanceId] = enabled ? seatMask(seat) : 1ull; // disabled seat: services only
             const bool keyboard = node.kind == DeviceKind::Keyboard, mouse = node.kind == DeviceKind::Mouse;
             if (!keyboard && !mouse) continue;
@@ -824,11 +837,14 @@ void PolicyEngine::ApplyOnce()
         }
     }
 
-    std::set<std::string> consoleIn[2]; // the PC's own keyboard/mouse collections (KVM)
+    std::set<std::string> consoleIn[2]; // the Desktop's keyboard/mouse collections: unassigned or assigned to it
+    std::set<std::string> allIn[2];     // every keyboard/mouse collection but the seats' own (KVM "all to")
 
     // ------------------------------------------------ 3b. physical devices the filters attach to
-    // The filters only take over devices that are assigned to a seat (attach_list.h). Safety:
-    // the console always keeps at least one keyboard and one mouse; a seat cannot take the last.
+    // The filters take over devices assigned to a seat (attach_list.h), and while another seat is
+    // enabled the Desktop's too (for the shortcuts and the KVM). A seat may take every keyboard
+    // and mouse, leaving the Desktop none: the shortcuts work on every filtered keyboard, so the
+    // show/hide shortcut (everything to the Desktop) or the KVM one gets it back.
     {
         auto isVirtual = [&](int n) {
             for (; n >= 0; n = tree.nodes[n].parent) {
@@ -847,39 +863,28 @@ void PolicyEngine::ApplyOnce()
         bool otherSeats = false;
         for (int s = 1; s < kMaxSeats; ++s) otherSeats |= seatEnabled(s);
         std::set<std::string> want;
-        int total[2] = {}, away[2] = {};
-        std::vector<std::string> awayIds[2];
         for (size_t n = 0; n < tree.nodes.size(); ++n) {
             const DeviceNode& node = tree.nodes[n];
             const int k = node.kind == DeviceKind::Keyboard ? 0 : node.kind == DeviceKind::Mouse ? 1 : -1;
-            if (k < 0) continue;
-            // Devices assigned to seat 1 (this PC) count as the PC's own as well.
+            if (k < 0 || underTerminal((int)n)) continue;
             const auto own = owners.find(node.instanceId);
-            const bool pcOwn = own == owners.end() || (!own->second.first.empty() && own->second.second == 0);
-            if (pcOwn && !underTerminal((int)n)) {
+            if (own != owners.end() && own->second.first.empty()) continue; // a seat's own virtual device
+            allIn[k].insert(node.instanceId);
+            // Unassigned, or assigned to the Desktop: the Desktop's.
+            if (own == owners.end() || own->second.second == 0) {
                 consoleIn[k].insert(node.instanceId);
                 if (otherSeats && !isVirtual((int)n)) want.insert(node.instanceId);
             }
-            if (isVirtual((int)n)) continue;
-            ++total[k];
-            auto o = owners.find(node.instanceId);
-            if (o == owners.end() || o->second.first.empty()) continue;
-            const int seat = o->second.second;
-            if (seatSession[seat] < 0 || (DWORD)seatSession[seat] != consoleSession) { ++away[k]; awayIds[k].push_back(node.instanceId); }
-        }
-        // Assigned devices (config keys) left entirely with the console: no filter, route or policy.
-        std::set<std::string> keepAssigned;
-        for (int k = 0; k < 2; ++k) {
-            if (!total[k] || away[k] < total[k]) continue;
-            for (auto& id : awayIds[k]) keepAssigned.insert(owners[id].first);
-            rep.notes.push_back(std::string("Every ") + (k ? "mouse" : "keyboard") + " is assigned to a seat: they stay with the console "
-                                "until it has one of its own (plug in another " + (k ? "mouse" : "keyboard") + ")");
         }
         for (auto& [inst, owner] : owners) {
             if (owner.first.empty()) continue;
-            if (keepAssigned.count(owner.first)) { routes.erase(inst); policies.erase(inst); continue; }
+            // Assigned virtual devices too (the frontend's test keyboards/mice, VID_1209): the
+            // filters always attach to them, but only to a stack started while they were listed in
+            // UpperFilters (Multiseat on). Listing them here restarts one made while it was off,
+            // otherwise its input would reach the console instead of its seat. Not the terminal
+            // input of RDP sessions.
             const int idx = tree.Find(inst);
-            if (idx >= 0 && !isVirtual(idx)) want.insert(inst);
+            if (idx >= 0 && !underTerminal(idx)) want.insert(inst);
         }
         SyncAttachList(tree, want, &rep.notes);
     }
@@ -890,21 +895,23 @@ void PolicyEngine::ApplyOnce()
                             "input is held back, since Windows would deliver it to the console.");
 
     // ------------------------------------------------ 4. push differences to the filters
-    // KVM focus: seats the PC's keyboard and mouse can move to have a session whose input
-    // Multiseat set up (PrepareSeatInput) and both virtual devices.
-    std::vector<int> focusSeats = { 0 };
+    // The KVM cycle: each to its own seat, then all to each seat that can take input (a session
+    // whose input Multiseat set up, PrepareSeatInput, and both virtual devices), then all to the
+    // Desktop.
+    std::vector<int> focusSeats = { kFocusAssigned };
     for (int s = 1; s < kMaxSeats; ++s)
         if (seatEnabled(s) && seatSession[s] > 0 && inputSession_[s] == seatSession[s] && seatCollection[s][0] >= 0 && seatCollection[s][1] >= 0)
             focusSeats.push_back(s);
+    focusSeats.push_back(kFocusAllDesktop);
     std::unique_lock<std::mutex> focusLock(focusMu_);
     bool focusChanged = focusSeats != focusSeats_;
     focusSeats_ = focusSeats;
-    for (int k = 0; k < 2; ++k) consoleInputs_[k] = consoleIn[k];
+    for (int k = 0; k < 2; ++k) { consoleInputs_[k] = consoleIn[k]; allInputs_[k] = allIn[k]; }
     for (int s = 0; s < kMaxSeats; ++s)
         for (int k = 0; k < 2; ++k) focusTarget_[s][k] = seatCollection[s][k] >= 0 ? tree.nodes[seatCollection[s][k]].instanceId : "";
     if (std::find(focusSeats.begin(), focusSeats.end(), focus_.load()) == focusSeats.end()) {
-        Log("%s can no longer take the keyboard and mouse; back to the Desktop", SeatLabel(focus_.load()).c_str());
-        focus_ = 0;
+        Log("%s can no longer take the keyboards and mice; back to each its own seat", SeatLabel(focus_.load()).c_str());
+        focus_ = kFocusAssigned;
         focusChanged = true;
     }
     baseRoutes_ = routes;
@@ -989,6 +996,7 @@ void PolicyEngine::ApplyOnce()
         }
     for (auto& [inst, d] : devices) rep.devices.push_back(d);
 
+    steam_->Status(rep);
     Writer w(MsgType::DriverStatus);
     rep.Write(w);
     bool changed;

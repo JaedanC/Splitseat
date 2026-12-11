@@ -56,9 +56,9 @@ public:
     double driverReportAt = 0;
     double agentsReceivedAt = 0;
     int active = -1;             // Multiseat on (1) / off (0) as the service reports it; -1 = unknown
-    int focus = 0;               // seat with this PC's keyboard and mouse (0 = the Desktop)
+    int focus = 0;               // where the keyboards and mice go (multiseat::kFocusAssigned, a seat, kFocusAllDesktop)
     bool viewsHidden = false;    // seat screens hidden: everything types into the Desktop
-    std::vector<int> focusSeats{ 0 }; // seats they can move to now
+    std::vector<int> focusSeats{ 0, 0xFE }; // the KVM cycle now (see protocol.h FocusState)
     std::string lastError;       // last Error message from the service
     double lastErrorAt = -100;
     std::string lastAck;         // last Ack message (a request succeeded)

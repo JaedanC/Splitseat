@@ -8,6 +8,8 @@ add_executable(multiseat_frontend WIN32
   src/app_identify.cpp
   src/app_service.cpp
   src/app_vinput.cpp
+  src/app_applications.cpp
+  src/view_notice.cpp
   src/audio_probe.cpp
   src/probe_rawinput.cpp
   src/screen_notice.cpp

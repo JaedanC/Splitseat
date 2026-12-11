@@ -87,7 +87,10 @@ struct MonitorInfo {
     std::string adapter;     // GPU driving it
     RECT rect{};             // desktop coordinates
     bool primary = false;
+    int refreshHz = 60;      // current refresh rate
 };
+// The refresh rate of the monitor containing a desktop point (the nearest one), 60 if unknown.
+int MonitorRefreshAt(const std::vector<MonitorInfo>& monitors, POINT pt);
 std::vector<MonitorInfo> EnumerateMonitors();
 std::vector<SocketEntry> EnumerateListeningSockets();
 

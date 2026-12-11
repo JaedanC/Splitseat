@@ -3,6 +3,7 @@
 #include "service_client.h"
 #include "app_displays.h"
 #include "screen_notice.h"
+#include "view_notice.h"
 #include <multiseat/config.h>
 #include <multiseat/protocol.h>
 
@@ -74,7 +75,7 @@ private:
     void SetKvm(int group, int view);
     void UpdatePreviews();
     struct ID3D11ShaderResourceView* PreviewFor(int seat, int seatMonitor, float* aspect);
-    bool ViewPixels(const multiseat::DisplayView& v, int& w, int& h) const; // a view's drawable size (native resolution)
+    bool ViewPixels(const multiseat::DisplayView& v, int& w, int& h, int& hz) const; // a view's drawable size (native resolution) and its monitor's refresh rate
     std::vector<multiseat::SeatMonitorSpec> SeatSpecs(int seat) const;
     void UpdateSimulatedMonitors();          // restart test patterns when a seat's monitors change
     void BuildDefaultLayout(ImGuiID dockspace);
@@ -114,6 +115,10 @@ private:
     // ---- network (app_network.cpp)
     void DrawNetwork();
 
+    // ---- applications that need help to run once per seat, e.g. Steam (app_applications.cpp)
+    void DrawApplications();
+    bool steamPerSeat_ = true;
+
     // ---- virtual keyboards and mice (app_vinput.cpp)
     void DrawVirtualInput();
     void RefreshVInput(bool force);
@@ -127,6 +132,11 @@ private:
     std::string ServiceStatusText() const;
     bool ServiceInSync() const;
     void PushConfigToService();
+    // While Multiseat is on, edits (assignments, seats, screens, shortcuts...) reach the service
+    // by themselves, once they have stopped changing for a moment.
+    void AutoApplyConfig(double now);
+    std::string autoPending_, autoPushed_;
+    double autoPendingAt_ = 0, nextAutoCheck_ = 0;
     void LoadConfigFromService();
     void LaunchSibling(const wchar_t* exe, const wchar_t* args); // start a tool from the frontend's folder
     int SeatForAgent(const AgentInfo& a) const;
@@ -258,7 +268,7 @@ public:
 private:
     void DrawPowerSwitch();                 // in the menu bar
     void DrawFocusSwitch();                 // in the menu bar: who has this PC's keyboard and mouse
-    int Focus() const;                      // seat with this PC's keyboard and mouse (0 = this PC)
+    int Focus() const;                      // where the keyboards and mice go (multiseat::kFocus*, or a seat)
     int focusSent_ = -1;                    // last focus sent to the compositor
     // Seat screens hidden (the Desktop gets every keyboard and mouse) and the shortcuts.
 public:
@@ -277,6 +287,14 @@ private:
     int toastHidden_ = -1;                  // last hidden state the ImGui toast saw
     double toastAt_ = -100;
     ScreenNotice notice_;
+    // Notices on the seat screens (view_notice.h): where the keyboards and mice go after a KVM
+    // switch, and the shortcuts when the screens appear.
+    void UpdateViewNotices(double now);
+    std::string FocusName(int focus) const; // "Each to its own seat", "All to Seat 2", ...
+    ViewNotices viewNotices_;
+    bool viewHints_ = true;                 // also when Multiseat turns on and the screens are shown again
+    int noticeFocus_ = -2, noticeHidden_ = -1; // last seen (-2 = off)
+    double noticeUntil_ = 0, noticeLength_ = 1;
     bool openShortcuts_ = false;
     int capturing_ = -1;                    // shortcut being recorded: 0 = show/hide, 1 = next seat
     std::string captureError_;

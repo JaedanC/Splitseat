@@ -44,6 +44,9 @@ struct DisplayView {
     // nothing is scaled), otherwise resW x resH.
     bool native = true;
     int resW = 1920, resH = 1080;
+    // The seat monitor's refresh rate: 0 = the refresh rate of the physical monitor this view is
+    // shown on (so a 240 Hz monitor gets 240 frames a second), otherwise this many Hz.
+    int hz = 0;
     // Shown only while this seat has the PC's own keyboard and mouse (KVM, Ctrl+Alt+PageDown):
     // for a seat that takes over a whole monitor it shares with the Desktop. Off (the default,
     // also for new views) = always shown.
@@ -53,9 +56,12 @@ struct DisplayView {
 
 constexpr int kMaxSeatMonitors = 4; // = MSSD_MAX_MONITORS
 
+constexpr int kMinSeatHz = 24, kMaxSeatHz = 240; // what the seat display offers (its EDID range)
+
 struct SeatMonitorSpec {
     int width = 1920, height = 1080;
-    bool operator==(const SeatMonitorSpec& o) const { return width == o.width && height == o.height; }
+    int hz = 60;
+    bool operator==(const SeatMonitorSpec& o) const { return width == o.width && height == o.height && hz == o.hz; }
 };
 
 struct DisplayLayout {
@@ -75,8 +81,10 @@ int ActiveKvmView(const DisplayLayout& l, int group);
 // The monitors seat 'seat' needs (index = DisplayView::seatMonitor), empty if it has no view.
 // viewPixels gives a view's drawable size in pixels (false if it is not placed, e.g. its
 // physical monitor is missing). Native sizes are rounded the way the driver does.
-std::vector<SeatMonitorSpec> SeatMonitorSpecs(const DisplayLayout& l, int seat, const std::function<bool(const DisplayView&, int& w, int& h)>& viewPixels);
-SeatMonitorSpec RoundSeatMonitor(int width, int height);
+// viewMonitor gives a view's drawable size in pixels and the refresh rate of the monitor it is
+// on (false if it is not placed, e.g. its physical monitor is missing).
+std::vector<SeatMonitorSpec> SeatMonitorSpecs(const DisplayLayout& l, int seat, const std::function<bool(const DisplayView&, int& w, int& h, int& hz)>& viewMonitor);
+SeatMonitorSpec RoundSeatMonitor(int width, int height, int hz = 60);
 
 // Renumber each seat's monitors densely (0, 1, ...) in order of first use, keeping which views
 // share a monitor. Call after removing views or changing a view's seat.

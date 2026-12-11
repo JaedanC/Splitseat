@@ -44,6 +44,13 @@ struct DriverReport {
     std::vector<FilteredDevice> devices;
     std::vector<std::string> notes; // things the engine could not do as configured
 
+    // Applications (service/src/steam_guard.h): one Steam per seat.
+    enum SteamState : uint8_t { SteamOff = 0, SteamNotRunning = 1, SteamGuarded = 2, SteamFailed = 3 };
+    uint8_t steamState = SteamOff;      // SteamOff: the setting is off (or Multiseat is)
+    std::vector<int32_t> steamSessions; // Windows sessions running steam.exe
+    std::string steamOwner;             // account whose Steam holds the machine-wide event
+    std::string steamError;             // SteamFailed: why
+
     void Write(Writer& w) const;
     bool Read(Reader& r);
 };

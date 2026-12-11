@@ -592,8 +592,12 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         req.Size = sizeof(req);
         req.Count = (ULONG)std::clamp(count, 0, MSSD_MAX_MONITORS);
         for (int k = 0; k < count; ++k) {
-            const uint32_t w = r.u32(), h = r.u32();
-            if (k < MSSD_MAX_MONITORS) { req.Monitors[k].Width = w; req.Monitors[k].Height = h; req.Monitors[k].RefreshHz = 60; }
+            const uint32_t w = r.u32(), h = r.u32(), hz = r.u32();
+            if (k < MSSD_MAX_MONITORS) {
+                req.Monitors[k].Width = w;
+                req.Monitors[k].Height = h;
+                req.Monitors[k].RefreshHz = std::clamp<uint32_t>(hz ? hz : 60, kMinSeatHz, kMaxSeatHz);
+            }
         }
         if (!r.good()) return false;
         std::string error;
@@ -642,8 +646,8 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         std::string error;
         if (!CallerIsAdmin(c) && c->session != WTSGetActiveConsoleSessionId()) error = "only an administrator or the console user may move the keyboard and mouse";
         else if (!active_ || !engine_) error = "Multiseat is off";
-        else if (seat != 0xFF && seat >= kMaxSeats) error = "no such seat";
-        else error = engine_->SetFocus(seat == 0xFF ? -1 : seat);
+        else if (seat != kFocusNext && seat != kFocusAllDesktop && seat >= kMaxSeats) error = "no such seat";
+        else error = engine_->SetFocus(seat);
         if (!error.empty()) SendTo(c, ErrorMessage(error));
         return true;
     }

@@ -25,6 +25,11 @@ void DriverReport::Write(Writer& w) const
     }
     w.u32((uint32_t)notes.size());
     for (auto& n : notes) w.str(n);
+    w.u8(steamState);
+    w.u32((uint32_t)steamSessions.size());
+    for (int32_t s : steamSessions) w.u32((uint32_t)s);
+    w.str(steamOwner);
+    w.str(steamError);
 }
 
 bool DriverReport::Read(Reader& r)
@@ -50,6 +55,11 @@ bool DriverReport::Read(Reader& r)
     }
     notes.resize(r.count(256));
     for (auto& n : notes) n = r.str();
+    steamState = r.u8();
+    steamSessions.resize(r.count(64));
+    for (auto& s : steamSessions) s = (int32_t)r.u32();
+    steamOwner = r.str();
+    steamError = r.str();
     return r.good();
 }
 

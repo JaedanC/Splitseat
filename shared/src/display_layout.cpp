@@ -28,7 +28,7 @@ bool SameView(const DisplayView& a, const DisplayView& b)
     return a.seat == b.seat && a.monitor == b.monitor && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.winX == b.winX &&
            a.winY == b.winY && a.winW == b.winW && a.winH == b.winH && a.fit == b.fit && a.kvmGroup == b.kvmGroup &&
            a.seatMonitor == b.seatMonitor && a.native == b.native && a.resW == b.resW && a.resH == b.resH &&
-           a.focusOnly == b.focusOnly;
+           a.focusOnly == b.focusOnly && a.hz == b.hz;
 }
 
 } // namespace
@@ -43,6 +43,7 @@ bool DisplayLayout::operator==(const DisplayLayout& o) const
 
 // view=<seat1> | <monitor or "window"> | x y w h | winX winY winW winH | fit | kvm | seat monitor | native or WxH
 //      | "focus" (shown only while the seat has the keyboard and mouse) or "always"
+//      | refresh rate in Hz, or "monitor" (the physical monitor's)
 std::string SerializeDisplayLayout(const DisplayLayout& l)
 {
     std::ostringstream o;
@@ -54,6 +55,9 @@ std::string SerializeDisplayLayout(const DisplayLayout& l)
         if (v.native) o << "native";
         else o << v.resW << "x" << v.resH;
         o << " | " << (v.focusOnly ? "focus" : "always");
+        o << " | ";
+        if (v.hz > 0) o << v.hz;
+        else o << "monitor";
         o << "\n";
     }
     for (auto& [group, view] : l.kvmActive) o << "kvm=" << group << " " << view << "\n";
@@ -89,6 +93,8 @@ void ParseDisplayLine(const std::string& key, const std::string& value, DisplayL
         if (sscanf_s(f[7].c_str(), "%dx%d", &w, &h) == 2 && w >= 320 && h >= 200) { v.native = false; v.resW = w; v.resH = h; }
     }
     if (f.size() > 8) v.focusOnly = f[8] == "focus";
+    if (f.size() > 9 && f[9] != "monitor") v.hz = std::clamp(atoi(f[9].c_str()), 0, kMaxSeatHz);
+    if (v.hz && v.hz < kMinSeatHz) v.hz = kMinSeatHz;
     v.w = std::clamp(v.w, 0.01f, 1.0f);
     v.h = std::clamp(v.h, 0.01f, 1.0f);
     v.winW = std::max(v.winW, 64);
@@ -110,15 +116,16 @@ DisplayLayout ParseDisplayLayout(const std::string& text)
     return l;
 }
 
-SeatMonitorSpec RoundSeatMonitor(int width, int height)
+SeatMonitorSpec RoundSeatMonitor(int width, int height, int hz)
 {
     SeatMonitorSpec s;
     s.width = std::clamp(width, 640, 7680) & ~7;
     s.height = std::clamp(height, 360, 4320) & ~1;
+    s.hz = std::clamp(hz, kMinSeatHz, kMaxSeatHz);
     return s;
 }
 
-std::vector<SeatMonitorSpec> SeatMonitorSpecs(const DisplayLayout& l, int seat, const std::function<bool(const DisplayView&, int& w, int& h)>& viewPixels)
+std::vector<SeatMonitorSpec> SeatMonitorSpecs(const DisplayLayout& l, int seat, const std::function<bool(const DisplayView&, int& w, int& h, int& hz)>& viewMonitor)
 {
     std::vector<SeatMonitorSpec> specs;
     std::vector<bool> sized;
@@ -127,9 +134,11 @@ std::vector<SeatMonitorSpec> SeatMonitorSpecs(const DisplayLayout& l, int seat, 
         const int k = std::clamp(v.seatMonitor, 0, kMaxSeatMonitors - 1);
         if ((int)specs.size() <= k) { specs.resize(k + 1); sized.resize(k + 1, false); }
         if (sized[k]) continue; // the first view showing a monitor decides its size
-        int w = 0, h = 0;
-        if (!v.native) { specs[k] = RoundSeatMonitor(v.resW, v.resH); sized[k] = true; }
-        else if (viewPixels(v, w, h) && w > 0 && h > 0) { specs[k] = RoundSeatMonitor(w, h); sized[k] = true; }
+        int w = 0, h = 0, monitorHz = 60;
+        const bool placed = viewMonitor(v, w, h, monitorHz) && w > 0 && h > 0;
+        const int hz = v.hz > 0 ? v.hz : monitorHz;
+        if (!v.native) { specs[k] = RoundSeatMonitor(v.resW, v.resH, hz); sized[k] = true; }
+        else if (placed) { specs[k] = RoundSeatMonitor(w, h, hz); sized[k] = true; }
     }
     return specs;
 }

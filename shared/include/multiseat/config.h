@@ -61,6 +61,10 @@ struct Config {
     DisplayLayout display;                        // where seats' screens appear
     std::string hotkeyViews = kDefaultHotkeyViews; // show/hide every seat screen (everything types into the Desktop while hidden)
     std::string hotkeyNext = kDefaultHotkeyNext;   // this PC's keyboard and mouse to the next seat
+    // Applications: let each seat run its own Steam. Steam signs out the Steam of every other
+    // Windows session when it starts (through its machine-wide event, see service/src/steam_guard.h);
+    // while Multiseat is on, the service stops that.
+    bool steamPerSeat = true;
 
     Config() { Reset(); }
     void Reset();                                 // default seats, no devices

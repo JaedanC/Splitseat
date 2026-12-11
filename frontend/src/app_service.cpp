@@ -44,6 +44,18 @@ void App::PushConfigToService()
     }
 }
 
+void App::AutoApplyConfig(double now)
+{
+    if (now < nextAutoCheck_) return;
+    nextAutoCheck_ = now + 0.2;
+    if (!IsOn() || !service_.Connected() || !service_.hasConfig) { autoPending_.clear(); return; }
+    const std::string text = SerializeConfig();
+    if (text == service_.configText) { autoPending_.clear(); return; }
+    if (text != autoPending_) { autoPending_ = text; autoPendingAt_ = now; return; } // still changing (typing, dragging)
+    if (now - autoPendingAt_ < 0.5 || text == autoPushed_) return;                  // settle; never resend one the service refused
+    if (service_.SendConfig(text)) autoPushed_ = text;
+}
+
 void App::LoadConfigFromService()
 {
     if (!service_.hasConfig || !ConfirmClose()) return;

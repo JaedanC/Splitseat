@@ -70,6 +70,8 @@ void App::Frame()
     UpdateHotkeys();
     notice_.Update(IsOn() && (service_.Connected() || (compositor_ && compositor_->Connected())), ViewsHidden(), hotkeyViews_, now,
                    [this] { if (ViewsHidden()) ToggleViews(); });
+    UpdateViewNotices(now);
+    AutoApplyConfig(now);
     DrawSeats();
     DrawDeviceTree();
     DrawInspector();
@@ -80,6 +82,7 @@ void App::Frame()
     DrawSessions();
     DrawObjects();
     DrawNetwork();
+    DrawApplications();
     DrawDrivers();
     DrawConfigReport();
     DrawMonitorIdentify();
@@ -109,6 +112,7 @@ void App::BuildDefaultLayout(ImGuiID dockspace)
     ImGui::DockBuilderDockWindow("Sessions", right);
     ImGui::DockBuilderDockWindow("Global Objects", right);
     ImGui::DockBuilderDockWindow("Network", right);
+    ImGui::DockBuilderDockWindow("Applications", right);
     ImGui::DockBuilderDockWindow("Drivers", right);
     ImGui::DockBuilderFinish(dockspace);
 }
@@ -543,9 +547,21 @@ void App::DrawInspector()
     ImGui::SeparatorText("Seat and sharing");
     const Feed f = EffectiveFeed(idx);
     ImGui::PushTextWrapPos(0.0f);
+    // What the assignment means while Multiseat is on (keyboards and mice: where they type).
+    auto meaning = [&](int owner) {
+        if (owner < 0)
+            return std::string("Unassigned: a keyboard or mouse types into the ") + seats_[0].name +
+                   "; any other device (a gamepad, say) can be used from every seat. Assign it to give it to one seat only.";
+        if (owner == 0)
+            return "Assigned to the " + seats_[0].name + ": it types into the " + seats_[0].name + ", and only the " + seats_[0].name +
+                   " can use it (no seat sees it).";
+        return "Assigned to " + seats_[owner].name + ": as soon as Multiseat is on it works only in " + seats_[owner].name +
+               " and stops moving the " + seats_[0].name + "'s cursor. If the " + seats_[0].name + " is left without a keyboard or mouse, " +
+               hotkeyViews_ + " on any keyboard hides the seat screens and sends everything to it, and " + hotkeyNext_ +
+               " lends every keyboard and mouse to one seat at a time.";
+    };
     if (f.owner < 0) {
-        ImGui::TextColored(kDim, "Unassigned: in routed mode no seat sees this device. Assign it to a seat first; "
-                                 "that seat owns it and can then share it with others.");
+        ImGui::TextColored(kDim, "%s", meaning(-1).c_str());
     } else if (f.inherited) {
         ImGui::TextColored(seats_[f.owner].color, "%s, %s", seats_[f.owner].name.c_str(), kModes[(int)f.mode].name);
         ImGui::TextColored(kDim, "Inherited from %s. Seat and sharing mode are set there.", DeviceLabel(f.fromId).c_str());
@@ -554,6 +570,7 @@ void App::DrawInspector()
         SeatBadge(seats_[f.owner].name.c_str(), seats_[f.owner].color, true);
         ImGui::SameLine();
         ImGui::TextUnformatted("owns this device");
+        ImGui::TextColored(kDim, "%s", meaning(f.owner).c_str());
 
         DevicePolicy& pol = policy_[n.instanceId];
         const uint32_t kinds = DeviceKinds(idx);

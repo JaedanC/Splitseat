@@ -360,6 +360,10 @@ public:
         Log("#%lu   auto-logon: %s", n_, d->fInheritAutoLogon ? Narrow(d->UserName).c_str() : "no (no stored credentials)");
         d->fInheritInitialProgram = FALSE;
         d->fMouse = TRUE;
+        // RDP performance flags (TS_PERF_*). Most are "disable X" bits; font smoothing and
+        // desktop composition are "enable" bits, so 0 means no ClearType/anti-aliased text in
+        // the seat's session. The seat's screen is local, so leave everything on.
+        d->PerformanceFlags = 0x00000080 /* TS_PERF_ENABLE_FONT_SMOOTHING */ | 0x00000100 /* TS_PERF_ENABLE_DESKTOP_COMPOSITION */;
         d->ColorDepth = 32;              // WRDS uses bits per pixel here
         d->HRes = (USHORT)RegDword(L"SpikeSeatWidth", 1920);
         d->VRes = (USHORT)RegDword(L"SpikeSeatHeight", 1080);

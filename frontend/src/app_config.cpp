@@ -112,6 +112,7 @@ multiseat::Config App::ToConfig() const
     c.display = layout_;
     c.hotkeyViews = hotkeyViews_;
     c.hotkeyNext = hotkeyNext_;
+    c.steamPerSeat = steamPerSeat_;
     return c;
 }
 
@@ -136,6 +137,7 @@ void App::FromConfig(const multiseat::Config& c)
     layout_ = c.display;
     hotkeyViews_ = c.hotkeyViews;
     hotkeyNext_ = c.hotkeyNext;
+    steamPerSeat_ = c.steamPerSeat;
     selectedView_ = -1;
     LayoutChanged();
 }
@@ -249,6 +251,7 @@ void App::NewConfig()
     seatCount_ = 2;
     hotkeyViews_ = multiseat::kDefaultHotkeyViews;
     hotkeyNext_ = multiseat::kDefaultHotkeyNext;
+    steamPerSeat_ = true;
     assigned_.clear();
     policy_.clear();
     records_.clear();

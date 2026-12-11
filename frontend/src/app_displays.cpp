@@ -440,7 +440,8 @@ void App::StartTestSources()
         std::wstring sizes;
         for (size_t k = 0; k < specs.size(); ++k)
             sizes += (k ? L"," : L"") + std::to_wstring(specs[k].width) + L"x" + std::to_wstring(specs[k].height);
-        std::wstring cmd = L"\"" + dir + L"\\MultiseatTestSource.exe\" " + std::to_wstring(n) + L" " + sizes + L" 60 --owner " + std::to_wstring(GetCurrentProcessId());
+        std::wstring cmd = L"\"" + dir + L"\\MultiseatTestSource.exe\" " + std::to_wstring(n) + L" " + sizes + L" " + std::to_wstring(specs[0].hz) +
+                           L" --owner " + std::to_wstring(GetCurrentProcessId());
         STARTUPINFOW si = { sizeof(si) };
         PROCESS_INFORMATION pi = {};
         if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &si, &pi)) {
@@ -453,17 +454,19 @@ void App::StartTestSources()
     }
 }
 
-bool App::ViewPixels(const DisplayView& v, int& w, int& h) const
+bool App::ViewPixels(const DisplayView& v, int& w, int& h, int& hz) const
 {
     if (v.IsWindow()) {
         RECT frame = { 0, 0, 0, 0 };
         AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
         w = v.winW - (frame.right - frame.left);
         h = v.winH - (frame.bottom - frame.top);
+        hz = MonitorRefreshAt(monitors_, POINT{ v.winX + v.winW / 2, v.winY + v.winH / 2 });
         return w > 0 && h > 0;
     }
     const MonitorInfo* m = FindMonitor(monitors_, v.monitor);
     if (!m) return false;
+    hz = m->refreshHz;
     const float mw = (float)(m->rect.right - m->rect.left), mh = (float)(m->rect.bottom - m->rect.top);
     w = (int)lroundf((v.x + v.w) * mw) - (int)lroundf(v.x * mw);
     h = (int)lroundf((v.y + v.h) * mh) - (int)lroundf(v.y * mh);
@@ -472,7 +475,7 @@ bool App::ViewPixels(const DisplayView& v, int& w, int& h) const
 
 std::vector<multiseat::SeatMonitorSpec> App::SeatSpecs(int seat) const
 {
-    return multiseat::SeatMonitorSpecs(layout_, seat, [this](const DisplayView& v, int& w, int& h) { return ViewPixels(v, w, h); });
+    return multiseat::SeatMonitorSpecs(layout_, seat, [this](const DisplayView& v, int& w, int& h, int& hz) { return ViewPixels(v, w, h, hz); });
 }
 
 // While simulating: when a seat's monitors (count or sizes) change and the layout has been
@@ -590,30 +593,41 @@ int App::Focus() const
     return service_.Connected() && service_.active == 1 ? service_.focus : 0;
 }
 
+std::string App::FocusName(int focus) const
+{
+    if (focus == multiseat::kFocusAllDesktop) return "All to the " + seats_[0].name;
+    if (focus > 0 && focus < multiseat::kMaxSeats) return "All to " + seats_[focus].name;
+    return "Each to its own seat";
+}
+
 void App::DrawFocusSwitch()
 {
     if (!service_.Connected() || service_.active != 1) return;
-    const auto& seats = service_.focusSeats;
+    const auto& cycle = service_.focusSeats;
     const int focus = service_.focus;
-    auto label = [&](int s) { return seats_[std::clamp(s, 0, multiseat::kMaxSeats - 1)].name; };
     ImGui::SameLine();
-    ImGui::TextColored(kDim, "Keyboard + mouse:");
+    ImGui::TextColored(kDim, "Keyboards + mice:");
     ImGui::SameLine();
-    const ImVec4 c = seats_[std::clamp(focus, 0, multiseat::kMaxSeats - 1)].color;
+    const ImVec4 c = focus == multiseat::kFocusAssigned ? ImVec4(0.5f, 0.52f, 0.58f, 1)
+                     : focus == multiseat::kFocusAllDesktop ? seats_[0].color
+                                                            : seats_[std::clamp(focus, 0, multiseat::kMaxSeats - 1)].color;
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(c.x * 0.45f, c.y * 0.45f, c.z * 0.45f, 1));
-    const std::string text = "  " + label(focus) + "  ";
-    if (ImGui::SmallButton(text.c_str()) && seats.size() > 1) service_.SendFocus(-1);
+    const std::string text = "  " + FocusName(focus) + "  ";
+    if (ImGui::SmallButton(text.c_str())) service_.SendFocus(-1);
     ImGui::PopStyleColor();
+    if (ImGui::BeginPopupContextItem("##focusmenu")) {
+        for (int f : cycle)
+            if (ImGui::MenuItem(FocusName(f).c_str(), nullptr, f == focus)) service_.SendFocus(f);
+        ImGui::EndPopup();
+    }
     if (ImGui::BeginItemTooltip()) {
-        ImGui::TextUnformatted("Which seat this PC's own keyboard and mouse type into (the ones not assigned to a seat).");
-        ImGui::Text("%s moves them to the next seat, and from the last seat back to the Desktop.", hotkeyNext_.c_str());
-        ImGui::TextUnformatted("Screens marked \"only while this seat has the keyboard and mouse\" show up with it.");
-        ImGui::Separator();
-        if (seats.size() <= 1)
-            ImGui::TextColored(kWarn, "No seat can take them yet: a seat needs to be signed in by Multiseat first.");
-        else
-            for (int s : seats) ImGui::BulletText("%s%s", label(s).c_str(), s == focus ? "  (now)" : "");
-        ImGui::TextColored(kDim, "Click to move them to the next seat.");
+        ImGui::TextUnformatted("Normally each keyboard and mouse types into the seat it is assigned to; unassigned ones (and the\n"
+                               "Desktop's) type into the Desktop. A seat that lost its own keyboard or mouse can borrow them all:");
+        ImGui::Text("%s on any keyboard moves to the next step:", hotkeyNext_.c_str());
+        for (int f : cycle) ImGui::BulletText("%s%s", FocusName(f).c_str(), f == focus ? "  (now)" : "");
+        if (cycle.size() <= 2) ImGui::TextColored(kWarn, "No seat can borrow them yet: a seat needs to be signed in by Multiseat first.");
+        ImGui::Text("%s hides the seat screens and sends everything to the Desktop.", hotkeyViews_.c_str());
+        ImGui::TextColored(kDim, "Click for the next step, right-click to pick one.");
         ImGui::EndTooltip();
     }
 }
@@ -728,6 +742,62 @@ void App::DrawViewsToast()
     ImGui::PopStyleVar(3);
 }
 
+// Notices on the seat screens: after a KVM switch, when the screens come back (the input moved
+// back to the seats), and when Multiseat starts (the reminder: a split-screen setup may give
+// nobody the Desktop, so the players need to know the shortcuts).
+void App::UpdateViewNotices(double now)
+{
+    const bool on = IsOn() && service_.Connected() && compositor_ && compositor_->Connected();
+    if (!on) {
+        if (noticeFocus_ != -2) viewNotices_.Clear();
+        noticeFocus_ = -2;
+        noticeHidden_ = -1;
+        noticeUntil_ = 0;
+        return;
+    }
+    const int focus = service_.focus, hidden = ViewsHidden() ? 1 : 0;
+    auto start = [&](double seconds) { noticeLength_ = seconds; noticeUntil_ = now + seconds; };
+    if (noticeFocus_ == -2) {
+        if (viewHints_ && !hidden) start(8.0);
+    } else if (focus != noticeFocus_ || (!hidden && noticeHidden_ == 1)) {
+        start(4.0);
+    }
+    noticeFocus_ = focus;
+    noticeHidden_ = hidden;
+    if (hidden || now >= noticeUntil_) { viewNotices_.Clear(); return; }
+
+    const auto& cycle = service_.focusSeats;
+    const auto at = std::find(cycle.begin(), cycle.end(), focus);
+    const int next = cycle.empty() ? multiseat::kFocusAssigned : cycle[at == cycle.end() ? 0 : (size_t)(at - cycle.begin() + 1) % cycle.size()];
+    auto colour = [](const ImVec4& c) { return RGB((int)(c.x * 255), (int)(c.y * 255), (int)(c.z * 255)); };
+    const std::wstring body = Wide(hotkeyNext_ + ":  " + FocusName(next) + "\n" + hotkeyViews_ + ":  hide the seat screens, everything to the " + seats_[0].name);
+    const auto status = compositor_->Status();
+    std::vector<ViewNotices::Item> items;
+    for (size_t i = 0; i < layout_.views.size() && i < status.size(); ++i) {
+        const DisplayView& v = layout_.views[i];
+        FRect r;
+        if (!status[i].shown || v.seat <= 0 || v.seat >= multiseat::kMaxSeats || !ViewDesktopRect(v, monitors_, r)) continue;
+        ViewNotices::Item item;
+        item.view = { (LONG)r.x0, (LONG)r.y0, (LONG)r.x1, (LONG)r.y1 };
+        std::string title;
+        if (focus == multiseat::kFocusAllDesktop) {
+            title = "All keyboards and mice: the " + seats_[0].name;
+            item.dot = colour(seats_[0].color);
+        } else if (focus > 0 && focus < multiseat::kMaxSeats) {
+            title = focus == v.seat ? "All keyboards and mice: here (" + seats_[focus].name + ")" : "All keyboards and mice: " + seats_[focus].name;
+            item.dot = colour(seats_[focus].color);
+        } else {
+            title = seats_[v.seat].name + ": its own keyboard and mouse";
+            item.dot = colour(seats_[v.seat].color);
+        }
+        item.title = Wide(title);
+        item.body = body;
+        items.push_back(std::move(item));
+    }
+    const float alpha = (float)std::clamp((noticeUntil_ - now) / 0.6, 0.0, 1.0);
+    viewNotices_.Set(items, alpha, now);
+}
+
 void App::DrawShortcutsPopup()
 {
     if (openShortcuts_) { ImGui::OpenPopup("Shortcuts"); openShortcuts_ = false; capturing_ = -1; captureError_.clear(); }
@@ -738,7 +808,7 @@ void App::DrawShortcutsPopup()
     struct Row { const char* what; const char* help; std::string* value; const char* def; };
     Row rows[2] = {
         { "Show / hide the seat screens", "Hidden: you see the Desktop and every keyboard and mouse types into it.", &hotkeyViews_, multiseat::kDefaultHotkeyViews },
-        { "Keyboard + mouse to the next seat", "Moves this PC's own keyboard and mouse (not assigned to a seat).", &hotkeyNext_, multiseat::kDefaultHotkeyNext },
+        { "Keyboards + mice: next step (KVM)", "Each to its own seat > all to Seat 1 > all to Seat 2 ... > all to the Desktop > ...", &hotkeyNext_, multiseat::kDefaultHotkeyNext },
     };
     if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
         for (int i = 0; i < 2; ++i) {
@@ -795,6 +865,8 @@ void App::DrawShortcutsPopup()
     if (!captureError_.empty()) ImGui::TextColored(kBad, "%s", captureError_.c_str());
     ImGui::TextColored(kDim, "Saved with the config; Multiseat uses them as soon as the config is applied (switching on applies it).");
     ImGui::Checkbox("Show a small \"seat screens hidden\" notice at the top of the screen while they are hidden", &notice_.enabled);
+    ImGui::Checkbox("Remind the players of these shortcuts on their screens when Multiseat starts", &viewHints_);
+    ImGui::TextColored(kDim, "A KVM switch, and the screens coming back, always show a short notice on every seat screen.");
     if (ImGui::Button("Close")) { capturing_ = -1; ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
 }
@@ -847,7 +919,11 @@ void App::DrawDisplays()
     }
     UpdatePreviews();
     DrawDisplayToolbar();
-    const float tableH = std::min(ImGui::GetContentRegionAvail().y * 0.38f, ImGui::GetTextLineHeightWithSpacing() * (float)(layout_.views.size() + 3) + 90.0f);
+    // Tall enough for the whole view editor (13 rows) or the views table, whichever needs more,
+    // leaving the canvas at least 160 px.
+    const float editorH = ImGui::GetFrameHeightWithSpacing() * 13 + ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().WindowPadding.y * 2;
+    const float listH = ImGui::GetTextLineHeightWithSpacing() * (float)(layout_.views.size() + 3) + 90.0f;
+    const float tableH = std::max(0.0f, std::min(ImGui::GetContentRegionAvail().y - 160.0f, std::max(editorH, listH)));
     if (ImGui::BeginChild("##canvas", ImVec2(0, std::max(160.0f, ImGui::GetContentRegionAvail().y - tableH)), ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
         DrawDisplayCanvas();
@@ -955,9 +1031,10 @@ void App::DrawDisplays()
             }
             ImGui::SetItemTooltip("Each seat monitor is a separate screen of the seat (its desktop extends across them).\n"
                                   "Views showing the same seat monitor mirror it.");
-            int pw = 0, ph = 0;
+            int pw = 0, ph = 0, monitorHz = 60;
+            const bool placed = ViewPixels(v, pw, ph, monitorHz);
             char res[64];
-            if (v.native && ViewPixels(v, pw, ph)) {
+            if (v.native && placed) {
                 const auto r = multiseat::RoundSeatMonitor(pw, ph);
                 snprintf(res, sizeof(res), "Native (%dx%d)", r.width, r.height);
             } else if (v.native) {
@@ -979,6 +1056,63 @@ void App::DrawDisplays()
             ImGui::SetItemTooltip("Native: the seat monitor is exactly as big as this view, so nothing is scaled\n"
                                   "(it changes when you resize the view, once you stop dragging).\n"
                                   "A fixed resolution is scaled to fit the view (see Fit).");
+            if (!v.native) {
+                // 1:1: size the view to exactly the fixed resolution, so nothing is scaled.
+                const bool exact = placed && pw == v.resW && ph == v.resH;
+                const MonitorInfo* on = v.IsWindow() ? nullptr : FindMonitor(monitors_, v.monitor);
+                const long mw = on ? on->rect.right - on->rect.left : 0, mh = on ? on->rect.bottom - on->rect.top : 0;
+                const bool fits = v.IsWindow() || (on && v.resW <= mw && v.resH <= mh);
+                char label[80];
+                if (exact) snprintf(label, sizeof(label), "1:1 pixels (%dx%d)", v.resW, v.resH);
+                else snprintf(label, sizeof(label), "Size the view to %dx%d (1:1 pixels)", v.resW, v.resH);
+                ImGui::BeginDisabled(exact || !fits);
+                if (ImGui::Button(label)) {
+                    if (v.IsWindow()) {
+                        RECT frame = { 0, 0, 0, 0 }; // the compositor's framed window (see ViewPixels)
+                        AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
+                        v.winW = v.resW + (frame.right - frame.left);
+                        v.winH = v.resH + (frame.bottom - frame.top);
+                    } else {
+                        // Keep the centre; whole pixels, so the compositor's rounding gives exactly resW x resH.
+                        const long cx = lroundf((v.x + v.w / 2) * mw), cy = lroundf((v.y + v.h / 2) * mh);
+                        const long px = std::clamp<long>(cx - v.resW / 2, 0, mw - v.resW), py = std::clamp<long>(cy - v.resH / 2, 0, mh - v.resH);
+                        v.x = (float)px / mw;
+                        v.y = (float)py / mh;
+                        v.w = (float)v.resW / mw;
+                        v.h = (float)v.resH / mh;
+                    }
+                    changed = true;
+                }
+                ImGui::EndDisabled();
+                if (!fits) ImGui::SetItemTooltip("%dx%d is bigger than this monitor: it can only be shown scaled down.", v.resW, v.resH);
+                else if (!exact) ImGui::SetItemTooltip("The view is %dx%d now, so the seat's %dx%d screen is scaled.", pw, ph, v.resW, v.resH);
+            }
+            char hzText[48];
+            if (v.hz > 0) snprintf(hzText, sizeof(hzText), "%d Hz", v.hz);
+            else snprintf(hzText, sizeof(hzText), "Match the monitor (%d Hz)", std::clamp(monitorHz, multiseat::kMinSeatHz, multiseat::kMaxSeatHz));
+            ImGui::SetNextItemWidth(-90);
+            if (ImGui::BeginCombo("Refresh rate", hzText)) {
+                char label[48];
+                snprintf(label, sizeof(label), "Match the monitor (%d Hz)", std::clamp(monitorHz, multiseat::kMinSeatHz, multiseat::kMaxSeatHz));
+                if (ImGui::Selectable(label, v.hz == 0)) { v.hz = 0; changed = true; }
+                static const int kHz[] = { 30, 60, 75, 100, 120, 144, 165, 180, 200, 240 };
+                for (int hz : kHz) {
+                    snprintf(label, sizeof(label), "%d Hz", hz);
+                    if (ImGui::Selectable(label, v.hz == hz)) { v.hz = hz; changed = true; }
+                }
+                ImGui::Separator();
+                int custom = v.hz > 0 ? v.hz : std::clamp(monitorHz, multiseat::kMinSeatHz, multiseat::kMaxSeatHz);
+                ImGui::SetNextItemWidth(120);
+                if (ImGui::InputInt("Other (Hz)", &custom, 1, 10, ImGuiInputTextFlags_EnterReturnsTrue)) {
+                    v.hz = std::clamp(custom, multiseat::kMinSeatHz, multiseat::kMaxSeatHz);
+                    changed = true;
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::SetItemTooltip("How many frames a second the seat's screen runs at (%d to %d Hz).\n"
+                                  "Match the monitor: the refresh rate of the physical monitor this view is on,\n"
+                                  "so a 240 Hz monitor shows the seat at 240 Hz. Games in the seat see it as\n"
+                                  "their monitor's refresh rate.", multiseat::kMinSeatHz, multiseat::kMaxSeatHz);
         }
         if (!v.IsWindow()) {
             float rect[4] = { v.x * 100, v.y * 100, v.w * 100, v.h * 100 };
@@ -1398,9 +1532,9 @@ void App::DrawViewMenu(int i)
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Resolution")) {
-        int pw = 0, ph = 0;
+        int pw = 0, ph = 0, phz = 60;
         char nativeLabel[96] = "Native: follows this view's size";
-        if (ViewPixels(v, pw, ph)) {
+        if (ViewPixels(v, pw, ph, phz)) {
             const auto r = multiseat::RoundSeatMonitor(pw, ph);
             snprintf(nativeLabel, sizeof(nativeLabel), "Native: follows this view's size (now %dx%d)", r.width, r.height);
         }

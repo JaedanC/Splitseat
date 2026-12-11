@@ -75,7 +75,11 @@ static DWORD Knob(const wchar_t* name, DWORD def)
 
 // ------------------------------------------------------------------ modes
 struct Mode { DWORD w, h, hz; };
-static const Mode kAllModes[] = { { 1920, 1080, 60 }, { 1600, 900, 60 }, { 1280, 720, 60 }, { 1024, 768, 60 } };
+// The standard sizes every seat monitor offers besides its requested one (the frontend's
+// resolution presets among them, so switching between them needs no re-plug, see Covers).
+static const Mode kAllModes[] = { { 1920, 1080, 60 }, { 1600, 900, 60 }, { 1280, 720, 60 }, { 1024, 768, 60 },
+                                  { 2560, 1440, 60 }, { 3440, 1440, 60 }, { 3840, 2160, 60 }, { 1920, 1200, 60 },
+                                  { 2560, 1080, 60 }, { 1680, 1050, 60 } };
 // ModeCount knob: offer only the first N modes.
 static UINT ModeCount()
 {
@@ -399,6 +403,11 @@ private:
 struct SeatMonitor {
     IDDCX_MONITOR object = nullptr;
     MSSD_MONITOR want = { 1920, 1080, 60, 0, 0 };
+    // What 'want' was when the monitor arrived: its monitor (description) modes, which the OS
+    // keeps until the monitor departs, were made from it. A target mode outside them is
+    // refused (STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED), so a size or refresh rate they
+    // do not cover needs the monitor re-plugged.
+    MSSD_MONITOR arrived = { 1920, 1080, 60, 0, 0 };
 };
 
 struct SeatState {
@@ -648,6 +657,21 @@ static std::vector<Mode> ModesFor(const MSSD_MONITOR& want)
     return list;
 }
 
+// Whether the monitor modes made from 'arrived' include 'want' (see SeatMonitor::arrived).
+static bool Covers(const MSSD_MONITOR& arrived, const MSSD_MONITOR& want)
+{
+    for (const Mode& m : ModesFor(arrived))
+        if (m.w == want.Width && m.h == want.Height && m.hz == want.RefreshHz) return true;
+    return false;
+}
+
+// The monitor arriving right now (set around IddCxMonitorArrival, which parses its EDID):
+// EvtParseMonitorDescription has no monitor object, and with several seats in one host
+// process the EDID's index alone does not say whose monitor it is.
+static std::mutex g_arrivingMu;
+static bool g_arrivingSet = false;
+static MSSD_MONITOR g_arriving = {};
+
 static MSSD_MONITOR WantOf(WDFDEVICE device, ULONG index)
 {
     DeviceContext* ctx = WdfObjectGet_DeviceContext(device);
@@ -661,7 +685,8 @@ static MSSD_MONITOR Normalize(const MSSD_MONITOR& in)
     MSSD_MONITOR m = in;
     m.Width = std::clamp<ULONG>(m.Width, 640, 7680) & ~7u;
     m.Height = std::clamp<ULONG>(m.Height, 360, 4320) & ~1u;
-    if (!m.RefreshHz || m.RefreshHz > 240) m.RefreshHz = 60;
+    if (!m.RefreshHz) m.RefreshHz = 60;
+    m.RefreshHz = std::clamp<ULONG>(m.RefreshHz, 24, 240); // the EDID's range
     // Physical size at 96 dpi when unknown, so Windows picks 100% scaling.
     if (!m.WidthMm || !m.HeightMm) { m.WidthMm = m.Width * 254 / 960; m.HeightMm = m.Height * 254 / 960; }
     return m;
@@ -697,9 +722,19 @@ static NTSTATUS ApplyMonitors(WDFDEVICE device, const MSSD_MONITOR* list, ULONG 
             continue;
         }
         const MSSD_MONITOR want = Normalize(list[k]);
+        MSSD_MONITOR arrived;
         {
             std::lock_guard<std::mutex> lock(st.mu);
             st.monitors[k].want = want; // mode queries for this monitor answer with it from now on
+            arrived = st.monitors[k].arrived;
+        }
+        if (obj && !Covers(arrived, want)) {
+            // Outside the modes the OS has for this monitor: re-plug it with new ones.
+            const NTSTATUS s = IddCxMonitorDeparture(obj);
+            Log("session %lu: monitor %lu: %lux%lu@%lu is not among its modes (%lux%lu@%lu); re-plugging it -> 0x%08lx", ctx->session, k,
+                want.Width, want.Height, want.RefreshHz, arrived.Width, arrived.Height, arrived.RefreshHz, s);
+            std::lock_guard<std::mutex> lock(st.mu);
+            st.monitors[k].object = obj = nullptr;
         }
         if (!obj) {
             BYTE edid[128];
@@ -729,11 +764,22 @@ static NTSTATUS ApplyMonitors(WDFDEVICE device, const MSSD_MONITOR* list, ULONG 
             mctx->device = device;
             mctx->frames = nullptr;
             IDARG_OUT_MONITORARRIVAL arrival = {};
+            {
+                std::lock_guard<std::mutex> lock(g_arrivingMu);
+                g_arriving = want;
+                g_arrivingSet = true;
+            }
             status = IddCxMonitorArrival(created.MonitorObject, &arrival);
-            Log("session %lu: monitor %lu added (%lux%lu) -> 0x%08lx, target %lu", ctx->session, k, want.Width, want.Height, status, arrival.OsTargetId);
+            {
+                std::lock_guard<std::mutex> lock(g_arrivingMu);
+                g_arrivingSet = false;
+            }
+            Log("session %lu: monitor %lu added (%lux%lu@%lu) -> 0x%08lx, target %lu", ctx->session, k, want.Width, want.Height, want.RefreshHz,
+                status, arrival.OsTargetId);
             if (!NT_SUCCESS(status)) return status;
             std::lock_guard<std::mutex> lock(st.mu);
             st.monitors[k].object = created.MonitorObject;
+            st.monitors[k].arrived = want;
         } else if (before.Width != want.Width || before.Height != want.Height || before.RefreshHz != want.RefreshHz) {
             // New size: give the OS the new target modes; the layout below then picks it.
             const std::vector<Mode> modes = ModesFor(want);
@@ -785,7 +831,7 @@ static NTSTATUS ApplyMonitors(WDFDEVICE device, const MSSD_MONITOR* list, ULONG 
     size_t at = 0;
     for (ULONG k = 0; k < count; ++k) {
         MSSD_MONITOR w = WantOf(device, k);
-        at += (size_t)snprintf(desc + at, sizeof(desc) - at, "%s%lux%lu", k ? " + " : "", w.Width, w.Height);
+        at += (size_t)snprintf(desc + at, sizeof(desc) - at, "%s%lux%lu@%lu", k ? " + " : "", w.Width, w.Height, w.RefreshHz);
     }
     Log("session %lu: desktop %s -> 0x%08lx", ctx->session, desc, result);
     return result;
@@ -853,7 +899,12 @@ static NTSTATUS EvtParseMonitorDescription(const IDARG_IN_PARSEMONITORDESCRIPTIO
     const BYTE* edid = (const BYTE*)in->MonitorDescription.pData;
     if (edid && in->MonitorDescription.DataSize >= 16) index = (edid[12] | (edid[13] << 8) | (edid[14] << 16) | ((ULONG)edid[15] << 24)) - 1;
     MSSD_MONITOR want = { 1920, 1080, 60, 0, 0 };
+    bool arriving = false;
     {
+        std::lock_guard<std::mutex> lock(g_arrivingMu);
+        if (g_arrivingSet) { want = g_arriving; arriving = true; }
+    }
+    if (!arriving) {
         std::lock_guard<std::mutex> lock(g_devicesMu);
         if (!g_devices.empty() && index < MSSD_MAX_MONITORS) want = WantOf(g_devices.back(), index);
     }

@@ -136,6 +136,18 @@ std::vector<NetAdapter> EnumerateAdapters()
     return out;
 }
 
+int MonitorRefreshAt(const std::vector<MonitorInfo>& monitors, POINT pt)
+{
+    const MonitorInfo* best = nullptr;
+    long bestDist = LONG_MAX;
+    for (const auto& m : monitors) {
+        const long dx = pt.x < m.rect.left ? m.rect.left - pt.x : pt.x >= m.rect.right ? pt.x - m.rect.right + 1 : 0;
+        const long dy = pt.y < m.rect.top ? m.rect.top - pt.y : pt.y >= m.rect.bottom ? pt.y - m.rect.bottom + 1 : 0;
+        if (dx + dy < bestDist) { bestDist = dx + dy; best = &m; }
+    }
+    return best ? best->refreshHz : 60;
+}
+
 std::vector<MonitorInfo> EnumerateMonitors()
 {
     std::vector<MonitorInfo> out;
@@ -148,6 +160,9 @@ std::vector<MonitorInfo> EnumerateMonitors()
         m.gdiName = Utf8(mi.szDevice);
         m.rect = mi.rcMonitor;
         m.primary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) m.refreshHz = (int)dm.dmDisplayFrequency;
         const size_t digits = m.gdiName.find_last_not_of("0123456789");
         m.number = digits == std::string::npos ? 0 : atoi(m.gdiName.c_str() + digits + 1);
         DISPLAY_DEVICEW adapter{};

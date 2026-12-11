@@ -23,6 +23,13 @@ using multiseat::VInputClient;
 using multiseat::VInputState;
 
 namespace {
+// The seats' own keyboard/mouse: index 91 + seat (PolicyEngine::kSeatDeviceIndexBase in the
+// service), created and removed by the service while Multiseat is on.
+constexpr ULONG kSeatDeviceIndexBase = 91;
+bool IsSeatDevice(const MSVI_DEVICE_INFO& d) { return d.Index >= kSeatDeviceIndexBase && d.Index < kSeatDeviceIndexBase + multiseat::kMaxSeats; }
+} // namespace
+
+namespace {
 
 double SteadyNow()
 {
@@ -199,8 +206,9 @@ void App::DrawVirtualInput()
     ImGui::SeparatorText("Virtual devices");
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4);
     ImGui::InputInt("##index", &vinputNewIndex_, 0);
-    vinputNewIndex_ = std::clamp(vinputNewIndex_, 0, 99);
-    ImGui::SetItemTooltip("Index 0-99: part of the device's identity (KBD01, MOU02...), stable across re-creation.");
+    vinputNewIndex_ = std::clamp(vinputNewIndex_, 0, (int)kSeatDeviceIndexBase - 1);
+    ImGui::SetItemTooltip("Index 0-%lu: part of the device's identity (KBD01, MOU02...), stable across re-creation.\n"
+                          "%lu and up are the seats' own devices.", kSeatDeviceIndexBase - 1, kSeatDeviceIndexBase);
     ImGui::SameLine();
     auto create = [&](ULONG kind) {
         const ULONG id = vinput_.Create(kind, (ULONG)vinputNewIndex_);
@@ -216,7 +224,10 @@ void App::DrawVirtualInput()
     ImGui::SameLine();
     ImGui::BeginDisabled(vinputDevices_.empty());
     if (ImGui::Button("Remove all")) {
-        vinputError_ = vinput_.Destroy(0) ? "" : vinput_.LastError();
+        // Only the test devices: the seats' own ones are Multiseat's (it would recreate them).
+        vinputError_.clear();
+        for (auto& d : vinputDevices_)
+            if (!IsSeatDevice(d) && !vinput_.Destroy(d.Id)) vinputError_ = vinput_.LastError();
         RefreshVInput(true);
     }
     ImGui::EndDisabled();
@@ -225,12 +236,26 @@ void App::DrawVirtualInput()
     if (vinputDevices_.empty()) ImGui::TextColored(kDim, "None yet. Each one appears to Windows as a separate HID keyboard or mouse.");
     for (auto& d : vinputDevices_) {
         ImGui::PushID((int)d.Id);
-        if (ImGui::SmallButton("x")) toRemove = d.Id;
+        const bool seatDevice = IsSeatDevice(d);
+        if (seatDevice) {
+            ImGui::BeginDisabled();
+            ImGui::SmallButton("x");
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("Multiseat's own: this seat's session uses it as its keyboard/mouse, and the devices\n"
+                                  "assigned to the seat type into it. It exists while Multiseat is on and the seat is\n"
+                                  "enabled; turning Multiseat off removes it.");
+        } else if (ImGui::SmallButton("x")) {
+            toRemove = d.Id;
+        }
         ImGui::SameLine();
         const int node = FindVirtualDeviceNode(d);
-        char label[96];
-        snprintf(label, sizeof(label), "%s Multiseat virtual %s %02lu   (id %lu)", d.Kind == MSVI_KIND_KEYBOARD ? "[KBD]" : "[MOU]",
-                 KindName(d.Kind), d.Index, d.Id);
+        char label[128];
+        if (seatDevice)
+            snprintf(label, sizeof(label), "%s %s's %s (Multiseat's own)   (id %lu)", d.Kind == MSVI_KIND_KEYBOARD ? "[KBD]" : "[MOU]",
+                     multiseat::SeatLabel((int)(d.Index - kSeatDeviceIndexBase)).c_str(), KindName(d.Kind), d.Id);
+        else
+            snprintf(label, sizeof(label), "%s Multiseat virtual %s %02lu   (id %lu)", d.Kind == MSVI_KIND_KEYBOARD ? "[KBD]" : "[MOU]",
+                     KindName(d.Kind), d.Index, d.Id);
         if (ImGui::Selectable(label, vinputSelected_ == d.Id)) {
             vinputSelected_ = d.Id;
             if (node >= 0) selected_ = tree_.nodes[node].instanceId; // shows it in the Device Inspector

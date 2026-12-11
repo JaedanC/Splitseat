@@ -284,7 +284,7 @@ private:
     };
     SeatDisplayState seatDisplays_[kMaxSeats];
     std::unique_ptr<PipeChannel> service_; // to the Multiseat service (seat monitors)
-    bool ViewPixels(const DisplayView& v, int& w, int& h) const;
+    bool ViewPixels(const DisplayView& v, int& w, int& h, int& hz) const;
     void UpdateSeatDisplays();
     bool SendSeatMonitors(int seat, uint32_t session, const std::vector<SeatMonitorSpec>& specs);
     std::shared_ptr<Gpu> fallback_; // for views of seats without frames
@@ -690,17 +690,19 @@ void Compositor::Render(View& v)
 
 // A view's drawable size in pixels: its rectangle on the monitor, or a framed window's
 // client area.
-bool Compositor::ViewPixels(const DisplayView& v, int& w, int& h) const
+bool Compositor::ViewPixels(const DisplayView& v, int& w, int& h, int& hz) const
 {
     if (v.IsWindow()) {
         RECT frame = { 0, 0, 0, 0 };
         AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
         w = v.winW - (frame.right - frame.left);
         h = v.winH - (frame.bottom - frame.top);
+        hz = MonitorRefreshAt(monitors_, POINT{ v.winX + v.winW / 2, v.winY + v.winH / 2 });
         return w > 0 && h > 0;
     }
     const MonitorInfo* m = FindMonitor(monitors_, v.monitor);
     if (!m) return false;
+    hz = m->refreshHz;
     const float mw = (float)(m->rect.right - m->rect.left), mh = (float)(m->rect.bottom - m->rect.top);
     w = (int)lroundf((v.x + v.w) * mw) - (int)lroundf(v.x * mw);
     h = (int)lroundf((v.y + v.h) * mh) - (int)lroundf(v.y * mh);
@@ -715,7 +717,7 @@ void Compositor::UpdateSeatDisplays()
     const ULONGLONG now = GetTickCount64();
     for (int s = 0; s < kMaxSeats; ++s) {
         SeatDisplayState& d = seatDisplays_[s];
-        auto specs = SeatMonitorSpecs(layout_, s, [this](const DisplayView& v, int& w, int& h) { return ViewPixels(v, w, h); });
+        auto specs = SeatMonitorSpecs(layout_, s, [this](const DisplayView& v, int& w, int& h, int& hz) { return ViewPixels(v, w, h, hz); });
         if (!(specs == d.wanted)) { d.wanted = specs; d.changedAt = now; }
         if (d.wanted.empty()) continue;
         uint32_t session = 0;
@@ -759,7 +761,8 @@ bool Compositor::SendSeatMonitors(int seat, uint32_t session, const std::vector<
     for (size_t k = 0; k < count; ++k) {
         w.u32((uint32_t)specs[k].width);
         w.u32((uint32_t)specs[k].height);
-        desc += (k ? " + " : "") + std::to_string(specs[k].width) + "x" + std::to_string(specs[k].height);
+        w.u32((uint32_t)specs[k].hz);
+        desc += (k ? " + " : "") + std::to_string(specs[k].width) + "x" + std::to_string(specs[k].height) + "@" + std::to_string(specs[k].hz);
     }
     std::string reply;
     if (!service_->Write(w.data()) || !service_->Read(reply, nullptr, 8000)) {

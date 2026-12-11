@@ -150,13 +150,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g_app.Init(hwnd, g_device, g_context);
 
     bool done = false;
-    while (!done) {
+    auto pump = [&] {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if (msg.message == WM_QUIT) done = true;
         }
+    };
+    // At most 60 frames a second, whatever the monitor's refresh rate (vsync alone would draw
+    // 240 on a 240 Hz monitor): saves GPU and battery. Messages (raw input, hotkeys) are still
+    // handled while waiting for the next frame.
+    HANDLE frameTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!frameTimer) frameTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    LARGE_INTEGER qpf, nextFrame;
+    QueryPerformanceFrequency(&qpf);
+    QueryPerformanceCounter(&nextFrame);
+    const LONGLONG framePeriod = qpf.QuadPart / 60;
+    while (!done) {
+        pump();
         if (done) break;
 
         // When occluded (e.g. a fullscreen game on top) keep running frames at a
@@ -188,7 +200,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             ImGui::RenderPlatformWindowsDefault();
         }
         g_occluded = g_swapChain->Present(1, 0) == DXGI_STATUS_OCCLUDED;
+
+        nextFrame.QuadPart += framePeriod;
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        if (now.QuadPart >= nextFrame.QuadPart) {
+            nextFrame = now; // behind (a slow frame): start counting again from here
+        } else if (frameTimer) {
+            LARGE_INTEGER due;
+            due.QuadPart = -((nextFrame.QuadPart - now.QuadPart) * 10000000 / qpf.QuadPart); // relative, 100 ns units
+            SetWaitableTimer(frameTimer, &due, 0, nullptr, nullptr, FALSE);
+            while (!done && MsgWaitForMultipleObjectsEx(1, &frameTimer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 + 1)
+                pump();
+        }
     }
+    if (frameTimer) CloseHandle(frameTimer);
 
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();

@@ -14,9 +14,12 @@
 #include <multiseat/hotkey.h>
 #include <multiseat/vinput_client.h>
 
+#include "steam_guard.h"
+
 #include <atomic>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -55,18 +58,19 @@ public:
 
     static constexpr ULONG kSeatDeviceIndexBase = 91; // seat 1 -> KBD91 / MOU91
 
-    // KVM: the seat the PC's own keyboards and mice (those not assigned to a seat) feed.
-    // 0 = the Desktop. The "next seat" shortcut on one of them moves them to the next seat
-    // (detected by the input filter). SetFocus(-1) = the next one. Takes effect at once.
-    // "" or why not.
+    // KVM: where the keyboards and mice go (kFocusAssigned, a seat = all of them to it,
+    // kFocusAllDesktop; see protocol.h). The KVM shortcut on any keyboard (detected by the input
+    // filter) moves to the next of FocusSeats(). SetFocus(-1 or kFocusNext) = the next one.
+    // Takes effect at once. "" or why not.
     std::string SetFocus(int seat);
     // Seat screens hidden: every keyboard and mouse types into the Desktop (no routes at all)
-    // until they are shown again. The "show/hide screens" shortcut toggles it from any keyboard.
+    // until they are shown again, which also returns to kFocusAssigned (each keyboard and mouse to
+    // its own seat). The "show/hide screens" shortcut toggles it from any keyboard.
     // hidden: 0, 1, or -1 = toggle.
     void SetViewsHidden(int hidden);
     bool ViewsHidden() const { return viewsHidden_; }
     int Focus() const { return focus_; }
-    std::vector<int> FocusSeats() const; // seats they can feed now (always starts with 0)
+    std::vector<int> FocusSeats() const; // the KVM cycle now: kFocusAssigned, seats, kFocusAllDesktop
     // Called (on any thread) when the focus or the list of seats it can move to changes.
     void SetFocusCallback(std::function<void()> cb) { onFocus_ = std::move(cb); }
     // Called when Ctrl+Alt+PageDown could not switch (why), so the person at the PC can be told.
@@ -94,6 +98,7 @@ private:
     multiseat::Config config_;
     uint64_t revision_ = 0;
     multiseat::DriverReport report_;
+    std::unique_ptr<SteamGuard> steam_; // one Steam per seat, while on
     std::string reportFingerprint_;
     HANDLE wake_ = nullptr, stop_ = nullptr;
     std::thread thread_;
@@ -116,8 +121,10 @@ private:
     multiseat::Hotkey hotkeys_[2]; // [MSIN_HOTKEY_NEXT_SEAT, MSIN_HOTKEY_VIEWS], under focusMu_
     bool hotkeysDirty_ = true;
     void TakeHotkeys(const multiseat::Config& c);
-    std::vector<int> focusSeats_{ 0 };
-    std::set<std::string> consoleInputs_[2];           // [keyboard, mouse] collections not assigned to a seat
+    // The KVM cycle: kFocusAssigned, the seats that can take input, kFocusAllDesktop.
+    std::vector<int> focusSeats_{ multiseat::kFocusAssigned, multiseat::kFocusAllDesktop };
+    std::set<std::string> consoleInputs_[2];           // [keyboard, mouse] collections not assigned to a seat (or the Desktop's)
+    std::set<std::string> allInputs_[2];               // every filtered keyboard/mouse collection but the seats' own
     std::string focusTarget_[multiseat::kMaxSeats][2]; // seat virtual keyboard/mouse collections
     multiseat::InputClient focusInput_;
     std::thread hotkeyThread_;

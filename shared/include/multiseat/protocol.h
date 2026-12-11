@@ -6,6 +6,13 @@
 namespace multiseat {
 
 inline constexpr int kMaxSeats = 4;
+
+// Where the keyboards and mice go (SetFocus, FocusState, CompositorFocus). kFocusAssigned: each
+// to the seat it is assigned to (unassigned ones and the Desktop's to the Desktop), the normal
+// state. 1..kMaxSeats-1: every keyboard and mouse to that seat (the KVM shortcut, for when a seat
+// lost its own). kFocusAllDesktop: every keyboard and mouse to the Desktop, seat screens shown.
+// kFocusNext (SetFocus only): the next of those, like the KVM shortcut.
+inline constexpr int kFocusAssigned = 0, kFocusAllDesktop = 0xFE, kFocusNext = 0xFF;
 inline constexpr wchar_t kServicePipeName[] = LR"(\\.\pipe\multiseat.service)";
 inline constexpr uint32_t kProtocolVersion = 1;
 inline constexpr char kBuildVersion[] = "0.1.0";
@@ -68,12 +75,12 @@ enum class MsgType : uint16_t {
     // sessions signed out. The service always starts Off (nothing survives a restart).  -> Ack or Error; ActiveState to frontends
     SetActive = 34,
     // The compositor (console session; administrators or the console user): give seat u8 seat
-    // the monitors u8 count x (u32 width, u32 height). The service finds the seat's session
+    // the monitors u8 count x (u32 width, u32 height, u32 refresh Hz). The service finds the seat's session
     // itself and sends IOCTL_MSSD_SET_MONITORS to its seat display, which only session 0 may
     // open.                                                                         -> Ack or Error
     SetSeatMonitors = 35,
-    // KVM (administrators, or anyone in the console session): send this PC's own keyboards and
-    // mice to seat u8 seat (0 = this PC; 0xFF = the next one, like Ctrl+Alt+PageDown).
+    // KVM (administrators, or anyone in the console session): where the keyboards and mice go,
+    // u8 focus (kFocusAssigned, a seat, kFocusAllDesktop, or kFocusNext like the KVM shortcut).
     // Nothing on success (FocusState to frontends), Error otherwise.
     SetFocus = 38,
     // Show or hide every seat screen: u8 hidden (0, 1, 0xFF = toggle). While hidden every keyboard
@@ -102,9 +109,9 @@ enum class MsgType : uint16_t {
     StartSeatSession = 160,
     // service -> frontends: u8 active (after Welcome and whenever it changes)
     ActiveState = 170,
-    // service -> frontends: u8 focus seat (0 = the Desktop), u8 count, count x u8 seats the
-    // keyboard and mouse can move to (always starts with 0), u8 seat screens hidden. After
-    // Welcome and whenever it changes.
+    // service -> frontends: u8 focus (kFocusAssigned, a seat, kFocusAllDesktop), u8 count, count x
+    // u8 the KVM cycle (kFocusAssigned, the seats that can take input, kFocusAllDesktop), u8 seat
+    // screens hidden. After Welcome and whenever it changes.
     FocusState = 172,
     // u8 n, n x (str local account (enabled, normal accounts), u8 may sign in to a seat (Remote
     // Desktop Users or Administrators)), then u8 kMaxSeats x (u8 password stored, str the account

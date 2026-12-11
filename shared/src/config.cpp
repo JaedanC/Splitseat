@@ -39,6 +39,7 @@ void Config::Reset()
     }
     hotkeyViews = kDefaultHotkeyViews;
     hotkeyNext = kDefaultHotkeyNext;
+    steamPerSeat = true;
     assigned.clear();
     policy.clear();
     records.clear();
@@ -53,6 +54,7 @@ std::string SerializeConfig(const Config& c)
     o << "seats=" << c.seatCount << "\n";
     o << "hotkey_views=" << c.hotkeyViews << "\n";
     o << "hotkey_next=" << c.hotkeyNext << "\n";
+    o << "steam_per_seat=" << (c.steamPerSeat ? 1 : 0) << "\n";
 
     for (int s = 0; s < kMaxSeats; ++s) {
         const SeatConfig& seat = c.seats[s];
@@ -132,6 +134,7 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             Hotkey h;
             if (key == "hotkey_views" && ParseHotkey(val, h)) c.hotkeyViews = FormatHotkey(h);
             if (key == "hotkey_next" && ParseHotkey(val, h)) c.hotkeyNext = FormatHotkey(h);
+            if (key == "steam_per_seat") c.steamPerSeat = val != "0";
         } else if (section == SeatSec) {
             SeatConfig& s = c.seats[seatIdx];
             if (key == "name") s.name = val;
