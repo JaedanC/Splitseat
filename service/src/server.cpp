@@ -493,10 +493,13 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         if (!engine_ || seat < 1 || seat >= kMaxSeats) {
             error = engine_ ? "not a seat" : "Multiseat is off";
         } else {
-            // Like Remote Desktop's own channel pipes: message mode, 64 KB, one instance. Only
-            // SYSTEM and termsrv's account (Network Service) may open it.
+            // Like Remote Desktop's own channel pipes (TSVCPIPE-*): message mode, 64 KB. SYSTEM,
+            // termsrv's account (Network Service) and Local Service: the Windows Audio service
+            // (Local Service) gets its own handle to the channel from rdpdr.sys
+            // (DrSession::GetSndChannel opens it with OBJ_FORCE_ACCESS_CHECK), so without read/write
+            // for it the session's sound never reaches the channel.
             PSECURITY_DESCRIPTOR sd = nullptr;
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;NS)", SDDL_REVISION_1, &sd, nullptr);
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;NS)(A;;0x12019f;;;LS)", SDDL_REVISION_1, &sd, nullptr);
             SECURITY_ATTRIBUTES sa = { sizeof(sa), sd, FALSE };
             pipe = CreateNamedPipeW(Wide(pipeName).c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE,
                                     PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 64 * 1024, 64 * 1024, 0,

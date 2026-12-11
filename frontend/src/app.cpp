@@ -388,17 +388,37 @@ void App::DrawSeats()
         }
         if (sess) ImGui::Text("Session: %lu (%s, %s)", sess->id, sess->station.c_str(), sess->state.c_str());
         else ImGui::TextColored(kDim, "Session: not logged on");
-        // Interim: until each seat has its own sound device, every seat plays on Windows' one
-        // default output, whatever is assigned.
+        // Where the seat's sound goes. A seat with seat audio (service/src/seat_audio.h) has its
+        // own sound device, which Multiseat plays on the output assigned to the seat; the Desktop,
+        // and seats without it, play on Windows' default output (one setting for the whole PC).
         if (ImGui::GetTime() >= nextOutputCheck_) {
             nextOutputCheck_ = ImGui::GetTime() + 2.0;
             defaultOutput_ = audio::DefaultOutputName();
         }
-        ImGui::TextColored(kWarn, "Sound: %s", defaultOutput_.empty() ? "(no output device)" : defaultOutput_.c_str());
-        ImGui::SetItemTooltip("For now every seat plays on Windows' default output device, which is one setting for the\n"
-                              "whole PC: changing it in any seat changes it for all of them. Sound devices assigned to a\n"
-                              "seat are not used yet. Coming: each seat gets its own sound device, played on the one\n"
-                              "assigned to it.");
+        const multiseat::DriverReport::SeatAudioStatus* own = nullptr;
+        if (service_.Connected() && service_.hasDriverReport)
+            for (auto& a : service_.driverReport.seatAudio)
+                if (a.seat == s && (!own || a.state == "playing")) own = &a; // the lossless channel and the lossy one
+        if (own) {
+            const std::string where = !own->output.empty() ? own->output : own->error.empty() ? "(nothing played yet)" : own->error;
+            ImGui::TextColored(own->error.empty() ? kGood : kWarn, "Sound: %s", where.c_str());
+            if (ImGui::BeginItemTooltip()) {
+                ImGui::TextUnformatted("This seat has its own sound device (its only one, and its default). Multiseat plays it on\n"
+                                       "the output of a sound device assigned to the seat, or on Windows' default output if none is.");
+                std::string assigned;
+                for (auto& o : service_.driverReport.seatOutputs)
+                    if (o.seat == s) assigned += (assigned.empty() ? "" : ", ") + o.name;
+                ImGui::Text("Assigned outputs: %s", assigned.empty() ? "none" : assigned.c_str());
+                ImGui::Text("State: %s%s%s", own->state.c_str(), own->format.empty() ? "" : ", ", own->format.c_str());
+                if (own->droppedMs) ImGui::Text("Dropped: %u ms", own->droppedMs);
+                ImGui::EndTooltip();
+            }
+        } else {
+            ImGui::TextColored(s == 0 ? kDim : kWarn, "Sound: %s", defaultOutput_.empty() ? "(no output device)" : defaultOutput_.c_str());
+            ImGui::SetItemTooltip(s == 0 ? "The Desktop plays on Windows' default output device." :
+                                           "This seat plays on Windows' default output device, which is one setting for the whole PC:\n"
+                                           "changing it in any seat changes it for all of them (seat audio is off or not started).");
+        }
 
         DrawSeatNetwork(seat, s);
 

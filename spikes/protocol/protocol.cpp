@@ -112,10 +112,10 @@ static DWORD RegDword(const wchar_t* value, DWORD def)
 }
 
 // Each seat its own sound device (Remote Desktop audio, played by the service on the seat's
-// output). Knob SeatAudio on the WinStation key: 1 = on, 0 = seats play on this PC's devices.
+// output). Knob SeatAudio on the WinStation key: on unless 0 (0 = seats play on this PC's devices).
 static bool SeatAudioEnabled()
 {
-    return RegDword(L"SeatAudio", 0) != 0;
+    return RegDword(L"SeatAudio", 1) != 0;
 }
 
 // termsrv checks access against the listener's security descriptor (an empty one fails

@@ -107,7 +107,7 @@ public:
         dev->Release();
         if (FAILED(hr)) { error = "cannot use " + name + " (" + std::to_string(hr) + ")"; return false; }
         hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                                 1000000 /* 100 ms */, 0, &wfx, nullptr);
+                                 5000000 /* 500 ms: Windows sends ~186 ms blocks, so a block always fits */, 0, &wfx, nullptr);
         if (FAILED(hr)) { error = "cannot play on " + name + " (Initialize " + std::to_string(hr) + ")"; Close(); return false; }
         client_->GetBufferSize(&bufferFrames_);
         if (FAILED(client_->GetService(IID_PPV_ARGS(&render_)))) { error = "no render client on " + name; Close(); return false; }
@@ -343,8 +343,10 @@ private:
     {
         if (formatNo < formats_.size()) {
             const ULONGLONG now = GetTickCount64();
-            if (!player_.IsOpen() || formatNo != playingFormat_ || now >= nextOutputCheck_) {
-                nextOutputCheck_ = now + 2000; // follow assignment changes and plugged-in devices
+            // Every 2 s at most (and at once for a new format): follow assignment changes and
+            // plugged-in devices, and retry a device that could not be opened.
+            if (formatNo != playingFormat_ || now >= nextOutputCheck_) {
+                nextOutputCheck_ = now + 2000;
                 const auto outputs = owner_->Outputs(seat_);
                 if (!player_.IsOpen() || formatNo != playingFormat_ || !(outputs == playingOutputs_)) {
                     std::string name, error;
@@ -357,7 +359,9 @@ private:
                         format_ = formats_[formatNo].Text();
                         samplesPerSec_ = formats_[formatNo].wfx.nSamplesPerSec;
                     }
-                    Log("%s audio: %s %s", SeatLabel(seat_).c_str(), ok ? "playing on" : "cannot play:", ok ? name.c_str() : error.c_str());
+                    const std::string outcome = ok ? "playing on " + name : "cannot play: " + error;
+                    if (outcome != lastOutcome_) Log("%s audio: %s", SeatLabel(seat_).c_str(), outcome.c_str());
+                    lastOutcome_ = outcome;
                     SetState(ok ? "playing" : "error", ok ? "" : error);
                 }
             }
@@ -504,7 +508,8 @@ private:
     Player player_;
     uint16_t playingFormat_ = 0xFFFF;
     std::vector<SeatAudio::Endpoint> playingOutputs_;
-    ULONGLONG nextOutputCheck_ = 0, lastReport_ = 0;
+    ULONGLONG nextOutputCheck_ = 0;
+    std::string lastOutcome_; // last "playing on ..." / "cannot play: ..." logged
     // status (under mu_)
     mutable std::mutex mu_;
     std::string state_, error_, output_, format_;
