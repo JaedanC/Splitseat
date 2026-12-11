@@ -15,6 +15,7 @@
 #include <multiseat/protocol.h>
 
 #include <array>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -39,6 +40,10 @@ public:
     // one that is plugged in (active) is used. Empty = Windows' default output.
     void SetOutputs(const std::array<std::vector<Endpoint>, multiseat::kMaxSeats>& outputs);
     std::vector<Endpoint> Outputs(int seat) const;
+    // The seat sound delay: at most this much sound stays queued for a seat's output (config
+    // audio_latency_ms). Windows sends ~186 ms blocks, so much less than that makes it choppy.
+    void SetLatencyMs(uint32_t ms) { latencyMs_ = ms; }
+    uint32_t LatencyMs() const { return latencyMs_; }
     void Status(multiseat::DriverReport& rep) const;
 
 private:
@@ -48,5 +53,6 @@ private:
     mutable std::mutex mu_;
     std::array<std::vector<Endpoint>, multiseat::kMaxSeats> outputs_;
     std::vector<std::shared_ptr<Stream>> streams_;
+    std::atomic<uint32_t> latencyMs_{ 250 };
     friend class Stream;
 };

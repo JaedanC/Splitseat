@@ -34,10 +34,14 @@ void DriverReport::Write(Writer& w) const
     for (auto& a : seatAudio) {
         w.u8(a.seat); w.u32(a.session);
         w.str(a.output); w.str(a.state); w.str(a.format); w.str(a.error);
-        w.u64(a.blocks); w.u32(a.droppedMs);
+        w.u64(a.blocks); w.u32(a.droppedMs); w.u32(a.queuedMs);
     }
     w.u32((uint32_t)seatOutputs.size());
     for (auto& o : seatOutputs) { w.u8(o.seat); w.str(o.name); }
+    w.u32((uint32_t)seatsWithoutSound.size());
+    for (uint8_t s : seatsWithoutSound) w.u8(s);
+    w.u32((uint32_t)audioBlockers.size());
+    for (auto& b : audioBlockers) w.str(b);
 }
 
 bool DriverReport::Read(Reader& r)
@@ -72,10 +76,14 @@ bool DriverReport::Read(Reader& r)
     for (auto& a : seatAudio) {
         a.seat = r.u8(); a.session = r.u32();
         a.output = r.str(); a.state = r.str(); a.format = r.str(); a.error = r.str();
-        a.blocks = r.u64(); a.droppedMs = r.u32();
+        a.blocks = r.u64(); a.droppedMs = r.u32(); a.queuedMs = r.u32();
     }
     seatOutputs.resize(r.count(64));
     for (auto& o : seatOutputs) { o.seat = r.u8(); o.name = r.str(); }
+    seatsWithoutSound.resize(r.count(16));
+    for (auto& s : seatsWithoutSound) s = r.u8();
+    audioBlockers.resize(r.count(64));
+    for (auto& b : audioBlockers) b = r.str();
     return r.good();
 }
 

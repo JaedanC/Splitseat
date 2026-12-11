@@ -119,6 +119,7 @@ private:
     // ---- applications that need help to run once per seat, e.g. Steam (app_applications.cpp)
     void DrawApplications();
     bool steamPerSeat_ = true;
+    int audioLatencyMs_ = 250;            // seat sound delay (config audio_latency_ms)
 
     // ---- virtual keyboards and mice (app_vinput.cpp)
     void DrawVirtualInput();

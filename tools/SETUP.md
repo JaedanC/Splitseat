@@ -104,6 +104,32 @@ What `install` does:
   script finds it). It takes the filters off every keyboard and mouse. Then Continue to start
   Windows and run `python setup.py uninstall`. The restore point is the other way back.
 
+## Seat sound
+
+Each seat gets its own sound device ("Remote Audio", its only one and its default), so the
+seats never share Windows' default output. Multiseat plays it on an output of a sound device
+assigned to the seat: pick it under the seat's **Sound output** in the Seats window (Automatic =
+headphones, then speakers, then the rest such as a monitor's HDMI/DisplayPort audio). The seat
+card's **Sound** line shows where it plays; hover it for the format and the current delay.
+
+- **Delay:** Windows sends a seat's sound in blocks of about 186 ms. **Seat sound delay** at the
+  top of the Seats window (default 250 ms) caps how much more is queued; lower is less lag, but
+  below about 200 ms it turns choppy.
+- **"Sound: not connected"** on a signed-in seat: Windows never told Remote Desktop's redirector
+  (UmRdpService) that the seat connected, so no sound channel opened. Windows hands those
+  session notifications to services in turn, and a service that accepts them but never answers
+  holds them up for everyone. The seat card names it. Seen so far: **NVIDIA FrameView SDK
+  service (FvSvc)**, part of the NVIDIA App's performance overlay. End it as administrator, then
+  turn Multiseat off and on:
+  ```powershell
+  Stop-Process -Id ((((sc.exe queryex FvSvc) | Select-String 'PID') -split ':')[1].Trim()) -Force
+  ```
+  If it keeps coming back, disable the overlay's performance monitoring in the NVIDIA App or set
+  the service to Disabled.
+- **Off switch:** registry value `SeatAudio` = 0 (DWORD) under
+  `HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\Multiseat` makes seats play
+  on this PC's devices again (then they share Windows' default output).
+
 ## Uninstalling
 
 ```powershell

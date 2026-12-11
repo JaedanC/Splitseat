@@ -33,6 +33,60 @@ std::string VirtualTag(const std::string& instanceId)
     return amp == std::string::npos ? std::string() : instanceId.substr(amp + 1);
 }
 
+// Services that accept session-change notifications (SERVICE_ACCEPT_SESSIONCHANGE) but do not
+// answer an INTERROGATE within 'waitMs': Windows hands those notifications to services in turn,
+// so such a service holds them up for others, Remote Desktop's redirector (UmRdpService) among
+// them, which then never opens a seat's sound channel. Seen: NVIDIA FrameView SDK service (FvSvc).
+// "Display name (service name)". Threads stuck in ControlService are left to SCM's own timeout.
+std::vector<std::string> HungSessionChangeServices(DWORD waitMs)
+{
+    std::vector<std::string> hung;
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ENUMERATE_SERVICE | SC_MANAGER_CONNECT);
+    if (!scm) return hung;
+    DWORD need = 0, count = 0, resume = 0;
+    EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_ACTIVE, nullptr, 0, &need, &count, &resume, nullptr);
+    std::vector<BYTE> buf(need + 4096);
+    resume = 0;
+    if (!EnumServicesStatusExW(scm, SC_ENUM_PROCESS_INFO, SERVICE_WIN32, SERVICE_ACTIVE, buf.data(), (DWORD)buf.size(), &need, &count, &resume, nullptr)) {
+        CloseServiceHandle(scm);
+        return hung;
+    }
+    struct Probe {
+        std::string label;
+        std::atomic<bool> done{ false };
+    };
+    std::vector<std::shared_ptr<Probe>> probes;
+    const auto* list = reinterpret_cast<const ENUM_SERVICE_STATUS_PROCESSW*>(buf.data());
+    for (DWORD i = 0; i < count; ++i) {
+        if (!(list[i].ServiceStatusProcess.dwControlsAccepted & SERVICE_ACCEPT_SESSIONCHANGE)) continue;
+        auto p = std::make_shared<Probe>();
+        p->label = Utf8(std::wstring(list[i].lpDisplayName)) + " (" + Utf8(std::wstring(list[i].lpServiceName)) + ")";
+        probes.push_back(p);
+        std::thread([p, name = std::wstring(list[i].lpServiceName)] {
+            if (SC_HANDLE scm2 = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)) {
+                if (SC_HANDLE svc = OpenServiceW(scm2, name.c_str(), SERVICE_INTERROGATE)) {
+                    SERVICE_STATUS st{};
+                    ControlService(svc, SERVICE_CONTROL_INTERROGATE, &st);
+                    CloseServiceHandle(svc);
+                }
+                CloseServiceHandle(scm2);
+            }
+            p->done = true;
+        }).detach();
+    }
+    CloseServiceHandle(scm);
+    const ULONGLONG end = GetTickCount64() + waitMs;
+    while (GetTickCount64() < end) {
+        bool all = true;
+        for (auto& p : probes) all &= p->done.load();
+        if (all) break;
+        Sleep(100);
+    }
+    for (auto& p : probes)
+        if (!p->done) hung.push_back(p->label);
+    return hung;
+}
+
 bool IsSeatVirtualTag(const std::string& tag)
 {
     if (tag.size() != 5 || (!StartsWith(tag, "KBD") && !StartsWith(tag, "MOU"))) return false;
@@ -1039,7 +1093,39 @@ void PolicyEngine::ApplyOnce()
             std::stable_sort(outputs[s].begin(), outputs[s].end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
         }
         audio_->SetOutputs(outputs);
+        audio_->SetLatencyMs((uint32_t)cfg.audioLatencyMs);
         audio_->Status(rep);
+
+        // Seats Multiseat signed in that still have no sound channel after 10 s: tell the frontend,
+        // and look (in the background, once a minute) for services that do not answer their
+        // control handler and so hold up the session-change notifications the redirector needs.
+        DWORD seatAudioKnob = 1, size = sizeof(seatAudioKnob);
+        RegGetValueW(HKEY_LOCAL_MACHINE, LR"(SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\Multiseat)", L"SeatAudio", RRF_RT_DWORD,
+                     nullptr, &seatAudioKnob, &size);
+        const ULONGLONG now = GetTickCount64();
+        for (int s = 1; s < kMaxSeats; ++s) {
+            const bool provided = seatSession[s] > 0 && inputSession_[s] == seatSession[s];
+            bool hasChannel = false;
+            for (auto& a : rep.seatAudio) hasChannel |= a.seat == s;
+            if (!seatAudioKnob || !provided || hasChannel) { noSoundSession_[s] = -1; continue; }
+            if (noSoundSession_[s] != seatSession[s]) { noSoundSession_[s] = seatSession[s]; noSoundSince_[s] = now; }
+            if (now - noSoundSince_[s] > 10000) rep.seatsWithoutSound.push_back((uint8_t)s);
+        }
+        if (!rep.seatsWithoutSound.empty() && now >= nextBlockerCheck_) {
+            nextBlockerCheck_ = now + 60000;
+            std::thread([state = blockers_] { // the next engine pass (3 s) reports the result
+                auto hung = HungSessionChangeServices(5000);
+                for (auto& h : hung) Log("Seat audio: service %s accepts session-change notifications but does not answer", h.c_str());
+                std::lock_guard<std::mutex> lock(state->mu);
+                state->list = std::move(hung);
+            }).detach();
+        }
+        if (rep.seatsWithoutSound.empty()) nextBlockerCheck_ = 0; // check at once the next time
+        {
+            std::lock_guard<std::mutex> lock(blockers_->mu);
+            if (rep.seatsWithoutSound.empty()) blockers_->list.clear();
+            else rep.audioBlockers = blockers_->list;
+        }
     }
     Writer w(MsgType::DriverStatus);
     rep.Write(w);

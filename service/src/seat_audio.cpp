@@ -107,7 +107,7 @@ public:
         dev->Release();
         if (FAILED(hr)) { error = "cannot use " + name + " (" + std::to_string(hr) + ")"; return false; }
         hr = client_->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                                 5000000 /* 500 ms: Windows sends ~186 ms blocks, so a block always fits */, 0, &wfx, nullptr);
+                                 10000000 /* 1 s ceiling; the seat sound delay setting decides how much stays queued */, 0, &wfx, nullptr);
         if (FAILED(hr)) { error = "cannot play on " + name + " (Initialize " + std::to_string(hr) + ")"; Close(); return false; }
         client_->GetBufferSize(&bufferFrames_);
         if (FAILED(client_->GetService(IID_PPV_ARGS(&render_)))) { error = "no render client on " + name; Close(); return false; }
@@ -128,17 +128,21 @@ public:
     bool IsOpen() const { return client_ != nullptr; }
     // Queues PCM; what does not fit is dropped (the server paces in real time, so that only
     // happens after a stall). Returns false if the device went away.
-    bool Write(const uint8_t* data, size_t bytes, uint64_t& dropped)
+    // At most 'maxQueuedMs' of sound stays queued (the seat sound delay): what does not fit is
+    // skipped, the oldest part of the block first, so the sound stays close to live (Windows sends
+    // ~186 ms blocks, a few at once when it starts). Returns false if the device went away.
+    bool Write(const uint8_t* data, size_t bytes, uint64_t& dropped, uint32_t maxQueuedMs)
     {
         if (!client_) return false;
         UINT32 padding = 0;
         if (FAILED(client_->GetCurrentPadding(&padding))) return false;
-        const UINT32 frames = (UINT32)(bytes / blockAlign_), room = bufferFrames_ > padding ? bufferFrames_ - padding : 0;
+        const UINT32 limit = std::min<UINT32>(bufferFrames_, (UINT32)((uint64_t)samplesPerSec_ * maxQueuedMs / 1000));
+        const UINT32 frames = (UINT32)(bytes / blockAlign_), room = limit > padding ? limit - padding : 0;
         const UINT32 n = std::min(frames, room);
         if (n) {
             BYTE* buf = nullptr;
             if (FAILED(render_->GetBuffer(n, &buf))) return false;
-            memcpy(buf, data, (size_t)n * blockAlign_);
+            memcpy(buf, data + (size_t)(frames - n) * blockAlign_, (size_t)n * blockAlign_); // the newest n frames
             render_->ReleaseBuffer(n, 0);
         }
         dropped += frames - n;
@@ -206,6 +210,7 @@ public:
         s.error = error_;
         s.blocks = blocks_;
         s.droppedMs = (uint32_t)(samplesPerSec_ ? dropped_ * 1000 / samplesPerSec_ : 0);
+        s.queuedMs = queuedMs_;
     }
 
 private:
@@ -297,6 +302,8 @@ private:
             f.extra.assign((const char*)p + at + 18, f.wfx.cbSize);
             at += 18 + f.wfx.cbSize;
             server.push_back(f);
+            Log("%s audio: server format %u: tag 0x%04x, %lu Hz, %u ch, %u-bit, %lu bytes/s", SeatLabel(seat_).c_str(), i, f.wfx.wFormatTag,
+                f.wfx.nSamplesPerSec, f.wfx.nChannels, f.wfx.wBitsPerSample, f.wfx.nAvgBytesPerSec);
         }
         // Ours: plain PCM, 16-bit, mono or stereo; 48 kHz stereo first.
         formats_.clear();
@@ -366,13 +373,14 @@ private:
                 }
             }
             uint64_t dropped = 0;
-            if (player_.IsOpen() && !player_.Write(data, bytes, dropped)) {
+            if (player_.IsOpen() && !player_.Write(data, bytes, dropped, owner_->LatencyMs())) {
                 player_.Close(); // device unplugged: reopen (maybe elsewhere) with the next block
                 nextOutputCheck_ = 0;
             }
             std::lock_guard<std::mutex> lock(mu_);
             dropped_ += dropped;
             ++blocks_;
+            queuedMs_ = player_.QueuedMs();
         }
         // Wave Confirm: when it is played (timestamp plus what is queued ahead of it).
         std::string body;
@@ -514,6 +522,7 @@ private:
     mutable std::mutex mu_;
     std::string state_, error_, output_, format_;
     uint64_t blocks_ = 0, dropped_ = 0;
+    uint32_t queuedMs_ = 0; // sound queued after the last block (the delay the seat hears, plus the block)
     uint32_t samplesPerSec_ = 0;
 };
 

@@ -103,6 +103,18 @@ private:
     multiseat::DriverReport report_;
     std::unique_ptr<SteamGuard> steam_; // one Steam per seat, while on
     std::unique_ptr<SeatAudio> audio_;  // each seat session's own sound device, played on the seat's output
+    // Seats signed in without a sound channel (engine thread): since when, per seat session.
+    ULONGLONG noSoundSince_[multiseat::kMaxSeats] = {};
+    int noSoundSession_[multiseat::kMaxSeats] = { -1, -1, -1, -1 };
+    // Services that hold up Windows' session-change notifications (see DriverReport::audioBlockers),
+    // found by a background check at most once a minute.
+    // Shared with the check's thread, which may outlive the engine.
+    struct Blockers {
+        std::mutex mu;
+        std::vector<std::string> list;
+    };
+    std::shared_ptr<Blockers> blockers_ = std::make_shared<Blockers>();
+    ULONGLONG nextBlockerCheck_ = 0;
     std::string reportFingerprint_;
     HANDLE wake_ = nullptr, stop_ = nullptr;
     std::thread thread_;

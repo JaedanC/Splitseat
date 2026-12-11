@@ -69,6 +69,9 @@ struct Config {
     // Windows session when it starts (through its machine-wide event, see service/src/steam_guard.h);
     // while Multiseat is on, the service stops that.
     bool steamPerSeat = true;
+    // Seat audio: the seat sound delay, the most sound queued for a seat's output (60..1000 ms).
+    // Windows sends a seat's sound in ~186 ms blocks, so below ~200 ms it gets choppy.
+    int audioLatencyMs = 250;
 
     Config() { Reset(); }
     void Reset();                                 // default seats, no devices

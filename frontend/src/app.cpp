@@ -350,6 +350,14 @@ void App::DrawSeats()
         ImGui::TextColored(kSeatColors[2], "Paired: %s", pairingResult_.c_str());
     }
 
+    // Seat audio: how far behind the seats' sound may run (every seat).
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    ImGui::SliderInt("Seat sound delay", &audioLatencyMs_, 60, 1000, "%d ms", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("The most sound Multiseat keeps queued for a seat's output; anything later is skipped, so the\n"
+                          "seat's sound stays this close to live. Windows sends a seat's sound in blocks of about 186 ms,\n"
+                          "so below about 200 ms it turns choppy. Lower = less lag (games), higher = smoother.\n"
+                          "Hover a seat's Sound line for what it actually queues.");
+
     const int cpuCount = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     const float cardW = std::max(260.0f, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * (seatCount_ - 1)) / seatCount_);
 
@@ -399,7 +407,30 @@ void App::DrawSeats()
         if (service_.Connected() && service_.hasDriverReport)
             for (auto& a : service_.driverReport.seatAudio)
                 if (a.seat == s && (!own || a.state == "playing")) own = &a; // the lossless channel and the lossy one
-        if (own) {
+        bool noSound = false;
+        if (service_.Connected() && service_.hasDriverReport)
+            for (uint8_t n : service_.driverReport.seatsWithoutSound) noSound |= n == s;
+        if (!own && noSound) {
+            const auto& blockers = service_.driverReport.audioBlockers;
+            ImGui::TextColored(kBad, "Sound: not connected%s", blockers.empty() ? "" : " (a service is blocking it)");
+            if (ImGui::BeginItemTooltip()) {
+                ImGui::TextUnformatted("This seat is signed in but Windows never opened its sound channel: Remote Desktop's\n"
+                                       "redirector (UmRdpService) did not hear that the seat connected.");
+                if (!blockers.empty()) {
+                    ImGui::Separator();
+                    ImGui::TextUnformatted("These services accept Windows' session notifications but do not answer, which holds\n"
+                                           "the notifications up for the redirector:");
+                    for (auto& b : blockers) ImGui::BulletText("%s", b.c_str());
+                    ImGui::TextUnformatted("Fix: end or restart it (as administrator), then turn Multiseat off and on. For example:\n"
+                                           "  Stop-Process -Id ((((sc.exe queryex FvSvc) | Select-String 'PID') -split ':')[1].Trim()) -Force\n"
+                                           "If it keeps coming back, disable it (NVIDIA FrameView SDK service: part of the NVIDIA\n"
+                                           "App's performance overlay).");
+                } else {
+                    ImGui::TextColored(kDim, "Looking for a service that blocks it...");
+                }
+                ImGui::EndTooltip();
+            }
+        } else if (own) {
             const std::string where = !own->output.empty() ? own->output : own->error.empty() ? "(nothing played yet)" : own->error;
             ImGui::TextColored(own->error.empty() ? kGood : kWarn, "Sound: %s", where.c_str());
             if (ImGui::BeginItemTooltip()) {
@@ -410,7 +441,8 @@ void App::DrawSeats()
                     if (o.seat == s) assigned += (assigned.empty() ? "" : ", ") + o.name;
                 ImGui::Text("Assigned outputs: %s", assigned.empty() ? "none" : assigned.c_str());
                 ImGui::Text("State: %s%s%s", own->state.c_str(), own->format.empty() ? "" : ", ", own->format.c_str());
-                if (own->droppedMs) ImGui::Text("Dropped: %u ms", own->droppedMs);
+                if (own->state == "playing") ImGui::Text("Delay now: about %u ms (setting %d ms)", own->queuedMs, audioLatencyMs_);
+                if (own->droppedMs) ImGui::Text("Skipped to stay within the delay: %u ms in total", own->droppedMs);
                 ImGui::EndTooltip();
             }
         } else {

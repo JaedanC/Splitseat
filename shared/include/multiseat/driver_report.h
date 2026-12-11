@@ -61,11 +61,19 @@ struct DriverReport {
         std::string format;             // "PCM 48000 Hz 2 ch 16-bit"
         std::string error;
         uint64_t blocks = 0;            // audio blocks received
-        uint32_t droppedMs = 0;         // sound dropped because the device's buffer was full
+        uint32_t droppedMs = 0;         // sound skipped to keep within the seat sound delay
+        uint32_t queuedMs = 0;          // sound queued after the last block (about what the seat hears late)
     };
     std::vector<SeatAudioStatus> seatAudio; // one per open audio channel
     struct SeatOutput { uint8_t seat = 0; std::string name; };
     std::vector<SeatOutput> seatOutputs;    // playback devices of the sound devices assigned to each seat
+    // Seats signed in for a while without a sound channel (seat audio on), and the services that
+    // accept session-change notifications but do not answer their control handler: Windows hands
+    // those notifications to services in turn, so one hung service (e.g. NVIDIA's FrameView SDK
+    // service) keeps Remote Desktop's redirector from hearing that a seat connected, and the seat
+    // never gets its sound channel. "Display name (service name)".
+    std::vector<uint8_t> seatsWithoutSound;
+    std::vector<std::string> audioBlockers;
 
     void Write(Writer& w) const;
     bool Read(Reader& r);

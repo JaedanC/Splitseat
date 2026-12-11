@@ -114,6 +114,7 @@ multiseat::Config App::ToConfig() const
     c.hotkeyViews = hotkeyViews_;
     c.hotkeyNext = hotkeyNext_;
     c.steamPerSeat = steamPerSeat_;
+    c.audioLatencyMs = audioLatencyMs_;
     return c;
 }
 
@@ -140,6 +141,7 @@ void App::FromConfig(const multiseat::Config& c)
     hotkeyViews_ = c.hotkeyViews;
     hotkeyNext_ = c.hotkeyNext;
     steamPerSeat_ = c.steamPerSeat;
+    audioLatencyMs_ = c.audioLatencyMs;
     selectedView_ = -1;
     LayoutChanged();
 }
@@ -254,6 +256,7 @@ void App::NewConfig()
     hotkeyViews_ = multiseat::kDefaultHotkeyViews;
     hotkeyNext_ = multiseat::kDefaultHotkeyNext;
     steamPerSeat_ = true;
+    audioLatencyMs_ = 250;
     assigned_.clear();
     policy_.clear();
     records_.clear();
