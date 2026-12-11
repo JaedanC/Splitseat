@@ -188,7 +188,8 @@ void App::DrawMenuBar()
 
     // Right side: service + session status
     char status[256];
-    snprintf(status, sizeof(status), "Session %lu   |   %s", CurrentSessionId(), ServiceStatusText().c_str());
+    // This window's own frame rate (at most 60): makes a slow-down visible and measurable.
+    snprintf(status, sizeof(status), "UI %.0f fps   |   Session %lu   |   %s", ImGui::GetIO().Framerate, CurrentSessionId(), ServiceStatusText().c_str());
     float w = ImGui::CalcTextSize(status).x + 20;
     ImGui::SameLine(ImGui::GetWindowWidth() - w);
     const ImVec4 statusColor = !service_.Connected() ? kDim : ServiceInSync() ? kGood : kWarn;
@@ -829,7 +830,11 @@ void App::DrawInputMonitor()
     ImGui::SameLine();
     if (ImGui::SmallButton("Clear")) g_rawInput.log.clear();
     ImGui::BeginChild("log", ImVec2(0, 0), ImGuiChildFlags_Borders);
-    for (auto& l : g_rawInput.log) ImGui::TextUnformatted(l.c_str());
+    // Only the visible lines are laid out (up to RawInputMonitor::kLogLines are kept).
+    ImGuiListClipper clipper;
+    clipper.Begin((int)g_rawInput.log.size());
+    while (clipper.Step())
+        for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) ImGui::TextUnformatted(g_rawInput.log[(size_t)i].c_str());
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
     ImGui::EndChild();
     ImGui::End();

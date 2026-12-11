@@ -81,9 +81,14 @@ void RawInputMonitor::OnInput(HRAWINPUT h, double now)
     }
     // Mouse moves are too chatty for the log; keep everything else.
     if (ri->header.dwType != RIM_TYPEMOUSE || ri->data.mouse.usButtonFlags) {
-        log.push_back(st.type + "  " + line + "  <- " + st.instanceId);
-        if (log.size() > 500) log.erase(log.begin(), log.begin() + 100);
+        Log(st.type + "  " + line + "  <- " + st.instanceId);
     }
+}
+
+void RawInputMonitor::Log(std::string line)
+{
+    log.push_back(std::move(line));
+    while (log.size() > kLogLines) log.pop_front();
 }
 
 void RawInputMonitor::OnDeviceChange(WPARAM arrival, HANDLE h)
@@ -91,10 +96,10 @@ void RawInputMonitor::OnDeviceChange(WPARAM arrival, HANDLE h)
     if (arrival == GIDC_REMOVAL) {
         auto it = devices.find(h);
         if (it != devices.end()) {
-            log.push_back("Removed: " + it->second.instanceId);
+            Log("Removed: " + it->second.instanceId);
             devices.erase(it);
         }
     } else {
-        log.push_back("Arrived: " + DeviceInstanceFromHandle(h));
+        Log("Arrived: " + DeviceInstanceFromHandle(h));
     }
 }
