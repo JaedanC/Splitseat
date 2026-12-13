@@ -38,6 +38,11 @@ EVT_WDF_DEVICE_D0_EXIT MsacEvtD0Exit;
 
 typedef struct _MSAC_FILTER_CONTEXT {
     WCHAR InstanceId[MSAC_MAX_ID];
+    /* Attached because its parent is listed (a controller that connected while Multiseat is on):
+     * without a policy of its own, its parent's applies, and without that only session 0 may
+     * open it until the service sets one (fail closed: no other seat gets a handle first). */
+    WCHAR ParentId[MSAC_MAX_ID];
+    BOOLEAN ByParent;
     volatile LONG Allowed;
     volatile LONG Denied;
     volatile LONG LastDeniedSession;
@@ -52,6 +57,7 @@ typedef struct _MSAC_POLICY_SLOT {
 } MSAC_POLICY_SLOT;
 
 static KSPIN_LOCK g_PolicyLock;
+static volatile LONG g_PolicyOwnerPid; /* process that last set a policy: the Multiseat service */
 static MSAC_POLICY_SLOT g_Policies[MSAC_MAX_POLICIES];
 static MSAC_POLICY_SLOT g_SessionTags[MSAC_MAX_POLICIES]; /* AllowedSessions = session ID (g_PolicyLock) */
 
@@ -173,9 +179,11 @@ NTSTATUS MsacEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
     WDFDEVICE device;
     PMSAC_FILTER_CONTEXT ctx;
     size_t bytes = 0;
-    BOOLEAN attach = FALSE;
+    BOOLEAN attach = FALSE, byParent = FALSE;
+    WCHAR parentId[MSAC_MAX_ID];
     NTSTATUS status;
 
+    parentId[0] = L'\0';
     /* Decide whether to filter this device at all. Declining (success without
      * a device object) leaves the stack exactly as it would be without us. */
     status = WdfFdoInitAllocAndQueryProperty(DeviceInit, DevicePropertyHardwareID, NonPagedPoolNx, WDF_NO_OBJECT_ATTRIBUTES, &hwids);
@@ -191,6 +199,23 @@ NTSTATUS MsacEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
         /* A physical device the service has assigned to a seat (attach_list.h). */
         const WCHAR* id = (const WCHAR*)WdfMemoryGetBuffer(instance, &bytes);
         attach = MsAttachListed(Driver, id, bytes / sizeof(WCHAR));
+    }
+    {
+        /* Or one whose parent is listed: the HID collection of a controller that has just
+         * connected (its parent, the controller's USB / Bluetooth device, is listed by the
+         * service, with a wildcard for a wireless adapter's pairing slot). */
+        WDFMEMORY parent = NULL;
+        WDF_DEVICE_PROPERTY_DATA_INIT(&prop, &DEVPKEY_Device_Parent);
+        if (NT_SUCCESS(WdfFdoInitAllocAndQueryPropertyEx(DeviceInit, &prop, NonPagedPoolNx, WDF_NO_OBJECT_ATTRIBUTES, &parent, &type))) {
+            const WCHAR* pid = (const WCHAR*)WdfMemoryGetBuffer(parent, &bytes);
+            if (!attach && MsAttachListed(Driver, pid, bytes / sizeof(WCHAR))) {
+                attach = TRUE;
+                byParent = TRUE;
+                RtlStringCchCopyNW(parentId, MSAC_MAX_ID, pid, bytes / sizeof(WCHAR));
+                MsacUpcase(parentId, MSAC_MAX_ID);
+            }
+            WdfObjectDelete(parent);
+        }
     }
     if (!attach) { WdfObjectDelete(instance); return STATUS_SUCCESS; }
 
@@ -220,6 +245,8 @@ NTSTATUS MsacEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
         MsacUpcase(ctx->InstanceId, MSAC_MAX_ID);
     }
     WdfObjectDelete(instance);
+    ctx->ByParent = byParent;
+    RtlStringCchCopyW(ctx->ParentId, MSAC_MAX_ID, parentId);
 
     /* Session tag: DEVPKEY_Device_SessionId on the PDO before the stack starts. */
     {
@@ -271,13 +298,23 @@ NTSTATUS MsacEvtCreatePreprocess(_In_ WDFDEVICE Device, _Inout_ PIRP Irp)
 {
     PMSAC_FILTER_CONTEXT ctx = MsacGetFilterContext(Device);
     ULONG session = 0;
-    ULONGLONG allowed;
+    ULONGLONG allowed = 0;
+    BOOLEAN hasPolicy = MsacLookupPolicy(ctx->InstanceId, &allowed);
 
+    /* Attached through its parent (a controller that has just connected): the parent's policy,
+     * else only the Multiseat service until it sets one (fail closed). */
+    if (!hasPolicy && ctx->ByParent) {
+        if (!MsacLookupPolicy(ctx->ParentId, &allowed)) allowed = 1 | MSAC_POLICY_SESSION0_SERVICE_ONLY;
+        hasPolicy = TRUE;
+    }
     /* User-mode opens are always checked; kernel-mode opens only with MSAC_POLICY_INCLUDE_KERNEL
      * (and only when they come from a process with a session, e.g. win32k in csrss). */
-    if (NT_SUCCESS(IoGetRequestorSessionId(Irp, &session)) && MsacLookupPolicy(ctx->InstanceId, &allowed) &&
+    if (NT_SUCCESS(IoGetRequestorSessionId(Irp, &session)) && hasPolicy &&
         (Irp->RequestorMode == UserMode || (allowed & MSAC_POLICY_INCLUDE_KERNEL))) {
-        const BOOLEAN ok = session < 63 && (allowed & MSAC_SESSION_MASK & (1ull << session)) != 0;
+        BOOLEAN ok = session < 62 && (allowed & MSAC_SESSION_MASK & (1ull << session)) != 0;
+        if (ok && session == 0 && (allowed & MSAC_POLICY_SESSION0_SERVICE_ONLY) && Irp->RequestorMode == UserMode &&
+            (LONG)IoGetRequestorProcessId(Irp) != g_PolicyOwnerPid)
+            ok = FALSE;
         if (!ok) {
             InterlockedIncrement(&ctx->Denied);
             InterlockedExchange(&ctx->LastDeniedSession, (LONG)session);
@@ -411,6 +448,9 @@ VOID MsacEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
             status = STATUS_SUCCESS;
         }
         KeReleaseSpinLock(&g_PolicyLock, irql);
+        /* The process that sets policies is the Multiseat service (the control device is
+         * SYSTEM/Administrators only): MSAC_POLICY_SESSION0_SERVICE_ONLY admits it. */
+        InterlockedExchange(&g_PolicyOwnerPid, (LONG)IoGetRequestorProcessId(WdfRequestWdmGetIrp(Request)));
         break;
     }
     case IOCTL_MSAC_CLEAR_POLICY: {

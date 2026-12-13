@@ -25,6 +25,30 @@ constexpr uint32_t kEndpointKinds = Bit(DeviceKind::Keyboard) | Bit(DeviceKind::
 bool IsContainer(DeviceKind k) { return k == DeviceKind::Controller || k == DeviceKind::RootHub || k == DeviceKind::Hub; }
 bool StartsWith(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
 
+// "VID_045E&PID_0B12" of a USB instance ID ("" if none).
+std::string UsbVidPid(const std::string& id)
+{
+    const size_t v = id.find("VID_");
+    if (v == std::string::npos || id.size() < v + 17) return {};
+    return id.substr(v, 17);
+}
+
+} // namespace
+
+// A controller behind a wireless adapter: USB\VID_045E&PID_0B12&IG_00\<pairing slot>&00&<controller id>.
+// The pairing slot changes when it pairs again; the rest identifies the controller. "" otherwise.
+std::string App::ControllerKey(const std::string& id)
+{
+    if (!StartsWith(id, "USB\\") || id.find("&IG_") == std::string::npos) return {};
+    const size_t slash = id.find('\\', 4);
+    if (slash == std::string::npos) return {};
+    const size_t amp = id.find('&', slash + 1);
+    if (amp == std::string::npos) return {};
+    return id.substr(0, slash + 1) + "*" + id.substr(amp); // USB\VID_..&PID_..&IG_00\*&00&<id>
+}
+
+namespace {
+
 DeviceKind PrimaryKind(uint32_t f)
 {
     for (DeviceKind k : { DeviceKind::Keyboard, DeviceKind::Mouse, DeviceKind::Gamepad, DeviceKind::Audio, DeviceKind::Monitor, DeviceKind::Hid })
@@ -52,6 +76,7 @@ void App::RefreshDevices()
     tree_ = EnumerateDevices();
     monitors_ = EnumerateMonitors();
     RebuildPhysicalModel();
+    RelinkControllers();
     for (auto& [id, seat] : assigned_) RememberDevice(id); // keep records of present devices fresh
 }
 
@@ -84,6 +109,11 @@ int App::PhysicalRoot(int idx) const
                                 StartsWith(pid, "BTHENUM\\") || StartsWith(pid, "BTHLEDEVICE\\") || StartsWith(pid, "BTHLE\\") ||
                                 StartsWith(pid, "VHF\\");
         if (!sameDevice) break;
+        // A USB device enumerated by another USB device is a device of its own, unless it is one of
+        // that device's interfaces (&MI_xx, same VID/PID): each controller behind an Xbox Wireless
+        // Adapter (USB\VID_045E&PID_0B12&IG_00\... under USB\VID_045E&PID_02FE\...) is assigned on
+        // its own instead of the whole adapter taking every controller with it.
+        if (StartsWith(cn.instanceId, "USB\\") && StartsWith(pid, "USB\\") && UsbVidPid(cn.instanceId) != UsbVidPid(pid)) break;
         cur = p;
     }
     return cur;
@@ -116,7 +146,8 @@ void App::RebuildPhysicalModel()
     std::function<void(int, int)> collect = [&](int container, int node) {
         for (int c : nodes[node].children) {
             if (IsContainer(nodes[c].kind)) { viewChildren_[container].push_back(c); collect(c, c); }
-            else if (functions_.count(c)) { viewChildren_[container].push_back(c); placed.insert(c); }
+            // A device can hold devices of its own (the controllers of a wireless adapter).
+            else if (functions_.count(c)) { viewChildren_[container].push_back(c); placed.insert(c); collect(c, c); }
             else collect(container, c);
         }
     };
@@ -167,6 +198,19 @@ std::string App::DisplayName(int idx) const
                 for (int c : d.children) q.push_back({ c, q[i].second + 1 });
         }
     }
+    // Controllers behind a wireless adapter all have the same name: add the end of the controller's
+    // own id, which stays the same when it pairs again.
+    // (USB\...&IG_00\*&00&000075F7F488ED7E: the varying digits come first, the end is shared.)
+    if (const std::string key = ControllerKey(n.instanceId); !key.empty()) {
+        if (IsGenericName(base)) base = n.vidPid == "045E:02EA" ? "Xbox One controller" : n.vidPid == "045E:0B12" ? "Xbox Series controller" : "Controller";
+        std::string id = key.substr(key.find_last_of('&') + 1);
+        id.erase(0, std::min(id.find_first_not_of('0'), id.size()));
+        return base + " (" + id.substr(0, 4) + ")";
+    }
+    // Bluetooth LE controllers: "Bluetooth LE Device 3cfa06618912" -> by kind and address.
+    if (StartsWith(n.instanceId, "BTHLE\\DEV_") && StartsWith(base, "Bluetooth LE Device") && functions_.count(idx) &&
+        (functions_.at(idx) & Bit(DeviceKind::Gamepad)))
+        return "Bluetooth controller (" + ToUpper(n.instanceId.substr(n.instanceId.size() - 4)) + ")";
     if (IsGenericName(base) && !n.vidPid.empty()) base += " (" + n.vidPid + ")";
     return base.empty() ? n.instanceId : base;
 }
@@ -333,6 +377,27 @@ void App::Relink(const std::string& oldId, const std::string& newId)
     if (selected_ == oldId) selected_ = newId;
 }
 
+int App::ControllerPlayer(const std::string& instanceId) const
+{
+    if (!service_.Connected() || !service_.hasDriverReport) return 0;
+    for (const auto& g : service_.driverReport.gamepads)
+        if (g.instanceId == instanceId) return g.player;
+    return 0;
+}
+
+// Assigned controllers that paired again into another slot of their adapter keep their seat.
+void App::RelinkControllers()
+{
+    std::vector<std::pair<std::string, std::string>> moves;
+    for (auto& [id, seat] : assigned_) {
+        const std::string key = ControllerKey(id);
+        if (key.empty() || tree_.Find(id) >= 0) continue;
+        for (const DeviceNode& n : tree_.nodes)
+            if (ControllerKey(n.instanceId) == key && !assigned_.count(n.instanceId)) { moves.emplace_back(id, n.instanceId); break; }
+    }
+    for (auto& [from, to] : moves) Relink(from, to);
+}
+
 void App::DeviceDropTarget(int seat)
 {
     if (ImGui::BeginDragDropTarget()) {
@@ -432,7 +497,7 @@ void App::DrawPhysicalNode(int idx, int depth)
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAllColumns | ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick;
     if (!hasKids) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
     if (selected_ == n.instanceId) flags |= ImGuiTreeNodeFlags_Selected;
-    if (container) ImGui::SetNextItemOpen(true, deviceFilter_[0] ? ImGuiCond_Always : ImGuiCond_Once);
+    if (container || hasKids) ImGui::SetNextItemOpen(true, deviceFilter_[0] ? ImGuiCond_Always : ImGuiCond_Once);
 
     char label[512];
     if (container) {
@@ -456,6 +521,13 @@ void App::DrawPhysicalNode(int idx, int depth)
         else ImGui::TextDisabled("empty");
     } else {
         ImGui::TextUnformatted(FunctionsText(idx).c_str());
+        if (const int player = ControllerPlayer(n.instanceId); player > 0) {
+            ImGui::SameLine();
+            ImGui::TextColored(kGood, "P%d", player);
+            ImGui::SetItemTooltip("Player %d: the number XInput games see for this controller in its seat.\n"
+                                  "Multiseat clears it when the controller starts belonging to a seat, so each seat's\n"
+                                  "games number their own controllers from player 1.", player);
+        }
     }
 
     // Seat

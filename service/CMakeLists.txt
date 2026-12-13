@@ -4,8 +4,9 @@ add_executable(multiseat_service
   src/policy_engine.cpp
   src/seat_credentials.cpp
   src/steam_guard.cpp
-  src/seat_audio.cpp)
-target_link_libraries(multiseat_service PRIVATE multiseat_core multiseat_probes wtsapi32 setupapi netapi32 ole32)
+  src/seat_audio.cpp
+  src/gamepads.cpp)
+target_link_libraries(multiseat_service PRIVATE multiseat_core multiseat_probes wtsapi32 setupapi cfgmgr32 netapi32 ole32)
 set_target_properties(multiseat_service PROPERTIES
   OUTPUT_NAME "MultiseatService"
   FOLDER "service"

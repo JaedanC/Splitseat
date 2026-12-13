@@ -1,4 +1,5 @@
 #include "policy_engine.h"
+#include "gamepads.h"
 
 #include <initguid.h> // DEVPKEY_Device_SessionId
 #include <devpkey.h>
@@ -270,8 +271,44 @@ std::vector<std::string> RestartRoots(const DeviceTree& tree, const std::set<std
     return out;
 }
 
-// Bring the attach list to 'want'; restart the devices whose membership changed.
-void SyncAttachList(const DeviceTree& tree, const std::set<std::string>& want, std::vector<std::string>* notes)
+// A wireless controller's physical device: its index in pad.ancestors (Bluetooth, or a USB device
+// under another USB device that is not a hub, e.g. behind an Xbox Wireless Adapter), -1 = wired.
+int WirelessDepth(const DeviceTree& tree, const gamepads::Pad& p)
+{
+    auto vidPid = [](const std::string& id) { const size_t v = id.find("VID_"); return v == std::string::npos ? std::string() : id.substr(v, 17); };
+    auto bluetooth = [](const std::string& id) { return StartsWith(id, "BTHLE") || StartsWith(id, "BTHENUM\\"); };
+    for (size_t k = 0; k < p.ancestors.size(); ++k) {
+        const std::string& a = p.ancestors[k];
+        if (bluetooth(a)) { // up to the outermost Bluetooth device (BTHLEDEVICE\... under BTHLE\DEV_...), not the radio
+            while (k + 1 < p.ancestors.size() && bluetooth(p.ancestors[k + 1])) ++k;
+            return (int)k;
+        }
+        if (StartsWith(a, "USB\\VID_") && k + 1 < p.ancestors.size()) {
+            const std::string& parent = p.ancestors[k + 1];
+            const int pi = tree.Find(parent);
+            const bool hub = pi >= 0 && (tree.nodes[pi].kind == DeviceKind::Hub || tree.nodes[pi].kind == DeviceKind::RootHub);
+            return StartsWith(parent, "USB\\VID_") && !hub && vidPid(parent) != vidPid(a) ? (int)k : -1;
+        }
+    }
+    return -1;
+}
+
+// Wireless controllers' devices, which are never restarted (that disconnects them).
+std::set<std::string> WirelessControllerIds(const DeviceTree& tree, const std::vector<gamepads::Pad>& pads)
+{
+    std::set<std::string> out;
+    for (const gamepads::Pad& pad : pads)
+        if (const int w = WirelessDepth(tree, pad); w >= 0) {
+            out.insert(pad.hidInstance);
+            for (int k = 0; k <= w; ++k) out.insert(pad.ancestors[k]);
+        }
+    return out;
+}
+
+// Bring the attach list to 'want'; restart the devices whose membership changed, except those in
+// 'noRestart' (wireless controllers: restarting disconnects them).
+void SyncAttachList(const DeviceTree& tree, const std::set<std::string>& want, std::vector<std::string>* notes,
+                    const std::set<std::string>& noRestart)
 {
     const std::set<std::string> have = ReadAttachList();
     if (have == want) return;
@@ -280,6 +317,7 @@ void SyncAttachList(const DeviceTree& tree, const std::set<std::string>& want, s
     for (auto& id : have) if (!want.count(id)) changed.insert(id);
     if (!WriteAttachList(want)) { Log("Cannot write the filters' attach list"); return; }
     for (auto& id : RestartRoots(tree, changed)) {
+        if (noRestart.count(id)) continue;
         const std::string err = RestartDevice(id);
         const int idx = tree.Find(id);
         const std::string name = idx >= 0 && !tree.nodes[idx].name.empty() ? tree.nodes[idx].name : id;
@@ -315,6 +353,9 @@ void PolicyEngine::Start(const Config& config, uint64_t revision)
         config_ = config;
         revision_ = revision;
     }
+    poweredOff_.clear(); // the engine thread is not running yet
+    padAttach_.clear();
+    padSession_.clear();
     TakeHotkeys(config);
     steam_->SetEnabled(config.steamPerSeat);
     SetClassFilters(true); // devices built from now on can get the filters (see SetClassFilters)
@@ -653,7 +694,9 @@ void PolicyEngine::ReleasePhysicalDevices()
 {
     SetClassFilters(false);
     if (ReadAttachList().empty()) return;
-    SyncAttachList(EnumerateDevices(), {}, nullptr);
+    // Wireless controllers keep the (now policy-less, pass-through) filter until they reconnect.
+    const DeviceTree tree = EnumerateDevices();
+    SyncAttachList(tree, {}, nullptr, WirelessControllerIds(tree, gamepads::Enumerate()));
     Log("Physical devices released by the filters");
 }
 
@@ -855,7 +898,18 @@ void PolicyEngine::ApplyOnce()
     // ------------------------------------------------ 3. assigned devices
     const DWORD consoleSession = WTSGetActiveConsoleSessionId();
     std::set<int> heldBack; // seats whose input is dropped because they are not on the console
+    // Outer devices first, so a device's own assignment overrides the one of what it is plugged
+    // into (a controller assigned to Seat 2 behind a wireless adapter assigned to Seat 1).
+    std::vector<std::pair<int, std::pair<std::string, int>>> ordered;
     for (auto& [id, seat] : cfg.assigned) {
+        int depth = 0;
+        for (int n = tree.Find(id); n >= 0; n = tree.nodes[n].parent) ++depth;
+        ordered.push_back({ depth, { id, seat } });
+    }
+    std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (auto& [depth, entry] : ordered) {
+        const std::string& id = entry.first;
+        const int seat = entry.second;
         const int idx = tree.Find(id);
         auto rec = cfg.records.find(id);
         const std::string name = rec != cfg.records.end() && !rec->second.name.empty() ? rec->second.name : id;
@@ -903,6 +957,81 @@ void PolicyEngine::ApplyOnce()
                 }
             }
         }
+    }
+
+    // ------------------------------------------------ 3a. game controllers (gamepads.h)
+    // A controller that starts belonging to a seat's session gets its player light cleared, so the
+    // first game in that seat numbers it from player 1 instead of keeping a number another program
+    // gave it. Reported with its live player number either way.
+    // Wireless controllers (Bluetooth, or behind a wireless adapter: a USB device under another USB
+    // device that is not a hub) are never restarted: that disconnects them. Their devices are kept
+    // in the filters' attach list while they are assigned, also while switched off, so the filter
+    // attaches when they connect again (through their parent, see drivers/access), and one that
+    // was already connected when Multiseat turned on is switched off once (see the end of Pass).
+    const std::vector<gamepads::Pad> pads = gamepads::Enumerate();
+    const std::set<std::string> noRestart = WirelessControllerIds(tree, pads);
+    std::map<std::string, std::string> wirelessPads; // HID instance -> assigned device (config key)
+    // USB\VID_045E&PID_0B12&IG_00\01&00&<id> -> USB\VID_045E&PID_0B12&IG_00\*&00&<id> (the pairing slot changes).
+    auto anySlot = [](const std::string& id) -> std::string {
+        if (id.find("&IG_") == std::string::npos) return {};
+        const size_t slash = id.find('\\', 4), amp = slash == std::string::npos ? slash : id.find('&', slash + 1);
+        return amp == std::string::npos ? std::string() : id.substr(0, slash + 1) + "*" + id.substr(amp);
+    };
+    {
+        std::set<std::string> present;
+        for (const gamepads::Pad& pad : pads) {
+            present.insert(pad.hidInstance);
+            DriverReport::Gamepad g;
+            const std::pair<std::string, int>* owner = nullptr;
+            auto it = owners.find(pad.hidInstance);
+            if (it != owners.end()) owner = &it->second;
+            for (size_t k = 0; !owner && k < pad.ancestors.size(); ++k)
+                if (auto a = owners.find(pad.ancestors[k]); a != owners.end()) owner = &a->second;
+            // The physical controller: its nearest USB / Bluetooth device (each controller of a
+            // wireless adapter is one), whatever was assigned (the controller or the whole adapter).
+            g.instanceId = pad.hidInstance;
+            for (const std::string& a : pad.ancestors)
+                if (StartsWith(a, "USB\\") || StartsWith(a, "BTHLE") || StartsWith(a, "BTHENUM\\")) { g.instanceId = a; break; }
+            g.seat = owner ? (int8_t)owner->second : -1;
+            // Its seat only: session 0 counts only for the Multiseat service, not for Windows'
+            // GameInput service, which would hand its input to the focused app in any session.
+            if (owner) {
+                auto mark = [&](const std::string& id) {
+                    auto pol = policies.find(id);
+                    auto own = owners.find(id);
+                    if (pol != policies.end() && own != owners.end() && own->second.first == owner->first) pol->second |= MSAC_POLICY_SESSION0_SERVICE_ONLY;
+                };
+                mark(pad.hidInstance);
+                for (const std::string& a : pad.ancestors) mark(a);
+            }
+            if (WirelessDepth(tree, pad) >= 0) {
+                if (owner && !pad.ancestors.empty()) {
+                    wirelessPads[pad.hidInstance] = owner->first;
+                    auto& remember = padAttach_[owner->first];
+                    remember.insert(pad.ancestors[0]); // the HID collection's parent
+                    if (const std::string any = anySlot(pad.ancestors[0]); !any.empty()) remember.insert(any);
+                }
+            }
+            int session = -1;
+            if (owner && seatEnabled(owner->second))
+                session = owner->second == 0 ? (int)consoleSession : seatSession[owner->second];
+            std::string err;
+            if (session > 0 && padSession_[pad.hidInstance] != session) {
+                if (gamepads::ClearPlayer(pad.path, &err)) {
+                    Log("%s: controller %s is now %s's; its player light is cleared, so that seat numbers it from player 1",
+                        SeatLabel(owner->second).c_str(), g.instanceId.c_str(), SeatLabel(owner->second).c_str());
+                    padSession_[pad.hidInstance] = session;
+                }
+            } else if (session <= 0) {
+                padSession_.erase(pad.hidInstance); // cleared again when it next belongs to a seat
+            }
+            const int player = gamepads::ReadPlayer(pad.path, err.empty() ? &err : nullptr);
+            g.player = player > 0 ? (uint8_t)player : 0;
+            g.error = err;
+            rep.gamepads.push_back(std::move(g));
+        }
+        for (auto it = padSession_.begin(); it != padSession_.end();)
+            it = present.count(it->first) ? std::next(it) : padSession_.erase(it);
     }
 
     std::set<std::string> consoleIn[2]; // the Desktop's keyboard/mouse collections: unassigned or assigned to it
@@ -965,7 +1094,13 @@ void PolicyEngine::ApplyOnce()
             const int idx = tree.Find(inst);
             if (idx >= 0 && !underTerminal(idx)) want.insert(inst);
         }
-        SyncAttachList(tree, want, &rep.notes);
+        // Assigned wireless controllers, also while switched off (their parent devices).
+        for (auto it = padAttach_.begin(); it != padAttach_.end();) {
+            if (!cfg.assigned.count(it->first)) { it = padAttach_.erase(it); continue; }
+            want.insert(it->second.begin(), it->second.end());
+            ++it;
+        }
+        SyncAttachList(tree, want, &rep.notes, noRestart);
     }
 
     for (int s : heldBack)
@@ -1074,6 +1209,30 @@ void PolicyEngine::ApplyOnce()
             d.opensDenied = s.Denied;
         }
     for (auto& [inst, d] : devices) rep.devices.push_back(d);
+
+    // Assigned wireless controllers that were connected before the filters were listed: switch
+    // each off once (per On), so it gets the filters when it connects again; where a controller
+    // cannot be switched off from here, its seat card asks for it.
+    for (size_t i = 0; i < pads.size(); ++i) {
+        const gamepads::Pad& pad = pads[i];
+        auto w = wirelessPads.find(pad.hidInstance);
+        if (w == wirelessPads.end()) continue;
+        auto d = devices.find(pad.hidInstance);
+        if (d != devices.end() && d->second.accessFiltered) continue;
+        if (i < rep.gamepads.size()) rep.gamepads[i].needsReconnect = true;
+        const std::string key = anySlot(pad.ancestors[0]).empty() ? pad.ancestors[0] : anySlot(pad.ancestors[0]);
+        if (!poweredOff_.insert(key).second) continue;
+        std::string err;
+        const int idx = tree.Find(w->second);
+        const std::string name = idx >= 0 && !tree.nodes[idx].name.empty() ? tree.nodes[idx].name : w->second;
+        if (gamepads::PowerOff(pad.path, &err)) {
+            Log("Controller %s (%s) switched off so it reconnects with its seat's filters", name.c_str(), pad.hidInstance.c_str());
+            rep.notes.push_back(name + ": switched off so Multiseat can give it to its seat. Switch it on again (Xbox button).");
+        } else {
+            Log("Controller %s: %s", name.c_str(), err.c_str());
+            rep.notes.push_back(name + ": " + err + ". Switch it off and on again so it reaches its seat.");
+        }
+    }
 
     steam_->Status(rep);
     // Seat audio: each seat's output is the playback endpoint of a sound device assigned to it

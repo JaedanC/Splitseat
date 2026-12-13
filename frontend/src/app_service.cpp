@@ -208,8 +208,9 @@ void App::DrawDrivers()
     };
     auto sessionsText = [](uint64_t mask) {
         std::string s;
-        for (int i = 0; i < 63; ++i)
+        for (int i = 0; i < 62; ++i)
             if ((mask >> i) & 1) s += (s.empty() ? "" : ",") + std::to_string(i);
+        if ((mask >> 62) & 1) s += " (session 0: Multiseat only)";
         return s.empty() ? std::string("none") : s;
     };
 

@@ -66,8 +66,11 @@ static DeviceKind Classify(const DeviceNode& n)
     const std::string nameU = ToUpper(n.name);
     if (n.className == "Keyboard") return DeviceKind::Keyboard;
     if (n.className == "Mouse") return DeviceKind::Mouse;
+    // "XINPUT compatible HID device": an Xbox controller through xinputhid (the Series controller
+    // behind a wireless adapter has no "HID-compliant game controller" collection). The Xbox
+    // Wireless Adapter itself (class Net) is not a gamepad.
     if (n.className == "XnaComposite" || n.className == "XboxComposite" || nameU.find("GAME CONTROLLER") != std::string::npos ||
-        nameU.find("XBOX") != std::string::npos)
+        nameU.find("XINPUT") != std::string::npos || (nameU.find("XBOX") != std::string::npos && n.className != "Net"))
         return DeviceKind::Gamepad;
     if (n.className == "AudioEndpoint" || n.className == "MEDIA") return DeviceKind::Audio;
     if (n.className == "Monitor") return DeviceKind::Monitor;

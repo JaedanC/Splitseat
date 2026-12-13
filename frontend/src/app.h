@@ -111,6 +111,10 @@ private:
     std::string PortText(int idx) const;
     int FindRelinkCandidate(const std::string& instanceId) const;
     void Relink(const std::string& oldId, const std::string& newId);
+    static std::string ControllerKey(const std::string& instanceId); // a controller's id without its adapter pairing slot
+    void RelinkControllers();                                        // assigned controllers follow a new pairing slot
+    // The controller's XInput player number from the service (1-4), 0 = none / not a controller.
+    int ControllerPlayer(const std::string& instanceId) const;
     void RememberDevice(const std::string& instanceId);
 
     // ---- network (app_network.cpp)

@@ -97,6 +97,9 @@ private:
     std::function<void(int)> seatStarter_;
     ULONGLONG lastStartAttempt_[multiseat::kMaxSeats] = {}; // engine thread
     std::atomic<uint32_t> retrySoon_{ 0 };                  // seats to retry after a busy refusal
+    std::map<std::string, int> padSession_; // engine thread: controller (HID instance) -> session its player light was cleared for
+    std::map<std::string, std::set<std::string>> padAttach_; // engine thread: assigned device -> its wireless controllers' parent IDs
+    std::set<std::string> poweredOff_;      // engine thread: wireless controllers switched off this On (once each)
     std::atomic<int> inputSession_[multiseat::kMaxSeats] = { -1, -1, -1, -1 }; // session fed by the seat's devices
 
     ReportCallback onReportChanged_;

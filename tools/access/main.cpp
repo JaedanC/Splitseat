@@ -45,7 +45,7 @@ std::string SessionsText(ULONGLONG mask)
 {
     if (!mask) return "none";
     std::string s;
-    for (int i = 0; i < 63; ++i)
+    for (int i = 0; i < 62; ++i)
         if ((mask >> i) & 1) s += (s.empty() ? "" : ",") + std::to_string(i);
     return s;
 }

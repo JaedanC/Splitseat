@@ -58,7 +58,13 @@ typedef struct _MSAC_POLICY {
  * win32k (which opens every keyboard from kernel mode, in csrss of its session) must not
  * claim a seat's device; the seat's session gets it through the protocol provider. */
 #define MSAC_POLICY_INCLUDE_KERNEL (1ull << 63)
-#define MSAC_SESSION_MASK          (~MSAC_POLICY_INCLUDE_KERNEL)
+/* Flag (bit 62): session 0 means only the process that sets the policies (the Multiseat service),
+ * not every service. For game controllers: Windows' GameInput service runs in session 0, reads
+ * every controller it may open and hands their input to the focused app in any session, so a
+ * seat's controller would reach the Desktop (and the other way round). The GameInput copy inside
+ * each seat's session still reads that seat's controllers. */
+#define MSAC_POLICY_SESSION0_SERVICE_ONLY (1ull << 62)
+#define MSAC_SESSION_MASK          (~(MSAC_POLICY_INCLUDE_KERNEL | MSAC_POLICY_SESSION0_SERVICE_ONLY))
 
 typedef struct _MSAC_DEVICE_STATUS {
     WCHAR InstanceId[MSAC_MAX_ID];

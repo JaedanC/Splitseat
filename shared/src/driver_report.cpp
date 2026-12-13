@@ -42,6 +42,8 @@ void DriverReport::Write(Writer& w) const
     for (uint8_t s : seatsWithoutSound) w.u8(s);
     w.u32((uint32_t)audioBlockers.size());
     for (auto& b : audioBlockers) w.str(b);
+    w.u32((uint32_t)gamepads.size());
+    for (auto& g : gamepads) { w.str(g.instanceId); w.u8((uint8_t)g.seat); w.u8(g.player); w.str(g.error); w.u8(g.needsReconnect ? 1 : 0); }
 }
 
 bool DriverReport::Read(Reader& r)
@@ -84,6 +86,10 @@ bool DriverReport::Read(Reader& r)
     for (auto& s : seatsWithoutSound) s = r.u8();
     audioBlockers.resize(r.count(64));
     for (auto& b : audioBlockers) b = r.str();
+    if (!r.atEnd()) { // older services send no controllers
+        gamepads.resize(r.count(64));
+        for (auto& g : gamepads) { g.instanceId = r.str(); g.seat = (int8_t)r.u8(); g.player = r.u8(); g.error = r.str(); g.needsReconnect = r.u8() != 0; }
+    }
     return r.good();
 }
 

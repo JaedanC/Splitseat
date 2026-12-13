@@ -525,6 +525,37 @@ void App::DrawSeats()
                 if (idx < 0) ImGui::SetTooltip("%s\nStill assigned; becomes active again when plugged back in.", id.c_str());
                 else if (!tree_.nodes[idx].children.empty()) ImGui::SetTooltip("%s\nEverything plugged into this follows the same seat and mode.", id.c_str());
             }
+            // Controllers in it (itself, or each one of an assigned wireless adapter): their player
+            // number as this seat's games see it.
+            if (idx >= 0 && service_.Connected() && service_.hasDriverReport) {
+                for (const auto& g : service_.driverReport.gamepads) {
+                    const int gi = tree_.Find(g.instanceId);
+                    if (gi < 0 || g.seat != s) continue;
+                    bool under = false;
+                    for (int p = gi; p >= 0 && !under; p = tree_.nodes[p].parent) under = p == idx;
+                    if (!under) continue;
+                    ImGui::Indent(ImGui::GetFrameHeight());
+                    const std::string who = gi == idx ? "" : DisplayName(gi) + ": ";
+                    if (g.needsReconnect) {
+                        ImGui::TextColored(kWarn, "%sswitch it off and on to bring it to %s", who.c_str(), seat.name.c_str());
+                        ImGui::SetItemTooltip("It was already connected when Multiseat turned on, so it still reaches every seat.\n"
+                                              "Hold its Xbox button until it turns off, then press it again: it reconnects as %s's only.",
+                                              seat.name.c_str());
+                    } else {
+                        if (g.player) ImGui::TextColored(kGood, "%splayer %d in %s", who.c_str(), g.player, seat.name.c_str());
+                        else ImGui::TextColored(kDim, "%sno player number yet", who.c_str());
+                        // Windows starts GameInput's helper only in the Desktop's session, and its
+                        // session-0 service may not read a seat's controllers (it would hand them to
+                        // whatever has focus, in any seat).
+                        const char* gameInput = s == 0 ? "" :
+                            "\n\nApps that read controllers through Windows' GameInput (browsers' gamepad pages,\n"
+                            "some Microsoft Store / Game Pass games) see no controllers in a seat. XInput games do.";
+                        if (g.player) ImGui::SetItemTooltip("What XInput games in %s see. Each seat numbers its own controllers from player 1.%s", seat.name.c_str(), gameInput);
+                        else ImGui::SetItemTooltip("The first game (or Steam) in %s that looks for controllers gives it one, from player 1.%s", seat.name.c_str(), gameInput);
+                    }
+                    ImGui::Unindent(ImGui::GetFrameHeight());
+                }
+            }
             // Mode line under the name: what this device does for this seat.
             const ModeInfo& m = kModes[(int)f.mode];
             if (owned && f.mode != SharingMode::Exclusive) {

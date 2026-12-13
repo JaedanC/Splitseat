@@ -16,7 +16,30 @@
 
 #define MS_ATTACH_LIST_VALUE L"AttachInstances"
 
+/* An entry may contain one '*', matching any run of characters: a controller behind a wireless
+ * adapter is listed as USB\VID_045E&PID_0B12&IG_00\*&00&000075F7F488ED7E, since the adapter's
+ * pairing slot at the start of its instance ID changes each time it pairs. */
+
 #ifdef _KERNEL_MODE
+
+/* Case-insensitive match of 'id' against 'entry' (one optional '*'). */
+static BOOLEAN MsAttachEntryMatches(_In_ const UNICODE_STRING* entry, _In_ const UNICODE_STRING* id)
+{
+    const USHORT n = entry->Length / sizeof(WCHAR), m = id->Length / sizeof(WCHAR);
+    USHORT star = n, i;
+    for (i = 0; i < n; ++i)
+        if (entry->Buffer[i] == L'*') { star = i; break; }
+    if (star == n) return RtlEqualUnicodeString(entry, id, TRUE);
+    {
+        const USHORT tail = (USHORT)(n - star - 1);
+        if (m < star + tail) return FALSE;
+        for (i = 0; i < star; ++i)
+            if (RtlUpcaseUnicodeChar(entry->Buffer[i]) != RtlUpcaseUnicodeChar(id->Buffer[i])) return FALSE;
+        for (i = 0; i < tail; ++i)
+            if (RtlUpcaseUnicodeChar(entry->Buffer[star + 1 + i]) != RtlUpcaseUnicodeChar(id->Buffer[m - tail + i])) return FALSE;
+        return TRUE;
+    }
+}
 
 /* TRUE if 'instanceId' (cch characters, not necessarily terminated) is in the service's
  * AttachInstances list. PASSIVE_LEVEL (AddDevice). */
@@ -50,7 +73,7 @@ static BOOLEAN MsAttachListed(_In_ WDFDRIVER driver, _In_reads_(cch) const WCHAR
             if (len <= 0x7FFF) {
                 entry.Buffer = (PWCH)p;
                 entry.Length = entry.MaximumLength = (USHORT)(len * sizeof(WCHAR));
-                found = RtlEqualUnicodeString(&entry, &want, TRUE);
+                found = MsAttachEntryMatches(&entry, &want);
             }
             p += len + 1;
         }

@@ -77,6 +77,17 @@ struct DriverReport {
     std::vector<uint8_t> seatsWithoutSound;
     std::vector<std::string> audioBlockers;
 
+    // Game controllers (service/src/gamepads.h): every XInput controller present, the seat it
+    // belongs to and its player number (its player light, which XInput numbers from).
+    struct Gamepad {
+        std::string instanceId;         // the controller's physical device (what is assigned)
+        int8_t seat = -1;               // -1 = assigned to no seat: every seat can use it
+        uint8_t player = 0;             // 1-4 = XInput player number, 0 = none yet
+        std::string error;              // its player light could not be read or cleared
+        bool needsReconnect = false;    // assigned, wireless, not yet behind the filters: switch it off and on
+    };
+    std::vector<Gamepad> gamepads;
+
     void Write(Writer& w) const;
     bool Read(Reader& r);
 };

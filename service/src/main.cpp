@@ -274,8 +274,9 @@ int RunDrivers()
         }
         if (d.accessFiltered) {
             std::string sessions;
-            for (int i = 0; i < 63; ++i)
+            for (int i = 0; i < 62; ++i)
                 if ((d.allowedSessions >> i) & 1) sessions += (sessions.empty() ? "" : ",") + std::to_string(i);
+            if ((d.allowedSessions >> 62) & 1) sessions += " (session 0: Multiseat only)";
             printf("    access %s  opens allowed %u, denied %u\n",
                    d.hasPolicy ? ("sessions " + (sessions.empty() ? std::string("none") : sessions)).c_str() : "unrestricted",
                    d.opensAllowed, d.opensDenied);
