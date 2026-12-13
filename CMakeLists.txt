@@ -42,29 +42,29 @@ if(MSVC)
 endif()
 set_target_properties(imgui PROPERTIES FOLDER "third_party")
 
-add_subdirectory(shared)    # multiseat_core: protocol, pipe, config, logging
-add_subdirectory(probes)    # multiseat_probes: device/system probes
-add_subdirectory(service)   # MultiseatService.exe (session 0, owns the pipe)
-add_subdirectory(agent)     # MultiseatAgent.exe (one per seat session)
-add_subdirectory(frontend)  # MultiseatFrontend.exe
-add_subdirectory(tools/vinput) # MultiseatVInputCtl.exe (virtual keyboard/mouse control)
-add_subdirectory(tools/access) # MultiseatAccessCtl.exe (device-access filter control)
-add_subdirectory(tools/input)  # MultiseatInputCtl.exe (input filter / router control)
-add_subdirectory(compositor)   # MultiseatCompositor.exe (seat screens on the console's monitors)
-add_subdirectory(tools/testsource) # MultiseatTestSource.exe (synthetic seat screen: account test:N)
-add_subdirectory(spikes/protocol) # MultiseatProtocol.dll (research: session creation via a protocol provider)
+add_subdirectory(src/shared)        # multiseat_core: protocol, pipe, config, logging
+add_subdirectory(src/shared/probes) # multiseat_probes: device/system probes
+add_subdirectory(src/service)       # MultiseatService.exe (session 0, owns the pipe)
+add_subdirectory(src/agent)         # MultiseatAgent.exe (one per seat session)
+add_subdirectory(src/app)           # MultiseatFrontend.exe: the Splitseat app
+add_subdirectory(src/compositor)    # MultiseatCompositor.exe (seat screens on the console's monitors)
+add_subdirectory(src/provider)      # MultiseatProtocol.dll (seat session provider, loaded by Remote Desktop Services)
+add_subdirectory(src/tools/vinput)  # MultiseatVInputCtl.exe (dev: virtual keyboard/mouse control)
+add_subdirectory(src/tools/access)  # MultiseatAccessCtl.exe (dev: device-access filter control)
+add_subdirectory(src/tools/input)   # MultiseatInputCtl.exe (dev: input filter / router control)
+add_subdirectory(src/tools/testsource) # MultiseatTestSource.exe (dev: synthetic seat screen, account test:N)
 
 # Kernel drivers are WDK MSBuild projects. They join the Visual Studio solution
 # when the WDK is installed; with Ninja, build them via `python build.py`.
 # km\ntddk.h ships only with the WDK (vhf.h alone is in the SDK's shared folder).
 file(GLOB MULTISEAT_WDK_VHF "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/Include/*/km/ntddk.h")
 if(MULTISEAT_WDK_VHF AND CMAKE_GENERATOR MATCHES "Visual Studio")
-  file(GLOB MULTISEAT_DRIVER_PROJECTS "${CMAKE_SOURCE_DIR}/drivers/*/*.vcxproj")
+  file(GLOB MULTISEAT_DRIVER_PROJECTS "${CMAKE_SOURCE_DIR}/src/drivers/*/*.vcxproj")
   foreach(proj ${MULTISEAT_DRIVER_PROJECTS})
     get_filename_component(name ${proj} NAME_WE)
     include_external_msproject(${name} ${proj} TYPE 8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942 PLATFORM x64)
     set_target_properties(${name} PROPERTIES FOLDER "drivers")
   endforeach()
 elseif(NOT MULTISEAT_WDK_VHF)
-  message(STATUS "WDK not found: drivers are skipped (see drivers/README.md)")
+  message(STATUS "WDK not found: drivers are skipped (see src/drivers/README.md)")
 endif()

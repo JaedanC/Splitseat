@@ -1,0 +1,2 @@
+// Splitseat icon (scripts/make_icon.py draws it). Resource 1 = the app icon Explorer and the taskbar use.
+1 ICON "../res/splitseat.ico"

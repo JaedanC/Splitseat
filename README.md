@@ -1,22 +1,48 @@
 ﻿# Splitseat
 
-One Windows PC running up to four independent seats, each one a real Windows
-logon session with its own pinned devices, LAN IP, named-object namespace,
-CPU and GPU share. The full design is in
-[`Splitseat Desktop Virtualisation — Design Notes.md`](./Multiseat%20Desktop%20Virtualisation%20—%20Design%20Notes.md).
+One Windows PC, several players: up to four independent seats, each one a real
+Windows logon session with its own keyboard, mouse, controllers, screen, sound
+and Steam, shown on the PC's monitors. The full design is in
+[docs/design-notes.md](docs/design-notes.md).
+
+(The programs, the service and the drivers keep their original "Multiseat"
+names, so installed PCs update in place; Splitseat is what people see.)
 
 ## Layout
 
-| Path | What | Status |
+```
+README.md
+docs/            design notes, SETUP.md (installing on a real PC)
+src/
+  app/           the Splitseat app (MultiseatFrontend.exe)
+  service/       MultiseatService.exe
+  agent/         MultiseatAgent.exe
+  compositor/    MultiseatCompositor.exe
+  provider/      MultiseatProtocol.dll, the seat session provider (+ its research scripts)
+  drivers/       input filter, access filter, virtual keyboards/mice, seat display
+  shared/        multiseat_core (protocol, pipe, config, logging) and probes/ (device tree, sessions, ...)
+  tools/         command-line tools for the drivers and a test frame source (development)
+scripts/         build.py, setup.py, vm.py (test VM), dist/ (what the zip adds), make_icon.py
+third_party/     Dear ImGui, docking branch (git submodule)
+build/           generated, git-ignored: release/bin (every program), package/ (what setup.py installs), the zips
+```
+
+## The programs, and why each is its own
+
+The rule behind the split: a process boundary wherever Windows draws one (session 0 against a
+user's session, a DLL that Remote Desktop Services loads, a process inside each seat), and a
+crash in the drawing code or the UI must never leave the keyboards routed away. People only ever
+start the app; Windows starts the service, and the service and the app start the rest.
+
+| Program | Who starts it | Why it is separate |
 | --- | --- | --- |
-| `frontend/` | `MultiseatFrontend.exe`: Dear ImGui config/debug UI, a client of the service | first pass done |
-| `service/` | `MultiseatService.exe`: session-0 service, owns the pipe and the active config | IPC + config + agent relay ([README](service/README.md)) |
-| `agent/` | `MultiseatAgent.exe`: per-seat ground-truth probe | reporting ([README](agent/README.md)) |
-| `shared/` | `multiseat_core`: protocol, wire encoding, pipe channel, config model, logging | in use |
-| `probes/` | `multiseat_probes`: device tree, sessions, network, monitors, named objects | in use |
-| `drivers/` | Input filter, access filter, WFP callout, virtual devices | not started: needs WDK + test VM |
-| `third_party/imgui` | Dear ImGui, `docking` branch (git submodule) | — |
-| `tools/` | Dev helpers (`screenshot.ps1` captures the frontend window even when covered) | — |
+| `MultiseatFrontend.exe` | you | The app. Closing it turns seats off, so nothing stays on without a window to stop it. |
+| `MultiseatService.exe` | Windows | Runs as SYSTEM in session 0: only it may talk to the drivers, keep seat passwords and sign seats in. |
+| `MultiseatCompositor.exe` | the app | Draws each seat's screen on the monitors, so a GPU or driver hiccup cannot freeze the app. |
+| `MultiseatAgent.exe` | the service | Runs inside each seat's session and reports what that seat really sees (only answerable from inside). |
+| `MultiseatProtocol.dll` | Remote Desktop Services | Creates the seat sessions; Windows requires a COM DLL there. |
+| `MultiseatAccessCtl.exe`, `MultiseatInputCtl.exe`, `MultiseatVInputCtl.exe` | developers | One driver each from the command line, for debugging and the VM tests. |
+| `MultiseatTestSource.exe` | developers | Publishes fake seat screens, to test the compositor without seat sessions. |
 
 ## How the pieces talk
 
@@ -47,9 +73,9 @@ MultiseatService.exe --status    # check what is connected
 For a single-PC test, the agent in your own session stands in for one seat
 (choose which under Sessions > Seat agents).
 
-**Real seats on a PC:** `python setup.py install` builds and installs (and later updates or fully uninstalls) the service,
+**Real seats on a PC:** `python scripts/setup.py install` builds and installs (and later updates or fully uninstalls) the service,
 drivers and seat session provider, journalling every change; see
-[tools/SETUP.md](tools/SETUP.md).
+[docs/SETUP.md](docs/SETUP.md).
 
 ## Building
 
@@ -60,10 +86,10 @@ Python 3 runs the build and setup scripts.
 
 ```powershell
 git clone --recursive <repo>      # or: git submodule update --init --recursive
-python build.py                   # everything: release programs + drivers -> build\package
-python build.py --debug --run     # debug programs -> build\debug\bin, then start the frontend
-python build.py --sln             # Visual Studio solution: build\vs\Multiseat.slnx (Debug + Release), opens VS
-python setup.py install           # build what changed, then install/update this PC (tools/SETUP.md)
+python scripts/build.py                   # everything: release programs + drivers -> build\package
+python scripts/build.py --debug --run     # debug programs -> build\debug\bin, then start the frontend
+python scripts/build.py --sln             # Visual Studio solution: build\vs\Multiseat.slnx (Debug + Release), opens VS
+python scripts/setup.py install           # build what changed, then install/update this PC (docs/SETUP.md)
 ```
 
 `build.py` finds VS with vswhere, loads the x64 developer environment, runs the
@@ -117,8 +143,8 @@ yet, so the frontend runs the probes itself.
 - **Compositor Preview**: layout mock-up (windowed, split 2/4, KVM) until IddCx
   lands.
 - **Virtual Input**: create and drive virtual keyboards and mice through the
-  `drivers/vinput` driver (test machines; run the frontend elevated). See
-  [drivers/README.md](drivers/README.md).
+  `src/drivers/vinput` driver (test machines; run the frontend elevated). See
+  [src/drivers/README.md](src/drivers/README.md).
 
 ### Identifying speakers and monitors
 
