@@ -79,7 +79,15 @@ private:
     bool ViewPixels(const multiseat::DisplayView& v, int& w, int& h, int& hz) const; // a view's drawable size (native resolution) and its monitor's refresh rate
     std::vector<multiseat::SeatMonitorSpec> SeatSpecs(int seat) const;
     void UpdateSimulatedMonitors();          // restart test patterns when a seat's monitors change
-    void BuildDefaultLayout(ImGuiID dockspace);
+    // ---- shell and Room page (app_room.cpp)
+    enum Page { kPageRoom, kPageScreens, kPageNetwork, kPageApps, kPageAdvanced, kPageCount };
+    int page_ = kPageRoom;
+    void DrawShell();                      // top bar, sidebar, the pages' dockspaces
+    void BuildPageLayout(int page, ImGuiID id, ImVec2 size);
+    void DrawSeatStatusLine();
+    int SeatSessionId(int seat) const;     // Windows session the seat is signed in to, -1 = none
+    void DrawRoom();
+    void RefreshMonitorsThrottled();
     void UpdatePairing();
     void RefreshSystem();
 

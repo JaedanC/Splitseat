@@ -59,13 +59,8 @@ void App::Frame()
     }
     UpdatePairing();
 
-    ImGuiID dockspace = ImGui::DockSpaceOverViewport();
-    if (resetLayout_ || ImGui::DockBuilderGetNode(dockspace)->IsLeafNode()) {
-        BuildDefaultLayout(dockspace);
-        resetLayout_ = false;
-    }
-
     DrawMenuBar();
+    DrawShell();
     DrawShortcutsPopup();
     DrawViewsToast();
     UpdateHotkeys();
@@ -73,49 +68,28 @@ void App::Frame()
                    [this] { if (ViewsHidden()) ToggleViews(); });
     UpdateViewNotices(now);
     AutoApplyConfig(now);
-    DrawSeats();
-    DrawDeviceTree();
-    DrawInspector();
-    DrawAssignedVsSeen();
-    DrawInputMonitor();
-    DrawDisplays(); // keep each dock group's windows contiguous so a saved tab selection survives reloads
-    DrawVirtualInput();
-    DrawSessions();
-    DrawObjects();
-    DrawNetwork();
-    DrawApplications();
-    DrawDrivers();
+    PollCompositor();
+    // Only the page shown submits its windows: the others stay docked in their pages' hidden
+    // dockspaces (a window submitted into a dockspace that was never shown would float).
+    switch (page_) {
+    case kPageRoom: DrawRoom(); DrawSeats(); break;
+    case kPageScreens: DrawDisplays(); break;
+    case kPageNetwork: DrawNetwork(); break;
+    case kPageApps: DrawApplications(); break;
+    default:
+        DrawDeviceTree();
+        DrawInspector();
+        DrawAssignedVsSeen();
+        DrawVirtualInput();
+        DrawInputMonitor();
+        DrawDrivers();
+        DrawSessions();
+        DrawObjects();
+        break;
+    }
     DrawConfigReport();
     DrawMonitorIdentify();
     if (showDemo_) ImGui::ShowDemoWindow(&showDemo_);
-}
-
-void App::BuildDefaultLayout(ImGuiID dockspace)
-{
-    ImGui::DockBuilderRemoveNode(dockspace);
-    ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
-    ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
-
-    ImGuiID left, rest, right, center, bottom;
-    ImGui::DockBuilderSplitNode(dockspace, ImGuiDir_Left, 0.40f, &left, &rest);
-    ImGui::DockBuilderSplitNode(rest, ImGuiDir_Right, 0.40f, &right, &center);
-    ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.42f, &bottom, &center);
-    ImGuiID leftBottom;
-    ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.30f, &leftBottom, &left);
-
-    ImGui::DockBuilderDockWindow("Device Tree", left);
-    ImGui::DockBuilderDockWindow("Device Inspector", leftBottom);
-    ImGui::DockBuilderDockWindow("Seats", center);
-    ImGui::DockBuilderDockWindow("Assigned vs Seen", bottom);
-    ImGui::DockBuilderDockWindow("Input Monitor", bottom);
-    ImGui::DockBuilderDockWindow("Displays", center);
-    ImGui::DockBuilderDockWindow("Virtual Input", bottom);
-    ImGui::DockBuilderDockWindow("Sessions", right);
-    ImGui::DockBuilderDockWindow("Global Objects", right);
-    ImGui::DockBuilderDockWindow("Network", right);
-    ImGui::DockBuilderDockWindow("Applications", right);
-    ImGui::DockBuilderDockWindow("Drivers", right);
-    ImGui::DockBuilderFinish(dockspace);
 }
 
 // ============================================================== model
@@ -175,11 +149,13 @@ void App::DrawMenuBar()
         if (ImGui::MenuItem("Clear all assignments")) { assigned_.clear(); records_.clear(); }
         ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu("Go")) {
+        static const char* kNames[] = { "Room", "Screens", "Network", "Apps", "Advanced" };
+        for (int p = 0; p < kPageCount; ++p)
+            if (ImGui::MenuItem(kNames[p], nullptr, page_ == p)) page_ = p;
+        ImGui::EndMenu();
+    }
     DrawServiceMenu();
-    ImGui::Dummy(ImVec2(ImGui::GetFontSize(), 0));
-    DrawPowerSwitch();
-    DrawScreensSwitch();
-    DrawFocusSwitch();
     if (ImGui::IsKeyPressed(ImGuiKey_F5)) RefreshDevices();
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_N) && ConfirmClose()) NewConfig();
     if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O)) OpenDialog();

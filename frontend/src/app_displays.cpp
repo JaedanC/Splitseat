@@ -557,11 +557,20 @@ void App::DrawPowerSwitch()
 {
     const bool on = IsOn();
     const bool service = service_.Connected();
-    const ImVec4 c = on ? ImVec4(0.20f, 0.62f, 0.30f, 1) : ImVec4(0.30f, 0.30f, 0.33f, 1);
+    const ImVec4 c = on ? ImVec4(0.55f, 0.22f, 0.20f, 1) : ImVec4(0.20f, 0.58f, 0.30f, 1);
     ImGui::PushStyleColor(ImGuiCol_Button, c);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(c.x + 0.08f, c.y + 0.08f, c.z + 0.08f, 1));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(c.x + 0.15f, c.y + 0.15f, c.z + 0.15f, 1));
-    if (ImGui::SmallButton(on ? "  Multiseat: ON  " : "  Multiseat: OFF  ")) {
+    int seats = 0;
+    for (int i = 1; i < seatCount_; ++i) seats += seats_[i].enabled;
+    char label[64];
+    if (on) snprintf(label, sizeof(label), "Stop seats");
+    else if (seats == 1) snprintf(label, sizeof(label), "Start 1 seat");
+    else snprintf(label, sizeof(label), "Start %d seats", seats);
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.2f);
+    const bool clicked = ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 7.5f, ImGui::GetFontSize() * 1.9f));
+    ImGui::PopFont();
+    if (clicked) {
         if (on) confirmOff_ = true;
         else TurnOn();
     }
@@ -907,16 +916,8 @@ ID3D11ShaderResourceView* App::PreviewFor(int seat, int seatMonitor, float* aspe
 // ================================================================== the window
 void App::DrawDisplays()
 {
-    PollCompositor();
     if (!ImGui::Begin("Displays")) { ImGui::End(); return; }
-    if (ImGui::GetTime() >= nextMonitorRefresh_) {
-        nextMonitorRefresh_ = ImGui::GetTime() + 3.0;
-        auto mons = EnumerateMonitors();
-        bool changed = mons.size() != monitors_.size();
-        for (size_t i = 0; !changed && i < mons.size(); ++i)
-            changed = !EqualRect(&mons[i].rect, &monitors_[i].rect) || mons[i].instanceId != monitors_[i].instanceId;
-        if (changed) monitors_ = std::move(mons);
-    }
+    RefreshMonitorsThrottled();
     UpdatePreviews();
     DrawDisplayToolbar();
     // Tall enough for the whole view editor (13 rows) or the views table, whichever needs more,

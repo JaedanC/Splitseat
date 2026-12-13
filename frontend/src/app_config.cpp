@@ -73,6 +73,7 @@ void App::RegisterSettingsHandler()
         App* app = (App*)handler->UserData;
         if (strncmp(line, "AutoLoad=", 9) == 0) app->autoLoad_ = atoi(line + 9) != 0;
         else if (strncmp(line, "LastConfig=", 11) == 0) app->lastConfigPref_ = line + 11;
+        else if (strncmp(line, "Page=", 5) == 0) app->page_ = std::clamp(atoi(line + 5), 0, (int)kPageCount - 1);
     };
     h.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuffer* buf) {
         App* app = (App*)handler->UserData;

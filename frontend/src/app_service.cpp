@@ -175,8 +175,6 @@ void App::DrawAgentsTable()
 
 void App::DrawDrivers()
 {
-    if (ImGuiWindow* neighbour = ImGui::FindWindowByName("Network"); neighbour && neighbour->DockId)
-        ImGui::SetNextWindowDockID(neighbour->DockId, ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Drivers")) { ImGui::End(); return; }
     if (!service_.Connected()) {
         ImGui::TextColored(kDim, "Not connected to the service. The service's policy engine drives the drivers.");

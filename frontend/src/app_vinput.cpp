@@ -151,10 +151,6 @@ int App::FindVirtualDeviceNode(const MSVI_DEVICE_INFO& d) const
 
 void App::DrawVirtualInput()
 {
-    // Existing layouts predate this window: on first use, dock it next to Assigned vs Seen
-    // instead of letting it float.
-    if (ImGuiWindow* neighbour = ImGui::FindWindowByName("Assigned vs Seen"); neighbour && neighbour->DockId)
-        ImGui::SetNextWindowDockID(neighbour->DockId, ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Virtual Input")) { ImGui::End(); return; }
     RefreshVInput(false);
     const bool elevated = IsElevated();

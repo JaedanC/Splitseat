@@ -13,9 +13,6 @@ using multiseat::DriverReport;
 
 void App::DrawApplications()
 {
-    // Existing layouts predate this window: on first use, dock it next to Displays.
-    if (ImGuiWindow* neighbour = ImGui::FindWindowByName("Displays"); neighbour && neighbour->DockId)
-        ImGui::SetNextWindowDockID(neighbour->DockId, ImGuiCond_FirstUseEver);
     if (!ImGui::Begin("Applications")) { ImGui::End(); return; }
 
     ImGui::SeparatorText("Steam");
