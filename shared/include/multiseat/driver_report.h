@@ -45,7 +45,9 @@ struct DriverReport {
     std::vector<std::string> notes; // things the engine could not do as configured
 
     // Applications (service/src/steam_guard.h): one Steam per seat.
-    enum SteamState : uint8_t { SteamOff = 0, SteamNotRunning = 1, SteamGuarded = 2, SteamFailed = 3 };
+    // SteamPerSeat: every account's Steam gets its own copy of the event (the preferred state).
+    // SteamGuarded: fallback while a Steam that started before Multiseat holds the real event.
+    enum SteamState : uint8_t { SteamOff = 0, SteamNotRunning = 1, SteamGuarded = 2, SteamFailed = 3, SteamPerSeat = 4 };
     uint8_t steamState = SteamOff;      // SteamOff: the setting is off (or Multiseat is)
     std::vector<int32_t> steamSessions; // Windows sessions running steam.exe
     std::string steamOwner;             // account whose Steam holds the machine-wide event
