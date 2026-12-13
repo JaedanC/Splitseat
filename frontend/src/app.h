@@ -248,7 +248,7 @@ private:
     std::vector<MSVI_DEVICE_INFO> vinputDevices_;
     ULONG vinputSelected_ = 0;
     int vinputNewIndex_ = 1;
-    char vinputText_[256] = "Hello from the Multiseat virtual keyboard!";
+    char vinputText_[256] = "Hello from the Splitseat virtual keyboard!";
     char vinputCombo_[64] = "win+r";
     float vinputDelay_ = 3.0f;
     int vinputStep_ = 8;

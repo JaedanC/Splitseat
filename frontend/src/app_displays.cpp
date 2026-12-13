@@ -420,7 +420,7 @@ void App::StartCompositor()
         CloseHandle(pi.hProcess);
         layoutSendPending_ = true;
     } else {
-        MessageBoxW(hwnd_, (L"Could not start " + cmd).c_str(), L"Multiseat", MB_ICONERROR);
+        MessageBoxW(hwnd_, (L"Could not start " + cmd).c_str(), L"Splitseat", MB_ICONERROR);
     }
 }
 
@@ -448,7 +448,7 @@ void App::StartTestSources()
             CloseHandle(pi.hThread);
             testSources_.push_back(pi.hProcess);
         } else {
-            MessageBoxW(hwnd_, (L"Could not start " + cmd).c_str(), L"Multiseat", MB_ICONERROR);
+            MessageBoxW(hwnd_, (L"Could not start " + cmd).c_str(), L"Splitseat", MB_ICONERROR);
             break;
         }
     }
@@ -540,12 +540,12 @@ bool App::ConfirmExit()
     const bool serviceOn = service_.Connected() && service_.active == 1;
     if (serviceOn) {
         const int r = MessageBoxW(hwnd_,
-                                  L"Multiseat is on. Closing turns it off:\n\n"
+                                  L"Splitseat is on. Closing turns it off:\n\n"
                                   L"  - every seat's screen closes,\n"
                                   L"  - seat sessions are signed out (unsaved work in them is lost),\n"
                                   L"  - keyboards, mice and monitors go back to normal.\n\n"
-                                  L"Close and turn Multiseat off?",
-                                  L"Multiseat", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
+                                  L"Close and turn Splitseat off?",
+                                  L"Splitseat", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
         if (r != IDOK) return false;
     }
     TurnOff();
@@ -576,18 +576,18 @@ void App::DrawPowerSwitch()
     }
     ImGui::PopStyleColor(3);
     if (ImGui::BeginItemTooltip()) {
-        ImGui::TextUnformatted(on ? "Multiseat is on. Click to turn it off." : "Multiseat is off: this is a normal PC. Click to turn it on.");
+        ImGui::TextUnformatted(on ? "Splitseat is on. Click to turn it off." : "Splitseat is off: this is a normal PC. Click to turn it on.");
         ImGui::Separator();
         ImGui::TextUnformatted("On:  seats sign in and their screens appear where the Displays layout puts them;\n"
                                "     their keyboards and mice go to them.");
         ImGui::TextUnformatted("Off: seat sessions are signed out, every seat screen closes, keyboards, mice\n"
                                "     and monitors are back to normal. Restarting the PC or closing this program\n"
                                "     always ends up here: nothing stays switched on.");
-        if (!service) ImGui::TextColored(kWarn, "The Multiseat service is not running: on/off only starts and stops the\ncompositor (and simulated seats).");
+        if (!service) ImGui::TextColored(kWarn, "The Splitseat service is not running: on/off only starts and stops the\ncompositor (and simulated seats).");
         ImGui::EndTooltip();
     }
-    if (confirmOff_) { ImGui::OpenPopup("Turn Multiseat off?"); confirmOff_ = false; }
-    if (ImGui::BeginPopupModal("Turn Multiseat off?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (confirmOff_) { ImGui::OpenPopup("Turn Splitseat off?"); confirmOff_ = false; }
+    if (ImGui::BeginPopupModal("Turn Splitseat off?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("Every seat's screen closes, seat sessions are signed out (unsaved work in them\n"
                                "is lost) and keyboards, mice and monitors go back to normal.");
         if (ImGui::Button("Turn off")) { TurnOff(); ImGui::CloseCurrentPopup(); }
@@ -634,7 +634,7 @@ void App::DrawFocusSwitch()
                                "Desktop's) type into the Desktop. A seat that lost its own keyboard or mouse can borrow them all:");
         ImGui::Text("%s on any keyboard moves to the next step:", hotkeyNext_.c_str());
         for (int f : cycle) ImGui::BulletText("%s%s", FocusName(f).c_str(), f == focus ? "  (now)" : "");
-        if (cycle.size() <= 2) ImGui::TextColored(kWarn, "No seat can borrow them yet: a seat needs to be signed in by Multiseat first.");
+        if (cycle.size() <= 2) ImGui::TextColored(kWarn, "No seat can borrow them yet: a seat needs to be signed in by Splitseat first.");
         ImGui::Text("%s hides the seat screens and sends everything to the Desktop.", hotkeyViews_.c_str());
         ImGui::TextColored(kDim, "Click for the next step, right-click to pick one.");
         ImGui::EndTooltip();
@@ -811,7 +811,7 @@ void App::DrawShortcutsPopup()
 {
     if (openShortcuts_) { ImGui::OpenPopup("Shortcuts"); openShortcuts_ = false; capturing_ = -1; captureError_.clear(); }
     if (!ImGui::BeginPopupModal("Shortcuts", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
-    ImGui::TextUnformatted("These work on every keyboard Multiseat filters, whichever seat it types into,");
+    ImGui::TextUnformatted("These work on every keyboard Splitseat filters, whichever seat it types into,");
     ImGui::TextUnformatted("and on this PC's other keyboards while this window runs.");
     ImGui::Spacing();
     struct Row { const char* what; const char* help; std::string* value; const char* def; };
@@ -872,9 +872,9 @@ void App::DrawShortcutsPopup()
         }
     }
     if (!captureError_.empty()) ImGui::TextColored(kBad, "%s", captureError_.c_str());
-    ImGui::TextColored(kDim, "Saved with the config; Multiseat uses them as soon as the config is applied (switching on applies it).");
+    ImGui::TextColored(kDim, "Saved with the config; Splitseat uses them as soon as the config is applied (switching on applies it).");
     ImGui::Checkbox("Show a small \"seat screens hidden\" notice at the top of the screen while they are hidden", &notice_.enabled);
-    ImGui::Checkbox("Remind the players of these shortcuts on their screens when Multiseat starts", &viewHints_);
+    ImGui::Checkbox("Remind the players of these shortcuts on their screens when Splitseat starts", &viewHints_);
     ImGui::TextColored(kDim, "A KVM switch, and the screens coming back, always show a short notice on every seat screen.");
     if (ImGui::Button("Close")) { capturing_ = -1; ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
@@ -1163,7 +1163,7 @@ void App::DrawDisplayToolbar()
     if (connected) {
         ImGui::TextColored(kGood, "Seat screens are being shown");
         ImGui::SetItemTooltip("The compositor is running: the views below are live on your monitors.\n"
-                              "Turn Multiseat off (menu bar) to close them all.");
+                              "Turn Splitseat off (menu bar) to close them all.");
         ImGui::SameLine();
         const bool hidden = ViewsHidden();
         if (ImGui::Button(hidden ? "Show seat screens" : "Hide seat screens")) ToggleViews();
@@ -1171,11 +1171,11 @@ void App::DrawDisplayToolbar()
                               "they are hidden every keyboard and mouse types into the Desktop. From any keyboard: %s.",
                               hotkeyViews_.c_str());
     } else {
-        ImGui::TextColored(kDim, IsOn() ? "Seat screens are not shown (compositor not running)" : "Multiseat is off: nothing is shown");
+        ImGui::TextColored(kDim, IsOn() ? "Seat screens are not shown (compositor not running)" : "Splitseat is off: nothing is shown");
         ImGui::SameLine();
         if (ImGui::Button("Show seat screens now")) StartCompositor();
         ImGui::SetItemTooltip("Starts the compositor, which puts the views below on your monitors.\n"
-                              "It closes when Multiseat is turned off or this program exits.");
+                              "It closes when Splitseat is turned off or this program exits.");
     }
     ImGui::SameLine();
     if (ImGui::Checkbox("Keep this window above the views", &keepAbove_)) editorSent_ = (HWND)-1;

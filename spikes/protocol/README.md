@@ -11,7 +11,7 @@ WinStation's `LoadableProtocol_Object` (documented API, `wtsprotocol.h`:
 itself is one: `RDP-Tcp` loads `UMRDPProtocolManager` from `rdpcorets.dll`.
 `MultiseatProtocol.dll` is a minimal provider that logs every call and
 QueryInterface termsrv makes and raises a connection on demand. ASTER's extra
-workplaces show up as WinStations named "Multiseat"; this is the likely mechanism.
+workplaces show up as WinStations named "Splitseat"; this is the likely mechanism.
 
 ```powershell
 # in the VM, elevated (python tools/vm.py run "...")
@@ -44,7 +44,7 @@ Log: `C:\ProgramData\Multiseat\logs\protocol.log`. Requires
    `EnableWddmIdd(1)` and `GetHardwareId`, then creates
    `SWD\RemoteDisplayEnum\<hardware id>&SessionId_0002` and reports it in
    `OnDriverLoad`. With RdpIdd's id (`RdpIdd_IndirectDisplay`) the session
-   comes up. **This is where Multiseat's own IddCx seat display driver plugs
+   comes up. **This is where Splitseat's own IddCx seat display driver plugs
    in**: our hardware id, our driver, frames to our compositor.
 5. Without a sign-in, the session is logged off after ~30 s at the logon
    screen (LSM event 40, reason 12). Expected for an idle remote logon screen.
@@ -71,7 +71,7 @@ Log: `C:\ProgramData\Multiseat\logs\protocol.log`. Requires
     **`DEVPKEY_Device_SessionId = N`**. RDP's `Listener::GetSettings` returns
     E_NOTIMPL (termsrv then uses the registry's security);
     `SessionArbitrationEnumeration` returns E_NOTIMPL (termsrv arbitrates).
-12. **Seat input works the same way with Multiseat's own devices.** Recipe:
+12. **Seat input works the same way with Splitseat's own devices.** Recipe:
     - win32k scopes keyboards/mice by `DEVPKEY_Device_SessionId`: the console
       stops opening a device tagged for another session. The property is
       volatile (reset when a device starts; keyboards cannot be disabled), so

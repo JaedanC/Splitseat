@@ -758,7 +758,7 @@ bool Compositor::SendSeatMonitors(int seat, uint32_t session, const std::vector<
     if (!service_) {
         DWORD e = 0;
         service_ = PipeChannel::Connect(kServicePipeName, &e);
-        if (!service_) { Log("%s: the Multiseat service is not running (error %lu)", SeatLabel(seat).c_str(), e); return false; }
+        if (!service_) { Log("%s: the Splitseat service is not running (error %lu)", SeatLabel(seat).c_str(), e); return false; }
         Writer hello(MsgType::Hello);
         hello.u32(kProtocolVersion);
         hello.u8((uint8_t)ClientRole::Tool);

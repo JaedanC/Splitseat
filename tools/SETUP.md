@@ -1,4 +1,4 @@
-# Installing Multiseat for real seats (`setup.py`)
+# Installing Splitseat for real seats (`setup.py`)
 
 One script builds and installs everything a real seat needs, updates it, and removes all of it
 again. Every change it makes is written down first (a journal), so uninstalling puts the PC back
@@ -6,7 +6,7 @@ the way it was. It needs Python 3 (python.org or `winget install Python.Python.3
 
 ## Before you start
 
-Multiseat's drivers are **test-signed** for now (properly signed drivers need a paid
+Splitseat's drivers are **test-signed** for now (properly signed drivers need a paid
 certificate and Microsoft's signing service). Windows only loads test-signed drivers in
 **test-signing mode**, and that needs **Secure Boot off**. What that means:
 
@@ -33,22 +33,22 @@ python setup.py install    # later: builds what changed and updates the installe
 ```
 
 `install` first builds what changed (`python build.py`: the programs, and the drivers only if
-their sources changed). An update turns Multiseat off (seat sessions are signed out), replaces
+their sources changed). An update turns Splitseat off (seat sessions are signed out), replaces
 the programs and drivers, and keeps the config, stored passwords and journal; if a driver is in
 use it is replaced at the next restart, and setup says so.
 
 **The Desktop and the seats.** The **Desktop** is this PC's own desktop: whoever is signed in
-at the PC, with the Multiseat window. Use it to run Multiseat, or to play as well. It has no
-account of its own and Multiseat never signs it in or out. **Seat 1, Seat 2, Seat 3** are extra
+at the PC, with the Splitseat window. Use it to run Splitseat, or to play as well. It has no
+account of its own and Splitseat never signs it in or out. **Seat 1, Seat 2, Seat 3** are extra
 sessions, each with its own Windows account; the compositor shows their screens on top of the
 Desktop wherever the Displays layout puts them.
 
-Then open **Multiseat** from the Start menu. On Seat 1's card pick its **Account** (or
+Then open **Splitseat** from the Start menu. On Seat 1's card pick its **Account** (or
 **New account...**, which needs an administrator) and **Set password...**. Windows checks the
-password first; Multiseat keeps it as a SYSTEM-only secret and uses it only to sign the seat in
+password first; Splitseat keeps it as a SYSTEM-only secret and uses it only to sign the seat in
 by itself. Place Seat 1's screen in the Displays window (right-click a monitor for full screen
 or split presets), assign it a keyboard and mouse or gamepad if it has its own (drag them onto
-the seat), and switch **Multiseat: ON**.
+the seat), and switch **Splitseat: ON**.
 
 Example, two players on one monitor: Seats menu > "Seats besides the Desktop" = 2;
 right-click the monitor > Split: top and bottom (Seat 1 / Seat 2); give each seat its own
@@ -75,13 +75,13 @@ What `install` does:
 
 | Change | Undone by uninstall |
 | --- | --- |
-| A system restore point "Before Multiseat install" | (stays, like any restore point) |
+| A system restore point "Before Splitseat install" | (stays, like any restore point) |
 | Programs in `C:\Program Files\Multiseat`, a Start menu entry | removed |
 | Trusts the drivers' test certificate (Root, TrustedPublisher) | removed (if setup added it) |
 | Drivers: virtual keyboards/mice, the seat display, the input and access filters | removed |
 | The seat session provider, registered with Remote Desktop Services | removed |
 | Remote Desktop: connections allowed (needed for seat sessions), the RDP listener itself turned off | both put back |
-| The Multiseat service (starts with Windows, always **Off**) | removed |
+| The Splitseat service (starts with Windows, always **Off**) | removed |
 | Test signing (only if it was off) | turned off again |
 
 ## Why it is safe to try
@@ -90,14 +90,14 @@ What `install` does:
   puts every device back. If anything goes wrong, restarting the PC gives you a normal PC.
 - **Your keyboard and mouse are never filtered at boot.** The keyboard/mouse filter drivers
   are installed but not registered for any device. The service registers them only while
-  Multiseat is On: for devices you assigned to a seat, and for the PC's own keyboards and mice
-  so Ctrl+Alt+PageDown can move them to a seat (each is restarted once when Multiseat turns on
+  Splitseat is On: for devices you assigned to a seat, and for the PC's own keyboards and mice
+  so Ctrl+Alt+PageDown can move them to a seat (each is restarted once when Splitseat turns on
   and once when it turns off, like replugging it). So even a broken filter driver could not take
   your keyboard away at start-up.
 - **The console keeps a keyboard and a mouse.** If every keyboard (or every mouse) is
-  assigned to a seat, Multiseat leaves them with the console and tells you to plug in
+  assigned to a seat, Splitseat leaves them with the console and tells you to plug in
   another one.
-- **Closing or killing the Multiseat app turns Multiseat Off.** Ctrl+Alt+PageUp hides every seat
+- **Closing or killing the Splitseat app turns Splitseat Off.** Ctrl+Alt+PageUp hides every seat
   screen and gives every keyboard and mouse to the Desktop at any time, from any keyboard.
 - **Emergency removal without a keyboard:** `C:\ProgramData\Multiseat\install\recovery.cmd`.
   Start the Windows Recovery Environment (hold Shift while clicking Restart, or let Windows
@@ -109,7 +109,7 @@ What `install` does:
 ## Seat sound
 
 Each seat gets its own sound device ("Remote Audio", its only one and its default), so the
-seats never share Windows' default output. Multiseat plays it on an output of a sound device
+seats never share Windows' default output. Splitseat plays it on an output of a sound device
 assigned to the seat: pick it under the seat's **Sound output** in the Seats window (Automatic =
 headphones, then speakers, then the rest such as a monitor's HDMI/DisplayPort audio). The seat
 card's **Sound** line shows where it plays; hover it for the format and the current delay.
@@ -122,7 +122,7 @@ card's **Sound** line shows where it plays; hover it for the format and the curr
   session notifications to services in turn, and a service that accepts them but never answers
   holds them up for everyone. The seat card names it. Seen so far: **NVIDIA FrameView SDK
   service (FvSvc)**, part of the NVIDIA App's performance overlay. End it as administrator, then
-  turn Multiseat off and on:
+  turn Splitseat off and on:
   ```powershell
   Stop-Process -Id ((((sc.exe queryex FvSvc) | Select-String 'PID') -split ':')[1].Trim()) -Force
   ```
@@ -139,7 +139,7 @@ python setup.py uninstall          # from the repository, or:
 python "C:\Program Files\Multiseat\setup.py" uninstall
 ```
 
-It turns Multiseat off (signs seats out), forgets the stored seat passwords, removes the
+It turns Splitseat off (signs seats out), forgets the stored seat passwords, removes the
 service, drivers, provider, certificate, files and data (`C:\ProgramData\Multiseat`), puts
 back every setting it changed, and turns test signing off if it turned it on. Restart
 afterwards. Options:
@@ -151,7 +151,7 @@ afterwards. Options:
 
 After uninstalling you can turn Secure Boot back on in the UEFI/BIOS setup.
 
-Besides the journal, uninstall sweeps for anything Multiseat leaves behind (filter entries,
+Besides the journal, uninstall sweeps for anything Splitseat leaves behind (filter entries,
 driver packages, the provider), so it also cleans up after development installs and after an
 install that stopped halfway.
 
@@ -175,7 +175,7 @@ another PC with Python and installed there with `python setup.py install` (no bu
 **Tested in the VM** (2026-12-11): `install` updating an install made by the old setup.ps1 (in
 place, no restart), `uninstall` (no files, services, filters, driver packages or settings left),
 a first `install` after a restart (restore point, drivers, filters, provider, service), and
-Multiseat on/off on it. Not yet tested: `recovery.cmd` in WinRE.
+Splitseat on/off on it. Not yet tested: `recovery.cmd` in WinRE.
 
 **Windows 10** (22H2, tested 2026-12-11 in a Win10 Pro VM): seat sign-in, seat screen and seat
 input work. Two things differ from Windows 11 and are handled for you: Remote Desktop Services

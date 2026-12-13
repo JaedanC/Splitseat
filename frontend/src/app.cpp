@@ -199,7 +199,7 @@ void App::DrawSeatAccount(Seat& seat, int s)
     if (ImGui::BeginCombo("##account", seat.account.empty() ? "(none)" : seat.account.c_str())) {
         for (auto& a : service_.localAccounts)
             if (ImGui::Selectable(a.name.c_str(), SameUser(a.name, seat.account))) seat.account = a.name;
-        if (!svc) ImGui::TextDisabled("The Multiseat service is not running,\nso the PC's accounts cannot be listed.");
+        if (!svc) ImGui::TextDisabled("The Splitseat service is not running,\nso the PC's accounts cannot be listed.");
         ImGui::Separator();
         if (ImGui::Selectable("New account...")) { newAccountSeat_ = s; openNewAccountPopup_ = true; }
         ImGui::EndCombo();
@@ -207,7 +207,7 @@ void App::DrawSeatAccount(Seat& seat, int s)
     ImGui::SetItemTooltip("The Windows account this seat signs in as. Each seat needs its own account\n"
                           "(not the one you use on this PC): it gets its own desktop, files and game logins.");
     if (!svc) {
-        ImGui::TextColored(kDim, "Start the Multiseat service to check the account and store its password.");
+        ImGui::TextColored(kDim, "Start the Splitseat service to check the account and store its password.");
         return;
     }
     if (!service_.accountsProblem.empty()) {
@@ -240,7 +240,7 @@ void App::DrawSeatAccount(Seat& seat, int s)
     else ImGui::TextColored(kWarn, "No password stored");
     ImGui::SameLine();
     if (ImGui::SmallButton(ok ? "Change..." : "Set password...")) { passwordSeat_ = s; openPasswordPopup_ = true; }
-    if (!ok) ImGui::TextColored(kDim, "Multiseat needs it to sign this seat in by itself.");
+    if (!ok) ImGui::TextColored(kDim, "Splitseat needs it to sign this seat in by itself.");
     if (!acct->canSignIn) ImGui::TextColored(kDim, "Setting the password also allows %s to sign in to a seat.", acct->name.c_str());
 }
 
@@ -249,7 +249,7 @@ void App::DrawAccountPopups()
     if (openPasswordPopup_) { ImGui::OpenPopup("Seat password"); openPasswordPopup_ = false; accountPopupError_.clear(); }
     if (openNewAccountPopup_) { ImGui::OpenPopup("New seat account"); openNewAccountPopup_ = false; accountPopupError_.clear(); }
     auto wipe = [&] { SecureZeroMemory(pwBuf_, sizeof(pwBuf_)); SecureZeroMemory(pw2Buf_, sizeof(pw2Buf_)); };
-    const char* privacy = "Windows checks the password first. Multiseat then keeps it as a Windows secret only the\n"
+    const char* privacy = "Windows checks the password first. Splitseat then keeps it as a Windows secret only the\n"
                           "system can read, and uses it only to sign this seat in. It is never shown or put in a config file.";
 
     if (ImGui::BeginPopupModal("Seat password", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -293,7 +293,7 @@ void App::DrawAccountPopups()
             if (!nameBuf_[0]) accountPopupError_ = "Give the account a name.";
             else if (!pwBuf_[0]) accountPopupError_ = "A seat's account needs a password.";
             else if (strcmp(pwBuf_, pw2Buf_) != 0) accountPopupError_ = "The two passwords are different.";
-            else if (!service_.Connected()) accountPopupError_ = "The Multiseat service is not running.";
+            else if (!service_.Connected()) accountPopupError_ = "The Splitseat service is not running.";
             else {
                 service_.SendCreateAccount(s, nameBuf_, pwBuf_);
                 seats_[s].account = nameBuf_;
@@ -330,7 +330,7 @@ void App::DrawSeats()
     // Seat audio: how far behind the seats' sound may run (every seat).
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
     ImGui::SliderInt("Seat sound delay", &audioLatencyMs_, 60, 1000, "%d ms", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::SetItemTooltip("The most sound Multiseat keeps queued for a seat's output; anything later is skipped, so the\n"
+    ImGui::SetItemTooltip("The most sound Splitseat keeps queued for a seat's output; anything later is skipped, so the\n"
                           "seat's sound stays this close to live. Windows sends a seat's sound in blocks of about 186 ms,\n"
                           "so below about 200 ms it turns choppy. Lower = less lag (games), higher = smoother.\n"
                           "Hover a seat's Sound line for what it actually queues.");
@@ -366,7 +366,7 @@ void App::DrawSeats()
             const DWORD console = WTSGetActiveConsoleSessionId();
             for (auto& si : sessions_) if (si.id == console) sess = &si;
             ImGui::TextWrapped("This PC's own desktop: whoever is signed in here, with this window. Use it to run "
-                               "Multiseat, or to play too. It needs no account; Multiseat never signs it in or out.");
+                               "Splitseat, or to play too. It needs no account; Splitseat never signs it in or out.");
             ImGui::TextColored(kDim, "%s shows or hides the seat screens: while hidden, every keyboard and mouse types here.", hotkeyViews_.c_str());
         } else {
             DrawSeatAccount(seat, s);
@@ -398,7 +398,7 @@ void App::DrawSeats()
                     ImGui::TextUnformatted("These services accept Windows' session notifications but do not answer, which holds\n"
                                            "the notifications up for the redirector:");
                     for (auto& b : blockers) ImGui::BulletText("%s", b.c_str());
-                    ImGui::TextUnformatted("Fix: end or restart it (as administrator), then turn Multiseat off and on. For example:\n"
+                    ImGui::TextUnformatted("Fix: end or restart it (as administrator), then turn Splitseat off and on. For example:\n"
                                            "  Stop-Process -Id ((((sc.exe queryex FvSvc) | Select-String 'PID') -split ':')[1].Trim()) -Force\n"
                                            "If it keeps coming back, disable it (NVIDIA FrameView SDK service: part of the NVIDIA\n"
                                            "App's performance overlay).");
@@ -411,7 +411,7 @@ void App::DrawSeats()
             const std::string where = !own->output.empty() ? own->output : own->error.empty() ? "(nothing played yet)" : own->error;
             ImGui::TextColored(own->error.empty() ? kGood : kWarn, "Sound: %s", where.c_str());
             if (ImGui::BeginItemTooltip()) {
-                ImGui::TextUnformatted("This seat has its own sound device (its only one, and its default). Multiseat plays it on\n"
+                ImGui::TextUnformatted("This seat has its own sound device (its only one, and its default). Splitseat plays it on\n"
                                        "the output of a sound device assigned to the seat, or on Windows' default output if none is.");
                 std::string assigned;
                 for (auto& o : service_.driverReport.seatOutputs)
@@ -516,7 +516,7 @@ void App::DrawSeats()
                     const std::string who = gi == idx ? "" : DisplayName(gi) + ": ";
                     if (g.needsReconnect) {
                         ImGui::TextColored(kWarn, "%sswitch it off and on to bring it to %s", who.c_str(), seat.name.c_str());
-                        ImGui::SetItemTooltip("It was already connected when Multiseat turned on, so it still reaches every seat.\n"
+                        ImGui::SetItemTooltip("It was already connected when Splitseat turned on, so it still reaches every seat.\n"
                                               "Hold its Xbox button until it turns off, then press it again: it reconnects as %s's only.",
                                               seat.name.c_str());
                     } else {
@@ -655,7 +655,7 @@ void App::DrawInspector()
         if (owner == 0)
             return "Assigned to the " + seats_[0].name + ": it types into the " + seats_[0].name + ", and only the " + seats_[0].name +
                    " can use it (no seat sees it).";
-        return "Assigned to " + seats_[owner].name + ": as soon as Multiseat is on it works only in " + seats_[owner].name +
+        return "Assigned to " + seats_[owner].name + ": as soon as Splitseat is on it works only in " + seats_[owner].name +
                " and stops moving the " + seats_[0].name + "'s cursor. If the " + seats_[0].name + " is left without a keyboard or mouse, " +
                hotkeyViews_ + " on any keyboard hides the seat screens and sends everything to it, and " + hotkeyNext_ +
                " lends every keyboard and mouse to one seat at a time.";

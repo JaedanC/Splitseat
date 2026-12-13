@@ -148,6 +148,24 @@ void Wire(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float thickness, bool d
     for (int i = 0; i < kPieces; i += 2) dl->AddLine(at((float)i / kPieces), at((float)(i + 1) / kPieces), col, thickness);
 }
 
+// Splitseat's logo (tools/make_icon.py draws the same shapes into the .ico), in a size x size box.
+void Logo(ImDrawList* dl, ImVec2 p, float size)
+{
+    const float k = size / 64.0f;
+    auto box = [&](float x, float y, float w, float h, float r, ImU32 c) {
+        dl->AddRectFilled(ImVec2(p.x + x * k, p.y + y * k), ImVec2(p.x + (x + w) * k, p.y + (y + h) * k), c, r * k);
+    };
+    const ImU32 screen = IM_COL32(0x1D, 0x22, 0x2B, 255), edge = IM_COL32(0x5B, 0x63, 0x72, 255);
+    box(3, 7, 58, 40, 6, edge);
+    box(4, 8, 56, 38, 5, screen);
+    box(9, 13, 22, 13, 2, IM_COL32(0x3A, 0x86, 0xFF, 255));
+    box(33, 13, 22, 13, 2, IM_COL32(0xE8, 0x89, 0x2B, 255));
+    box(9, 28, 22, 13, 2, IM_COL32(0x35, 0xA3, 0x5A, 255));
+    box(33, 28, 22, 13, 2, IM_COL32(0x9A, 0x5B, 0xD3, 255));
+    box(27, 46, 10, 7, 0, edge);
+    box(18, 53, 28, 4, 2, edge);
+}
+
 const char* const kPageNames[] = { "Room", "Screens", "Network", "Apps", "Advanced" };
 const char* const kPageHints[] = {
     "The seats, their screens and every keyboard, mouse, controller and headset: who gets what.",
@@ -257,7 +275,18 @@ void App::DrawShell()
     ImGui::Begin("##sidebar", nullptr, fixed);
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
-    ImGui::Dummy(ImVec2(0, fs * 0.3f));
+    {
+        // The app's name and logo.
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float logo = fs * 2.0f;
+        Logo(ImGui::GetWindowDrawList(), ImVec2(at.x + fs * 0.2f, at.y), logo);
+        ImGui::SetCursorScreenPos(ImVec2(at.x + logo + fs * 0.6f, at.y + (logo - fs * 1.25f) * 0.5f));
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.25f);
+        ImGui::TextUnformatted("Splitseat");
+        ImGui::PopFont();
+        ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + logo + fs * 0.6f));
+        ImGui::Dummy(ImVec2(0, 0));
+    }
     for (int p = 0; p < kPageCount; ++p) {
         if (p == kPageAdvanced) {
             ImGui::Dummy(ImVec2(0, fs * 0.4f));
@@ -779,7 +808,7 @@ void App::DrawRoom()
         const Chip& c = chips[hoveredChip];
         if (c.reconnect && ImGui::BeginTooltip()) {
             ImGui::TextColored(kWarn, "Switch this controller off and on");
-            ImGui::TextUnformatted("It was already connected when Multiseat turned on, so it still reaches every seat.\n"
+            ImGui::TextUnformatted("It was already connected when Splitseat turned on, so it still reaches every seat.\n"
                                    "Hold its Xbox button until it turns off, then press it again.");
             ImGui::EndTooltip();
         }

@@ -48,7 +48,7 @@ MultiseatVInputCtl uninstall
 
 `MultiseatAccess.sys` is a class upper filter for Keyboard, Mouse and
 HIDClass, placed after kbdclass/mouclass so it sees every open of those
-stacks. It attaches only to Multiseat's virtual devices and to physical devices
+stacks. It attaches only to Splitseat's virtual devices and to physical devices
 assigned to a seat (see "Which devices the filters touch" below) and declines
 everything else.
 
@@ -109,15 +109,15 @@ KBD01; a mouse redirected to a keyboard delivers nothing.
 
 ## Which devices the filters touch, and when (both filters)
 
-- **Attach:** Multiseat's own virtual devices (`VID_1209`) and the physical devices the
+- **Attach:** Splitseat's own virtual devices (`VID_1209`) and the physical devices the
   service lists in `AttachInstances` (REG_MULTI_SZ under the filter's
-  `Services\<name>\Parameters`), while Multiseat is on: the devices assigned to a seat, and
+  `Services\<name>\Parameters`), while Splitseat is on: the devices assigned to a seat, and
   (while a seat besides the Desktop is enabled) the PC's own keyboards and mice, so the
   shortcuts can move them (`shared/include/multiseat/attach_list.h`). Everything else is declined, so its stack is
-  exactly as without Multiseat. The list is read when a stack is built; the service restarts
+  exactly as without Splitseat. The list is read when a stack is built; the service restarts
   a device when it joins or leaves the list (`DIF_PROPERTYCHANGE`, like replugging it).
 - **Registered:** the service lists the filters in the Keyboard/Mouse/HIDClass
-  `UpperFilters` only while Multiseat is on, and removes them (and empties the list) on Off
+  `UpperFilters` only while Splitseat is on, and removes them (and empties the list) on Off
   and whenever it starts. A normal boot therefore never loads them: a class filter that cannot
   load (say, after Secure Boot is turned back on) would otherwise leave every keyboard and
   mouse dead. Devices built while on (virtual devices, restarted listed devices) get them;
@@ -139,7 +139,7 @@ so they work whichever seat the keyboard feeds. The service sets them from the c
 - show/hide (any keyboard): the seat screens are hidden and every route is cleared, so every
   keyboard and mouse types into the Desktop; again, and the routes come back.
 - next seat (the PC's own keyboards only): the PC's own keyboards and mice are redirected into
-  the next seat's virtual keyboard and mouse (seats whose session Multiseat started), and from
+  the next seat's virtual keyboard and mouse (seats whose session Splitseat started), and from
   the last seat back to the Desktop (no route).
 
 `MultiseatInputCtl status` shows the counters. Verified in the VM with a virtual test keyboard:

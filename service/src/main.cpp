@@ -111,7 +111,7 @@ bool ConnectTool(ToolConnection& t, const char* name)
     DWORD e = 0;
     t.ch = PipeChannel::Connect(kServicePipeName, &e);
     if (!t.ch) {
-        printf(e == ERROR_FILE_NOT_FOUND ? "Multiseat service is not running.\n" : "Could not connect (error %lu).\n", e);
+        printf(e == ERROR_FILE_NOT_FOUND ? "Splitseat service is not running.\n" : "Could not connect (error %lu).\n", e);
         return false;
     }
     Writer hello(MsgType::Hello);
@@ -276,7 +276,7 @@ int RunDrivers()
             std::string sessions;
             for (int i = 0; i < 62; ++i)
                 if ((d.allowedSessions >> i) & 1) sessions += (sessions.empty() ? "" : ",") + std::to_string(i);
-            if ((d.allowedSessions >> 62) & 1) sessions += " (session 0: Multiseat only)";
+            if ((d.allowedSessions >> 62) & 1) sessions += " (session 0: Splitseat only)";
             printf("    access %s  opens allowed %u, denied %u\n",
                    d.hasPolicy ? ("sessions " + (sessions.empty() ? std::string("none") : sessions)).c_str() : "unrestricted",
                    d.opensAllowed, d.opensDenied);
@@ -300,7 +300,7 @@ int RunStatus()
     const uint64_t rev = st.u64();
     const uint32_t frontends = st.u32();
     const uint32_t agents = st.count();
-    printf("Multiseat service %s (protocol %u), %s mode, session %u\n", build.c_str(), version, console ? "console" : "service", session);
+    printf("Splitseat service %s (protocol %u), %s mode, session %u\n", build.c_str(), version, console ? "console" : "service", session);
     printf("Active config: %s (revision %llu)\n", cfgPath.c_str(), (unsigned long long)rev);
     printf("Frontends connected: %u\nAgents connected: %u\n", frontends, agents);
     for (uint32_t i = 0; i < agents; ++i) {
@@ -324,7 +324,7 @@ int Install()
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
     if (!scm) { printf("OpenSCManager failed (%lu). Run from an elevated prompt.\n", GetLastError()); return 1; }
     const std::wstring bin = L"\"" + ExePath() + L"\"";
-    SC_HANDLE svc = CreateServiceW(scm, kServiceName, L"Multiseat Service", SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
+    SC_HANDLE svc = CreateServiceW(scm, kServiceName, L"Splitseat Service", SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
                                    SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, bin.c_str(), nullptr, nullptr, nullptr, nullptr, nullptr);
     if (!svc) {
         const DWORD e = GetLastError();
@@ -332,7 +332,7 @@ int Install()
         CloseServiceHandle(scm);
         return e == ERROR_SERVICE_EXISTS ? 0 : 1;
     }
-    SERVICE_DESCRIPTIONW desc{ const_cast<LPWSTR>(L"Routes devices, displays, audio and network to Multiseat seats.") };
+    SERVICE_DESCRIPTIONW desc{ const_cast<LPWSTR>(L"Routes devices, displays, audio and network to Splitseat seats.") };
     ChangeServiceConfig2W(svc, SERVICE_CONFIG_DESCRIPTION, &desc);
     const bool started = StartServiceW(svc, 0, nullptr) != FALSE;
     printf("Installed%s.\n", started ? " and started" : " (start failed; see the log)");
@@ -366,7 +366,7 @@ void Usage()
            "  --set-password N  store Seat N's account password, N = 1..3 (prompted; LSA secret; elevated)\n"
            "  --start-seat N    start Seat N's session now (elevated; normally automatic)\n"
            "  --forget-passwords  delete every stored seat password (elevated)\n"
-           "  --activate   turn Multiseat on (routing, seat sessions); it is off after every start\n"
+           "  --activate   turn Splitseat on (routing, seat sessions); it is off after every start\n"
            "  --deactivate turn it off: drivers to pass-through, seat sessions signed out\n"
            "  --apply F    make config file F the active config\n"
            "  --install    install and start as a Windows service (admin)\n"

@@ -4,7 +4,7 @@ The display adapter of a seat's session: a UMDF indirect display driver (IddCx 1
 remote session driver). termsrv creates
 `SWD\RemoteDisplayEnum\MultiseatSeatDisplay&SessionId_N` when the protocol provider
 names `MultiseatSeatDisplay` in `IWRdsWddmIddProps::GetHardwareId` (spike knob:
-`SpikeIddHardwareId` on the Multiseat WinStation key). The driver gives the session one
+`SpikeIddHardwareId` on the Splitseat WinStation key). The driver gives the session one
 monitor and receives its frames through a swap chain; v0 saves one every two seconds as
 `%ProgramData%\Multiseat\logs\seat_session<N>.bmp`.
 

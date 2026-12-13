@@ -41,7 +41,9 @@ STATE_DIR = DATA_DIR / "install"
 JOURNAL = STATE_DIR / "journal.json"
 RECOVERY = STATE_DIR / "recovery.cmd"
 WINDIR = Path(os.environ.get("SystemRoot", r"C:\Windows"))
-START_MENU_LINK = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / r"Microsoft\Windows\Start Menu\Programs\Multiseat.lnk"
+START_MENU_DIR = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / r"Microsoft\Windows\Start Menu\Programs"
+START_MENU_LINK = START_MENU_DIR / "Splitseat.lnk"
+OLD_START_MENU_LINK = START_MENU_DIR / "Multiseat.lnk"  # before the app was called Splitseat
 
 TS = r"HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
 WINSTATION = TS + r"\WinStations\Multiseat"
@@ -54,7 +56,7 @@ CLASS_KEYS = {
     "HIDClass": r"HKLM:\SYSTEM\CurrentControlSet\Control\Class\{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}",
 }
 FILTER_SERVICES = ["MultiseatInput", "MultiseatAccess"]
-FILTER_DISPLAY = {"MultiseatInput": "Multiseat Input Filter", "MultiseatAccess": "Multiseat Access Filter"}
+FILTER_DISPLAY = {"MultiseatInput": "Splitseat Input Filter", "MultiseatAccess": "Splitseat Access Filter"}
 GUI_PROCESSES = ["MultiseatFrontend", "MultiseatCompositor", "MultiseatTestSource", "MultiseatAgent", "MultiseatSeatView"]
 
 
@@ -245,7 +247,7 @@ TERMSERVICE_KEY = r"HKLM:\SYSTEM\CurrentControlSet\Services\TermService"
 
 
 def listener_started(wait: float = 10.0) -> bool:
-    """True once Remote Desktop Services lists the Multiseat listener (qwinsta: 'multiseat ... Listen')."""
+    """True once Remote Desktop Services lists the Splitseat listener (qwinsta: 'multiseat ... Listen')."""
     end = time.time() + wait
     while True:
         out = run(["qwinsta"], check=False).stdout or ""
@@ -324,7 +326,7 @@ def pending_reboot() -> bool:
 
 
 def driver_packages() -> list:
-    """[(oem.inf, original name)] of Multiseat's driver packages in the driver store."""
+    """[(oem.inf, original name)] of Splitseat's driver packages in the driver store."""
     out = run(["pnputil", "/enum-drivers"], check=False).stdout or ""
     packages, block = [], {}
     for line in out.splitlines() + [""]:
@@ -421,7 +423,7 @@ def missing_from(pkg: Path) -> list:
 # ------------------------------------------------------------------ check
 
 def cmd_check(args) -> int:
-    say("Multiseat: what this PC needs for real seats (nothing is changed)")
+    say("Splitseat: what this PC needs for real seats (nothing is changed)")
     say()
     ok = True
     cv = r"HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion"
@@ -438,12 +440,12 @@ def cmd_check(args) -> int:
     sb, ts = secure_boot(), test_signing()
     turned_on = any(e.get("kind") == "testsigning" for e in journal())
     if ts:
-        good("Test signing is on (Multiseat's drivers are test-signed for now)")
+        good("Test signing is on (Splitseat's drivers are test-signed for now)")
     elif turned_on:
         need("Setup turned test signing on: restart Windows to finish, then run \"python setup.py install\" again.")
         ok = False
     elif sb == "on":
-        need("Secure Boot is on. Multiseat's drivers are test-signed for now, which Windows only allows with Secure Boot off and test signing on.")
+        need("Secure Boot is on. Splitseat's drivers are test-signed for now, which Windows only allows with Secure Boot off and test signing on.")
         need("  1. Suspend BitLocker first if it is on (see below), 2. turn Secure Boot off in the UEFI/BIOS setup,")
         need('  3. run "python setup.py install": it turns test signing on (one restart).')
         ok = False
@@ -494,7 +496,7 @@ def write_recovery_script() -> None:
     services, in every control set."""
     lines = [
         "@echo off",
-        "rem Multiseat emergency removal for the Windows Recovery Environment command prompt.",
+        "rem Splitseat emergency removal for the Windows Recovery Environment command prompt.",
         r"rem Run:  <drive>:\ProgramData\Multiseat\install\recovery.cmd     (the drive letter there is often D: or E:)",
         "set WIN=",
         r"for %%d in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %%d:\Windows\System32\config\SYSTEM if exist %%d:\ProgramData\Multiseat set WIN=%%d:",
@@ -619,7 +621,7 @@ def copy_programs(pkg: Path) -> list:
 
 
 def first_install(args, pkg: Path) -> None:
-    say(f"Installing Multiseat from {pkg}:")
+    say(f"Installing Splitseat from {pkg}:")
     say(f"  - programs to {INSTALL_DIR}, service 'MultiseatService' (starts Off after every boot)")
     say("  - drivers: virtual keyboards/mice, seat display, input + access filters (filters only active while On)")
     say("  - trusts the drivers' test certificate; registers the seat session provider with Remote Desktop Services")
@@ -632,8 +634,8 @@ def first_install(args, pkg: Path) -> None:
         set_reg_value(r"HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore", "SystemRestorePointCreationFrequency", 0)
         drive = os.environ.get("SystemDrive", "C:") + "\\"
         ps(f"Enable-ComputerRestore -Drive '{drive}' -ErrorAction SilentlyContinue; "
-           "Checkpoint-Computer -Description 'Before Multiseat install' -RestorePointType APPLICATION_INSTALL -ErrorAction Stop")
-        good('restore point "Before Multiseat install" created')
+           "Checkpoint-Computer -Description 'Before Splitseat install' -RestorePointType APPLICATION_INSTALL -ErrorAction Stop")
+        good('restore point "Before Splitseat install" created')
     except SetupError as e:
         need(f"no restore point ({e}); continuing, the journal still undoes everything")
 
@@ -672,7 +674,7 @@ def first_install(args, pkg: Path) -> None:
     ps("Stop-Service TermService -Force")
     if not reg_exists(PROVIDER_KEY):
         add_journal({"kind": "reg-key", "path": PROVIDER_KEY})
-    reg_set(PROVIDER_KEY, "", "Multiseat seat session provider", winreg.REG_SZ)
+    reg_set(PROVIDER_KEY, "", "Splitseat seat session provider", winreg.REG_SZ)
     reg_set(PROVIDER_KEY + r"\InprocServer32", "", str(INSTALL_DIR / "MultiseatProtocol.dll"), winreg.REG_SZ)
     reg_set(PROVIDER_KEY + r"\InprocServer32", "ThreadingModel", "Both", winreg.REG_SZ)
     if not reg_exists(WINSTATION):
@@ -690,26 +692,33 @@ def first_install(args, pkg: Path) -> None:
     add_journal({"kind": "restart-termservice"})
     ensure_listener()
 
-    step("Multiseat service")
+    step("Splitseat service")
     add_journal({"kind": "service"})
     run([str(INSTALL_DIR / "MultiseatService.exe"), "--install"])
 
-    add_journal({"kind": "file", "path": str(START_MENU_LINK)})
-    ps(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{START_MENU_LINK}'); "
-       f"$s.TargetPath = '{INSTALL_DIR / 'MultiseatFrontend.exe'}'; $s.WorkingDirectory = '{INSTALL_DIR}'; $s.Save()")
+    start_menu_link()
 
     say()
-    good("Multiseat is installed. It is Off: nothing changes until you switch it On in the Multiseat app.")
-    say("Next: open Multiseat (Start menu), pick each seat's account and password on its card, place its screen in Displays.")
+    good("Splitseat is installed. It is Off: nothing changes until you switch it On in the Splitseat app.")
+    say("Next: open Splitseat (Start menu), pick each seat's account and password on its card, place its screen in Displays.")
     say(f"Emergency removal without a keyboard: {RECOVERY} (from the Windows Recovery Environment).")
 
 
+def start_menu_link() -> None:
+    """The Start menu entry (replacing the one from before the rename)."""
+    OLD_START_MENU_LINK.unlink(missing_ok=True)
+    add_journal({"kind": "file", "path": str(START_MENU_LINK)})
+    ps(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{START_MENU_LINK}'); "
+       f"$s.TargetPath = '{INSTALL_DIR / 'MultiseatFrontend.exe'}'; $s.WorkingDirectory = '{INSTALL_DIR}'; "
+       f"$s.Description = 'Splitseat: one PC, several players'; $s.Save()")
+
+
 def update(args, pkg: Path) -> None:
-    say(f"Updating the installed Multiseat from {pkg}. Multiseat turns off (seat sessions are signed out).")
+    say(f"Updating the installed Splitseat from {pkg}. Splitseat turns off (seat sessions are signed out).")
     confirm(args, "Update?")
     exe = service_exe()
     if exe and service_running("MultiseatService"):
-        step("Turning Multiseat off")
+        step("Turning Splitseat off")
         run([str(exe), "--deactivate"], check=False)
     stop_gui_processes()
     stop_service("MultiseatService")
@@ -722,6 +731,10 @@ def update(args, pkg: Path) -> None:
     finally:
         ps("Start-Service TermService", check=False)
     ensure_listener()
+    start_menu_link()
+    # The service keeps its name; what Services shows follows the app's name.
+    run(["sc.exe", "config", "MultiseatService", "DisplayName=", "Splitseat Service"], check=False)
+    run(["sc.exe", "description", "MultiseatService", "Routes devices, displays, audio and network to Splitseat seats."], check=False)
     step("Drivers")
     trust_certificate(INSTALL_DIR / "drivers" / "MultiseatVInput.cer")
     restart = False
@@ -738,9 +751,9 @@ def update(args, pkg: Path) -> None:
     run(["sc.exe", "start", "MultiseatService"], check=False)
     say()
     if later or restart:
-        good("Multiseat is updated. Restart Windows to finish" + (f" ({', '.join(later)} were in use)" if later else "") + ".")
+        good("Splitseat is updated. Restart Windows to finish" + (f" ({', '.join(later)} were in use)" if later else "") + ".")
     else:
-        good("Multiseat is updated. It is Off: switch it On in the Multiseat app.")
+        good("Splitseat is updated. It is Off: switch it On in the Splitseat app.")
 
 
 def cmd_install(args) -> int:
@@ -771,7 +784,7 @@ def cmd_install(args) -> int:
             return 0
         if secure_boot() == "on":
             raise SetupError('Secure Boot is on: run "python setup.py check" for what to do first.')
-        say("Multiseat's drivers are test-signed: Windows needs test-signing mode (\"Test Mode\" shows on the desktop).")
+        say("Splitseat's drivers are test-signed: Windows needs test-signing mode (\"Test Mode\" shows on the desktop).")
         say('Games with kernel anti-cheat will not run while it is on; "python setup.py uninstall" turns it off again.')
         confirm(args, "Turn test signing on now? (then restart and run install again)")
         if not any(e.get("kind") == "testsigning" for e in journal()):
@@ -844,7 +857,7 @@ def cmd_uninstall(args) -> int:
                                        ("--keep-test-signing", args.keep_test_signing), ("--keep-data", args.keep_data)) if on]
         return run_elevated(["uninstall"] + extra)
     entries = journal()
-    say("Removing Multiseat: seats signed out, drivers, provider, service and files removed, settings put back.")
+    say("Removing Splitseat: seats signed out, drivers, provider, service and files removed, settings put back.")
     say("Seat accounts created by setup are deleted too, WITH their profiles (files, game logins)." if args.remove_seat_accounts
         else "Seat accounts and their profiles are kept (--remove-seat-accounts deletes the ones setup created).")
     confirm(args, "Uninstall?")
@@ -859,7 +872,7 @@ def cmd_uninstall(args) -> int:
     exe = service_exe()
     running = service_running("MultiseatService")
     if running and exe:
-        step("Turning Multiseat off (signs seats out)")
+        step("Turning Splitseat off (signs seats out)")
         attempt("turning off", lambda: run([str(exe), "--deactivate"], check=False))
     stop_gui_processes()
     if exe:
@@ -894,7 +907,7 @@ def cmd_uninstall(args) -> int:
         attempt("stopping Remote Desktop Services", lambda: ps("Stop-Service TermService -Force"))
     if reg_exists(WINSTATION):
         reg_delete_key(WINSTATION)
-        good("Multiseat listener removed")
+        good("Splitseat listener removed")
     reg_delete_key(PROVIDER_KEY)
 
     # The journal in reverse: registry values, certificates, accounts, files, test signing.
@@ -937,6 +950,7 @@ def cmd_uninstall(args) -> int:
 
     step("Files")
     START_MENU_LINK.unlink(missing_ok=True)
+    OLD_START_MENU_LINK.unlink(missing_ok=True)
     if INSTALL_DIR.exists():
         shutil.rmtree(INSTALL_DIR, ignore_errors=True)
         if INSTALL_DIR.exists():
@@ -955,12 +969,12 @@ def cmd_uninstall(args) -> int:
         shutil.rmtree(DATA_DIR, ignore_errors=True)
         good(f"{DATA_DIR} removed")
     say()
-    say("Multiseat is removed. Restart to finish (drivers that were loaded unload then).")
+    say("Splitseat is removed. Restart to finish (drivers that were loaded unload then).")
     return 0
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Install, update or remove Multiseat", formatter_class=argparse.RawDescriptionHelpFormatter,
+    ap = argparse.ArgumentParser(description="Install, update or remove Splitseat", formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
     ap.add_argument("command", nargs="?", default="check", choices=["check", "install", "status", "uninstall"])
     ap.add_argument("--yes", action="store_true", help="answer yes to every question")

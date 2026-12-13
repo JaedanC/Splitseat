@@ -466,7 +466,7 @@ std::string PolicyEngine::SetFocus(int seat)
             seat = focusSeats_[(i + 1) % focusSeats_.size()];
         }
         if (std::find(focusSeats_.begin(), focusSeats_.end(), seat) == focusSeats_.end())
-            return SeatLabel(seat) + " cannot take the keyboards and mice: it has no session started by Multiseat";
+            return SeatLabel(seat) + " cannot take the keyboards and mice: it has no session started by Splitseat";
         if (seat == focus_) return {};
         focus_ = seat;
         // While the screens are hidden everything stays with the Desktop; the focus applies when
@@ -1105,7 +1105,7 @@ void PolicyEngine::ApplyOnce()
 
     for (int s : heldBack)
         rep.notes.push_back(SeatLabel(s) + " is not the console session (" + std::to_string(consoleSession) +
-                            "), and its session was not created by the Multiseat protocol provider: its keyboard/mouse "
+                            "), and its session was not created by the Splitseat protocol provider: its keyboard/mouse "
                             "input is held back, since Windows would deliver it to the console.");
 
     // ------------------------------------------------ 4. push differences to the filters
@@ -1227,7 +1227,7 @@ void PolicyEngine::ApplyOnce()
         const std::string name = idx >= 0 && !tree.nodes[idx].name.empty() ? tree.nodes[idx].name : w->second;
         if (gamepads::PowerOff(pad.path, &err)) {
             Log("Controller %s (%s) switched off so it reconnects with its seat's filters", name.c_str(), pad.hidInstance.c_str());
-            rep.notes.push_back(name + ": switched off so Multiseat can give it to its seat. Switch it on again (Xbox button).");
+            rep.notes.push_back(name + ": switched off so Splitseat can give it to its seat. Switch it on again (Xbox button).");
         } else {
             Log("Controller %s: %s", name.c_str(), err.c_str());
             rep.notes.push_back(name + ": " + err + ". Switch it off and on again so it reaches its seat.");

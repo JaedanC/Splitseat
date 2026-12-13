@@ -1,4 +1,4 @@
-# Multiseat Desktop Virtualisation — Design Notes
+# Splitseat Desktop Virtualisation — Design Notes
 
 Dec 7, 2026 · @Jaedan
 
@@ -27,7 +27,7 @@ Each seat is a real Windows logon session with its own user account. Single-sess
 | One session, hooked per game | Nucleus Co-op, Universal Split Screen | Faked per process by injected DLLs | Tuned game by game; anti-cheat dislikes injection |
 | VM per seat | Hyper-V with GPU partitioning | Total: separate OS, IP, devices | Anti-cheat often blocks VMs; a Windows licence per VM; input passthrough is awkward |
 
-**How ASTER does it:** its extra workplaces are additional user sessions on one Windows install. They report as sessions named "Multiseat" with status WTSDisconnected; the first workplace is the normal "Console" session. So ASTER uses its own session type, not Remote Desktop ([Veyon forum](https://veyon.nodebb.com/post/3830), [IBIK](https://www.ibik.ru/computer-multiple-users)).
+**How ASTER does it:** its extra workplaces are additional user sessions on one Windows install. They report as sessions named "Splitseat" with status WTSDisconnected; the first workplace is the normal "Console" session. So ASTER uses its own session type, not Remote Desktop ([Veyon forum](https://veyon.nodebb.com/post/3830), [IBIK](https://www.ibik.ru/computer-multiple-users)).
 
 **What a session gives for free:** a separate window station and desktop, separate async key state, and a private `\Sessions\N\BaseNamedObjects` namespace for `Local\` and unprefixed object names.
 

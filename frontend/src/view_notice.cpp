@@ -57,7 +57,7 @@ void ViewNotices::Set(const std::vector<Item>& items, float alpha, double now)
             wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
             wc.lpszClassName = kClass;
             RegisterClassExW(&wc);
-            p.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, kClass, L"Multiseat",
+            p.hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, kClass, L"Splitseat",
                                      WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, wc.hInstance, nullptr);
             if (!p.hwnd) continue;
         }

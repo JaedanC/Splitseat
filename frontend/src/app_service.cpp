@@ -40,7 +40,7 @@ bool App::ServiceInSync() const
 void App::PushConfigToService()
 {
     if (!service_.SendConfig(SerializeConfig())) {
-        MessageBoxW(hwnd_, L"Could not send the config to the service.", L"Multiseat", MB_ICONERROR);
+        MessageBoxW(hwnd_, L"Could not send the config to the service.", L"Splitseat", MB_ICONERROR);
     }
 }
 
@@ -61,7 +61,7 @@ void App::LoadConfigFromService()
     if (!service_.hasConfig || !ConfirmClose()) return;
     std::string err;
     if (!ParseConfig(service_.configText, err)) {
-        MessageBoxW(hwnd_, Wide("The service's config could not be read: " + err).c_str(), L"Multiseat", MB_ICONERROR);
+        MessageBoxW(hwnd_, Wide("The service's config could not be read: " + err).c_str(), L"Splitseat", MB_ICONERROR);
         return;
     }
     // It is not a file: becomes an untitled document the user can Save As.
@@ -80,7 +80,7 @@ void App::LaunchSibling(const wchar_t* exe, const wchar_t* args)
     dir = dir.substr(0, dir.find_last_of(L'\\'));
     const std::wstring path = dir + L"\\" + exe;
     const auto r = (INT_PTR)ShellExecuteW(hwnd_, L"open", path.c_str(), args, dir.c_str(), SW_SHOWNORMAL);
-    if (r <= 32) MessageBoxW(hwnd_, (L"Could not start " + path).c_str(), L"Multiseat", MB_ICONERROR);
+    if (r <= 32) MessageBoxW(hwnd_, (L"Could not start " + path).c_str(), L"Splitseat", MB_ICONERROR);
 }
 
 void App::DrawServiceMenu()
@@ -208,7 +208,7 @@ void App::DrawDrivers()
         std::string s;
         for (int i = 0; i < 62; ++i)
             if ((mask >> i) & 1) s += (s.empty() ? "" : ",") + std::to_string(i);
-        if ((mask >> 62) & 1) s += " (session 0: Multiseat only)";
+        if ((mask >> 62) & 1) s += " (session 0: Splitseat only)";
         return s.empty() ? std::string("none") : s;
     };
 

@@ -82,7 +82,7 @@ VInputState VInputClient::Open()
             }
         }
     } else {
-        error_ = "The Multiseat virtual input driver is not installed (or not started).";
+        error_ = "The Splitseat virtual input driver is not installed (or not started).";
     }
     if (set != INVALID_HANDLE_VALUE) SetupDiDestroyDeviceInfoList(set);
     return state;

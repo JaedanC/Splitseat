@@ -1,9 +1,9 @@
-﻿# Multiseat
+﻿# Splitseat
 
 One Windows PC running up to four independent seats, each one a real Windows
 logon session with its own pinned devices, LAN IP, named-object namespace,
 CPU and GPU share. The full design is in
-[`Multiseat Desktop Virtualisation — Design Notes.md`](./Multiseat%20Desktop%20Virtualisation%20—%20Design%20Notes.md).
+[`Splitseat Desktop Virtualisation — Design Notes.md`](./Multiseat%20Desktop%20Virtualisation%20—%20Design%20Notes.md).
 
 ## Layout
 
@@ -98,7 +98,7 @@ yet, so the frontend runs the probes itself.
 - **Seats**: per-seat cards for account/session, network, CPU affinity and
   assigned devices. The **Desktop** is this PC's own desktop (whoever is signed in here, with
   this window); **Seat 1-3** pick a Windows account (or create one) and store its password so
-  Multiseat can sign them in. While Multiseat is on, **Ctrl+Alt+PageUp** hides or shows the seat
+  Splitseat can sign them in. While Splitseat is on, **Ctrl+Alt+PageUp** hides or shows the seat
   screens (hidden: every keyboard and mouse types into the Desktop) and **Ctrl+Alt+PageDown**
   moves this PC's keyboard and mouse to the next signed-in seat and back; both can be changed
   (Seats > Shortcuts). **Pair device** assigns the next device you press a key or

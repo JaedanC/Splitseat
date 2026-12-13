@@ -89,7 +89,7 @@ void ScreenNotice::Show(Mode m, double now)
         wc.hCursor = LoadCursorW(nullptr, IDC_HAND);
         wc.lpszClassName = kClass;
         RegisterClassExW(&wc);
-        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, kClass, L"Multiseat", WS_POPUP, 0, 0, 10, 10,
+        hwnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, kClass, L"Splitseat", WS_POPUP, 0, 0, 10, 10,
                                 nullptr, nullptr, wc.hInstance, nullptr);
         if (!hwnd_) return;
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, (LONG_PTR)this);

@@ -46,7 +46,7 @@ std::string FileDialog(HWND owner, bool save, const std::string& initial)
     }
     OPENFILENAMEW ofn{ sizeof(ofn) };
     ofn.hwndOwner = owner;
-    ofn.lpstrFilter = L"Multiseat config (*.mscfg)\0*.mscfg\0All files (*.*)\0*.*\0";
+    ofn.lpstrFilter = L"Splitseat config (*.mscfg)\0*.mscfg\0All files (*.*)\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrInitialDir = dir.empty() ? nullptr : dir.c_str();
@@ -239,7 +239,7 @@ bool App::SaveConfig(const std::string& path)
 {
     const std::string text = SerializeConfig();
     if (!multiseat::WriteFileAtomic(path, text)) {
-        MessageBoxW(hwnd_, (L"Could not write " + Wide(path)).c_str(), L"Multiseat", MB_ICONERROR);
+        MessageBoxW(hwnd_, (L"Could not write " + Wide(path)).c_str(), L"Splitseat", MB_ICONERROR);
         return false;
     }
     configPath_ = path;
@@ -287,7 +287,7 @@ bool App::ConfirmClose()
     dirty_ = SerializeConfig() != savedText_;
     if (!dirty_) return true;
     const std::wstring name = Wide(configPath_.empty() ? "Untitled" : FileName(configPath_));
-    const int r = MessageBoxW(hwnd_, (L"Save changes to " + name + L"?").c_str(), L"Multiseat", MB_YESNOCANCEL | MB_ICONQUESTION);
+    const int r = MessageBoxW(hwnd_, (L"Save changes to " + name + L"?").c_str(), L"Splitseat", MB_YESNOCANCEL | MB_ICONQUESTION);
     if (r == IDCANCEL) return false;
     if (r == IDNO) return true;
     if (configPath_.empty()) SaveAs();
@@ -297,7 +297,7 @@ bool App::ConfirmClose()
 
 void App::UpdateTitle()
 {
-    std::string t = "Multiseat - " + (configPath_.empty() ? std::string("Untitled") : FileName(configPath_)) + (dirty_ ? " *" : "");
+    std::string t = "Splitseat - " + (configPath_.empty() ? std::string("Untitled") : FileName(configPath_)) + (dirty_ ? " *" : "");
     SetWindowTextW(hwnd_, Wide(t).c_str());
 }
 

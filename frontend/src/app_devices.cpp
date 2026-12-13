@@ -183,8 +183,8 @@ std::string App::DisplayName(int idx) const
     if (StartsWith(n.instanceId, "VHF\\")) {
         const size_t amp = n.instanceId.find_last_of('&');
         const std::string tag = amp == std::string::npos ? n.instanceId : n.instanceId.substr(amp + 1);
-        if (tag.size() == 5 && StartsWith(tag, "KBD")) return "Multiseat virtual keyboard " + tag.substr(3);
-        if (tag.size() == 5 && StartsWith(tag, "MOU")) return "Multiseat virtual mouse " + tag.substr(3);
+        if (tag.size() == 5 && StartsWith(tag, "KBD")) return "Splitseat virtual keyboard " + tag.substr(3);
+        if (tag.size() == 5 && StartsWith(tag, "MOU")) return "Splitseat virtual mouse " + tag.substr(3);
         return "Virtual HID device (" + tag + ")";
     }
     std::string base = !n.product.empty() && !IsGenericName(n.product) ? n.product : n.name;
@@ -549,7 +549,7 @@ void App::DrawPhysicalNode(int idx, int depth)
             ImGui::SameLine();
             ImGui::TextColored(kGood, "P%d", player);
             ImGui::SetItemTooltip("Player %d: the number XInput games see for this controller in its seat.\n"
-                                  "Multiseat clears it when the controller starts belonging to a seat, so each seat's\n"
+                                  "Splitseat clears it when the controller starts belonging to a seat, so each seat's\n"
                                   "games number their own controllers from player 1.", player);
         }
     }

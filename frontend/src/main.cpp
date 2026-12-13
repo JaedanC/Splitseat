@@ -105,6 +105,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     const float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY));
 
     WNDCLASSEXW wc{ sizeof(wc), CS_CLASSDC, WndProc, 0, 0, inst, nullptr, LoadCursor(nullptr, IDC_ARROW), nullptr, nullptr, L"MultiseatFrontend", nullptr };
+    wc.hIcon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+    wc.hIconSm = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
     RegisterClassExW(&wc);
     // Open large: 90% of the primary monitor's work area, centred (at least 1600x950 scaled).
     (void)scale;
@@ -113,7 +115,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     const int ww = work.right - work.left, wh = work.bottom - work.top;
     const int w = std::min(ww, std::max((int)(ww * 0.9f), (int)(1600 * scale)));
     const int h = std::min(wh, std::max((int)(wh * 0.9f), (int)(950 * scale)));
-    HWND hwnd = CreateWindowW(wc.lpszClassName, L"Multiseat", WS_OVERLAPPEDWINDOW, work.left + (ww - w) / 2, work.top + (wh - h) / 2, w, h,
+    HWND hwnd = CreateWindowW(wc.lpszClassName, L"Splitseat", WS_OVERLAPPEDWINDOW, work.left + (ww - w) / 2, work.top + (wh - h) / 2, w, h,
                               nullptr, nullptr, inst, nullptr);
     if (!CreateDeviceD3D(hwnd)) {
         CleanupDeviceD3D();

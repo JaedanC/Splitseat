@@ -15,14 +15,14 @@ views, back to front. A view shows one seat:
 Each view has a fit mode (letterbox, stretch, fill) and an optional KVM group (views in a
 group share a place; only the group's active view is shown).
 
-## Running: Multiseat on/off
+## Running: Splitseat on/off
 
-Normally the frontend runs it. The **Multiseat: ON/OFF** switch in the frontend's menu bar:
+Normally the frontend runs it. The **Splitseat: ON/OFF** switch in the frontend's menu bar:
 
 - **On:** the service applies device routing and starts the seats' sessions; the compositor
   starts and shows the views.
 - **Off:** seat sessions are signed out, drivers go back to pass-through, the compositor
-  exits. Closing the frontend turns Multiseat off (it asks first if seats are running).
+  exits. Closing the frontend turns Splitseat off (it asks first if seats are running).
 
 Nothing stays switched on: the service always starts **off** (so a restart gives a normal
 PC), and the frontend starts the compositor with `--owner <its pid>`, so the views close by

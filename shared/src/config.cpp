@@ -50,7 +50,7 @@ void Config::Reset()
 std::string SerializeConfig(const Config& c)
 {
     std::ostringstream o;
-    o << "# Multiseat configuration\n";
+    o << "# Splitseat configuration\n";
     o << "version=" << kConfigVersion << "\n";
     o << "seats=" << c.seatCount << "\n";
     o << "hotkey_views=" << c.hotkeyViews << "\n";
@@ -100,7 +100,7 @@ std::string SerializeConfig(const Config& c)
 
 bool ParseConfig(const std::string& text, Config& c, std::string& err)
 {
-    if (text.find("version=") == std::string::npos) { err = "Not a Multiseat config (no version line)."; return false; }
+    if (text.find("version=") == std::string::npos) { err = "Not a Splitseat config (no version line)."; return false; }
     c.Reset();
 
     enum { None, SeatSec, DeviceSec, DisplaySec } section = None;

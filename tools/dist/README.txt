@@ -1,7 +1,7 @@
 MULTISEAT - several people playing on one PC
 =============================================
 
-Multiseat turns one Windows PC into 2-4 "seats". Each friend gets their own Windows session
+Splitseat turns one Windows PC into 2-4 "seats". Each friend gets their own Windows session
 with their own screen (a monitor, or half of one), their own keyboard and mouse or controller,
 and their own sound, all running at once on the same PC. The person at the PC keeps the normal
 desktop (the "Desktop").
@@ -25,7 +25,7 @@ WHAT YOU NEED
 
 BEFORE YOU START (important)
 ----------------------------
-Multiseat's drivers are "test-signed" (properly signed drivers cost money and need Microsoft's
+Splitseat's drivers are "test-signed" (properly signed drivers cost money and need Microsoft's
 signing service). Windows only loads test-signed drivers in TEST MODE, which needs SECURE BOOT
 OFF. What that means for you:
 
@@ -40,7 +40,7 @@ OFF. What that means for you:
   * "Test Mode" text appears at the bottom right of the desktop while it is on. That is normal.
 
 It is designed to be safe to try:
-  * Multiseat is always OFF after a restart. Restarting the PC always gives you a normal PC.
+  * Splitseat is always OFF after a restart. Restarting the PC always gives you a normal PC.
   * Every change the installer makes is recorded, and Uninstall.cmd undoes all of it.
   * A system restore point is made before the first install.
 
@@ -63,17 +63,17 @@ anyway" also works). Unzip it somewhere permanent-ish (e.g. Documents\Multiseat)
  3. Double-click  Install.cmd.  Approve the administrator prompt; a second window opens and
     asks to turn test signing on. Say yes, then RESTART Windows.
 
- 4. Double-click  Install.cmd  again. It installs everything (drivers, service, the Multiseat
+ 4. Double-click  Install.cmd  again. It installs everything (drivers, service, the Splitseat
     app). Windows may ask whether to install the drivers: choose Install.
 
- 5. Open  Multiseat  from the Start menu.
+ 5. Open  Splitseat  from the Start menu.
 
 
-SETTING UP SEATS (in the Multiseat app)
+SETTING UP SEATS (in the Splitseat app)
 ---------------------------------------
  - Seats menu > "Seats besides the Desktop": how many extra players (1-3).
  - On each seat's card: Account > "New account..." (makes a Windows account for that seat),
-   then "Set password...". Multiseat signs the seat in by itself with it.
+   then "Set password...". Splitseat signs the seat in by itself with it.
  - Displays window: place each seat's screen. Right-click a monitor for "full screen" or split
    presets (e.g. Split: top and bottom = Seat 1 / Seat 2 on one monitor).
  - Drag each player's keyboard, mouse, controller and headset onto their seat. Devices you
@@ -81,7 +81,7 @@ SETTING UP SEATS (in the Multiseat app)
  - Each seat card's "Sound output" picks where that seat's sound plays (one of its assigned
    sound devices). The Seats window's "Seat sound delay" trades lag against choppiness
    (default 250 ms; below ~200 ms it gets choppy).
- - Switch  Multiseat: ON  (top bar). The seats sign in and their screens appear.
+ - Switch  Splitseat: ON  (top bar). The seats sign in and their screens appear.
 
 Example, two players on one monitor: Seats besides the Desktop = 2; right-click the monitor >
 Split: top and bottom; give each seat its own keyboard and mouse (or controller); switch on.
@@ -96,8 +96,8 @@ SHORTCUTS (work on every keyboard; change them under Seats > Shortcuts...)
                       back to "each to its own seat". Handy for fixing something in a seat.
 A message on each screen says where input went.
 
-If you ever get stuck: Ctrl+Alt+PageUp, then turn Multiseat OFF, or close the Multiseat app
-(closing it turns Multiseat off), or just restart the PC.
+If you ever get stuck: Ctrl+Alt+PageUp, then turn Splitseat OFF, or close the Splitseat app
+(closing it turns Splitseat off), or just restart the PC.
 
 
 GOOD TO KNOW
@@ -111,7 +111,7 @@ GOOD TO KNOW
    several demanding new games at once will not.
  - "Sound: not connected" on a seat card (red): a Windows service is holding up the seat's
    sound. Hover it to see which one. Seen so far: the NVIDIA App's performance overlay service
-   (FvSvc). End it in an administrator PowerShell, then turn Multiseat off and on:
+   (FvSvc). End it in an administrator PowerShell, then turn Splitseat off and on:
        Stop-Process -Id ((((sc.exe queryex FvSvc) | Select-String 'PID') -split ':')[1].Trim()) -Force
  - Controllers: assign them to a seat like a keyboard.
  - Logs (useful if something goes wrong): C:\ProgramData\Multiseat\
@@ -125,11 +125,11 @@ Windows afterwards. Then you can turn Secure Boot back on in the UEFI/BIOS setup
 BitLocker resumes by itself).
 
 EMERGENCY (keyboard or mouse not working after a crash, which should not happen):
-restart the PC; Multiseat starts OFF. If that still does not help, start the Windows Recovery
+restart the PC; Splitseat starts OFF. If that still does not help, start the Windows Recovery
 Environment (hold Shift while clicking Restart) > Troubleshoot > Advanced options > Command
 Prompt and run:
     C:\ProgramData\Multiseat\install\recovery.cmd
 (in there Windows is often on D: or E:, e.g. D:\ProgramData\Multiseat\install\recovery.cmd).
-The restore point "Before Multiseat install" is the other way back.
+The restore point "Before Splitseat install" is the other way back.
 
 More detail: SETUP.md in this folder.

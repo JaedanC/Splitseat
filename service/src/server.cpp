@@ -82,10 +82,10 @@ std::string AccountRightsProblem(bool consoleMode)
     BOOL member = FALSE;
     if (CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, sid, &size) && CheckTokenMembership(nullptr, sid, &member)) admin = member != FALSE;
     if (admin) return {};
-    return consoleMode ? "the Multiseat service is running as a development copy in a console window, without administrator rights, "
-                         "so it cannot manage seat accounts or store passwords. Install Multiseat (python setup.py install), or start "
+    return consoleMode ? "the Splitseat service is running as a development copy in a console window, without administrator rights, "
+                         "so it cannot manage seat accounts or store passwords. Install Splitseat (python setup.py install), or start "
                          "the development service from an elevated prompt"
-                       : "the Multiseat service has no administrator rights, so it cannot manage seat accounts or store passwords";
+                       : "the Splitseat service has no administrator rights, so it cannot manage seat accounts or store passwords";
 }
 
 // "" if Windows accepts this password for the account, otherwise why not (in plain words).
@@ -264,12 +264,12 @@ bool Server::Start(std::string& err)
     });
     // Off until someone turns Multiseat on (frontend switch, or --activate): nothing the
     // service does survives a restart, so rebooting always gives a normal PC.
-    Log("Multiseat is off (turn it on from the frontend, or MultiseatService --activate)");
+    Log("Splitseat is off (turn it on from the frontend, or MultiseatService --activate)");
 
     DWORD e = 0;
     HANDLE first = PipeChannel::CreateServerInstance(kServicePipeName, true, &e);
     if (first == INVALID_HANDLE_VALUE) {
-        err = e == ERROR_ACCESS_DENIED ? "another Multiseat service is already running (the pipe is taken)"
+        err = e == ERROR_ACCESS_DENIED ? "another Splitseat service is already running (the pipe is taken)"
                                        : "CreateNamedPipe failed, error " + std::to_string(e);
         return false;
     }
@@ -347,7 +347,7 @@ void Server::ClientLoop(ClientPtr c)
     }
     if (wasAgent) BroadcastToFrontends(agents);
     if (ownerGone && active_ && WaitForSingleObject(stop_, 0) != WAIT_OBJECT_0) {
-        Log("The frontend that turned Multiseat on is gone (pid %lu); turning it off", c->pid);
+        Log("The frontend that turned Splitseat on is gone (pid %lu); turning it off", c->pid);
         SetActive(false, "its frontend closed");
     }
     --threads_;
@@ -475,7 +475,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         // Only the provider inside termsrv may ask: the handles go into the requesting process.
         if (c->role != ClientRole::Provider) return fail("only the protocol provider may request seat input");
         if (c->pid != TermServicePid()) return fail("the requesting process is not termsrv");
-        if (!engine_ || !active_) return fail("Multiseat is off");
+        if (!engine_ || !active_) return fail("Splitseat is off");
         Log("Seat input request: %s, session %lu (termsrv pid %lu)", SeatLabel(seat).c_str(), (unsigned long)session, c->pid);
         const SeatInputResult res = engine_->PrepareSeatInput(seat, session, c->pid);
         if (!res.ok) return fail(res.error);
@@ -506,7 +506,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         static std::atomic<unsigned> counter{ 0 };
         const std::string pipeName = std::string(R"(\\.\pipe\multiseat.audio.)") + std::to_string(session) + "." + std::to_string(++counter);
         if (!engine_ || seat < 1 || seat >= kMaxSeats) {
-            error = engine_ ? "not a seat" : "Multiseat is off";
+            error = engine_ ? "not a seat" : "Splitseat is off";
         } else {
             // Like Remote Desktop's own channel pipes (TSVCPIPE-*): message mode, 64 KB. SYSTEM,
             // termsrv's account (Network Service) and Local Service: the Windows Audio service
@@ -584,7 +584,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
             else if (pw.empty()) error = "a seat's account needs a password";
             else if (AccountExists(user)) error = "an account called " + account + " already exists; pick it from the list instead";
             else {
-                std::wstring comment = L"Multiseat " + Wide(SeatLabel(seat));
+                std::wstring comment = L"Splitseat " + Wide(SeatLabel(seat));
                 USER_INFO_1 ui{};
                 ui.usri1_name = const_cast<LPWSTR>(user.c_str());
                 ui.usri1_password = const_cast<LPWSTR>(pw.c_str());
@@ -663,7 +663,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         if (!r.good()) return false;
         std::string error;
         if (!CallerIsAdmin(c) && c->session != WTSGetActiveConsoleSessionId()) error = "only an administrator or the console user may change seat monitors";
-        else if (!active_) error = "Multiseat is off";
+        else if (!active_) error = "Splitseat is off";
         else if (seat < 0 || seat >= kMaxSeats || req.Count < 1) error = "bad request";
         else error = SetSeatMonitors(seat, req);
         if (error.empty()) {
@@ -680,7 +680,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         if (!r.good()) return false;
         // Administrators, or whoever sits at the console (the person the seats belong to).
         if (!CallerIsAdmin(c) && c->session != WTSGetActiveConsoleSessionId()) {
-            SendTo(c, ErrorMessage("only an administrator or the console user may turn Multiseat on or off"));
+            SendTo(c, ErrorMessage("only an administrator or the console user may turn Splitseat on or off"));
             return true;
         }
         const std::string who = "pid " + std::to_string(c->pid);
@@ -695,7 +695,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         std::thread([this, c, on, who] { // signing seats out can take a while
             SetActive(on, who.c_str());
             Writer w(MsgType::Ack);
-            w.str(on ? "Multiseat is on." : "Multiseat is off.");
+            w.str(on ? "Splitseat is on." : "Splitseat is off.");
             SendTo(c, w.data());
             --threads_;
         }).detach();
@@ -706,7 +706,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         if (!r.good()) return false;
         std::string error;
         if (!CallerIsAdmin(c) && c->session != WTSGetActiveConsoleSessionId()) error = "only an administrator or the console user may move the keyboard and mouse";
-        else if (!active_ || !engine_) error = "Multiseat is off";
+        else if (!active_ || !engine_) error = "Splitseat is off";
         else if (seat != kFocusNext && seat != kFocusAllDesktop && seat >= kMaxSeats) error = "no such seat";
         else error = engine_->SetFocus(seat);
         if (!error.empty()) SendTo(c, ErrorMessage(error));
@@ -717,7 +717,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         if (!r.good()) return false;
         std::string error;
         if (!ConsoleOrAdmin(c)) error = "only an administrator or the person at this PC may show or hide the seat screens";
-        else if (!active_ || !engine_) error = "Multiseat is off";
+        else if (!active_ || !engine_) error = "Splitseat is off";
         else engine_->SetViewsHidden(hidden == 0xFF ? -1 : hidden ? 1 : 0);
         if (!error.empty()) SendTo(c, ErrorMessage(error));
         return true;
@@ -926,12 +926,12 @@ void Server::SetActive(bool on, const char* why)
         }
         active_ = true;
         engine_->Start(cfg, revision);
-        Log("Multiseat turned ON (%s)", why);
+        Log("Splitseat turned ON (%s)", why);
     } else {
         active_ = false;
         SignOutSeats();  // first: their sessions release the seat devices
         engine_->Stop(); // then routes and policies cleared, seat virtual devices removed
-        Log("Multiseat turned OFF (%s)", why);
+        Log("Splitseat turned OFF (%s)", why);
     }
     BroadcastToFrontends(ActiveMessage());
 }
@@ -999,15 +999,15 @@ bool Server::StartSeatSession(int seat, std::string& error, bool restore)
         std::string perr;
         ParseConfig(configText_, cfg, perr);
     }
-    if (seat == 0) { error = "the Desktop is this PC's own desktop; Multiseat never signs it in"; return false; }
+    if (seat == 0) { error = "the Desktop is this PC's own desktop; Splitseat never signs it in"; return false; }
     if (seat < 0 || seat >= cfg.seatCount || !cfg.seats[seat].enabled) { error = SeatLabel(seat) + " is not enabled"; return false; }
     const std::string account = cfg.seats[seat].account;
     if (account.empty()) { error = SeatLabel(seat) + " has no account"; return false; }
     ClientPtr prov = provider_.lock();
-    if (!prov) { error = "the Multiseat protocol provider is not connected (is its WinStation installed and termsrv running?)"; return false; }
+    if (!prov) { error = "the Splitseat protocol provider is not connected (is its WinStation installed and termsrv running?)"; return false; }
     std::wstring password, storedFor;
     if (!seatcred::Load(seat, password, &storedFor)) {
-        error = "no password stored for seat " + std::to_string(seat + 1) + " (set it on the seat's card in Multiseat)";
+        error = "no password stored for seat " + std::to_string(seat + 1) + " (set it on the seat's card in Splitseat)";
         return false;
     }
     if (!storedFor.empty() && !seatcred::SameAccount(storedFor, Wide(account))) {

@@ -160,7 +160,7 @@ void App::DrawVirtualInput()
         if (vinputState_ == VInputState::AccessDenied || (!elevated && vinputState_ != VInputState::NotInstalled)) {
             ImGui::TextColored(kWarn, "The virtual input driver only accepts Administrators.");
         } else {
-            ImGui::TextColored(kWarn, "The Multiseat virtual input driver is not installed.");
+            ImGui::TextColored(kWarn, "The Splitseat virtual input driver is not installed.");
             ImGui::TextWrapped("It is a test-signed kernel driver: install it on a test machine with test signing on "
                                "(see drivers/README.md), not on your everyday PC.");
         }
@@ -237,9 +237,9 @@ void App::DrawVirtualInput()
             ImGui::BeginDisabled();
             ImGui::SmallButton("x");
             ImGui::EndDisabled();
-            ImGui::SetItemTooltip("Multiseat's own: this seat's session uses it as its keyboard/mouse, and the devices\n"
-                                  "assigned to the seat type into it. It exists while Multiseat is on and the seat is\n"
-                                  "enabled; turning Multiseat off removes it.");
+            ImGui::SetItemTooltip("Splitseat's own: this seat's session uses it as its keyboard/mouse, and the devices\n"
+                                  "assigned to the seat type into it. It exists while Splitseat is on and the seat is\n"
+                                  "enabled; turning Splitseat off removes it.");
         } else if (ImGui::SmallButton("x")) {
             toRemove = d.Id;
         }
@@ -247,10 +247,10 @@ void App::DrawVirtualInput()
         const int node = FindVirtualDeviceNode(d);
         char label[128];
         if (seatDevice)
-            snprintf(label, sizeof(label), "%s %s's %s (Multiseat's own)   (id %lu)", d.Kind == MSVI_KIND_KEYBOARD ? "[KBD]" : "[MOU]",
+            snprintf(label, sizeof(label), "%s %s's %s (Splitseat's own)   (id %lu)", d.Kind == MSVI_KIND_KEYBOARD ? "[KBD]" : "[MOU]",
                      multiseat::SeatLabel((int)(d.Index - kSeatDeviceIndexBase)).c_str(), KindName(d.Kind), d.Id);
         else
-            snprintf(label, sizeof(label), "%s Multiseat virtual %s %02lu   (id %lu)", d.Kind == MSVI_KIND_KEYBOARD ? "[KBD]" : "[MOU]",
+            snprintf(label, sizeof(label), "%s Splitseat virtual %s %02lu   (id %lu)", d.Kind == MSVI_KIND_KEYBOARD ? "[KBD]" : "[MOU]",
                      KindName(d.Kind), d.Index, d.Id);
         if (ImGui::Selectable(label, vinputSelected_ == d.Id)) {
             vinputSelected_ = d.Id;

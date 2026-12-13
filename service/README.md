@@ -58,11 +58,11 @@ virtual devices: the drivers return to pass-through.
 
 Shared modes other than Exclusive/Passthrough are reported as "not implemented
 yet" and treated as Exclusive. Unassigned devices are left alone. v1 filters
-only attach to Multiseat's virtual devices (`VID_1209`).
+only attach to Splitseat's virtual devices (`VID_1209`).
 
 ## Seat input for provider sessions
 
-Seat sessions are created by the Multiseat protocol provider inside termsrv
+Seat sessions are created by the Splitseat protocol provider inside termsrv
 (`spikes/protocol`). When termsrv tells it the new session's ID
 (`NotifySessionId`, before it asks for input handles), the provider sends
 `SeatInputRequest {seat, session}` over the pipe (role `Provider`; the pipe

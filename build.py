@@ -223,11 +223,11 @@ def make_dist(package: Path) -> list:
     import zipfile
     outs = []
     for name in ("Win11", "Win10"):
-        out = ROOT / "build" / f"Multiseat-{name}-{datetime.date.today():%Y%m%d}.zip"
+        out = ROOT / "build" / f"Splitseat-{name}-{datetime.date.today():%Y%m%d}.zip"
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             for p in sorted(package.rglob("*")):
                 if p.is_file() and p.suffix != ".ini":  # not a frontend's settings from a test run
-                    z.write(p, Path("Multiseat") / p.relative_to(package))
+                    z.write(p, Path("Splitseat") / p.relative_to(package))
         say(f"Distributable: {out} (unzip, then README.txt)")
         outs.append(out)
     return outs
@@ -241,7 +241,7 @@ def build_all(force_vm: bool = False) -> Path:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Build Multiseat", formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap = argparse.ArgumentParser(description="Build Splitseat", formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
     ap.add_argument("--debug", action="store_true", help="debug programs only (development)")
     ap.add_argument("--run", action="store_true", help="start the frontend afterwards")
     ap.add_argument("--sln", action="store_true", help="Visual Studio solution (Debug + Release), opened in VS")
@@ -257,7 +257,7 @@ def main(argv=None) -> int:
             bin_dir = build_programs("debug")
         else:
             if a.dist:  # staged separately: build/package may be in use (a running frontend)
-                make_dist(make_package(build_programs("release"), build_drivers(a.vm), ROOT / "build" / "dist" / "Multiseat"))
+                make_dist(make_package(build_programs("release"), build_drivers(a.vm), ROOT / "build" / "dist" / "Splitseat"))
             else:
                 build_all(a.vm)
             bin_dir = ROOT / "build" / "release" / "bin"
