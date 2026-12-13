@@ -120,7 +120,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         UnregisterClassW(wc.lpszClassName, inst);
         return 1;
     }
-    ShowWindow(hwnd, SW_SHOWDEFAULT);
+    ShowWindow(hwnd, SW_SHOWMAXIMIZED); // the Room view is laid out for a whole 1920x1080 screen
     UpdateWindow(hwnd);
 
     IMGUI_CHECKVERSION();

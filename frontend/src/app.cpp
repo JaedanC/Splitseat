@@ -436,7 +436,8 @@ void App::DrawSeats()
                 if (owner != s) continue;
                 const int idx = tree_.Find(id);
                 if (idx >= 0)
-                    for (int e : RenderEndpoints(idx)) outs.push_back({ tree_.nodes[e].instanceId, tree_.nodes[e].name });
+                    for (int e : RenderEndpoints(idx))
+                        if (EffectiveFeed(e).owner == s) outs.push_back({ tree_.nodes[e].instanceId, tree_.nodes[e].name });
             }
             std::string current = "Automatic (headphones, then speakers)";
             for (auto& [inst, name] : outs)

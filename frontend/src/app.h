@@ -86,6 +86,7 @@ private:
     void BuildPageLayout(int page, ImGuiID id, ImVec2 size);
     void DrawSeatStatusLine();
     int SeatSessionId(int seat) const;     // Windows session the seat is signed in to, -1 = none
+    bool SeatPasswordOk(int seat) const;   // the service holds this seat account's password
     void DrawRoom();
     void RefreshMonitorsThrottled();
     void UpdatePairing();

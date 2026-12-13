@@ -30,6 +30,8 @@ DeviceKind MainKind(uint32_t f)
     return DeviceKind::UsbDevice;
 }
 
+float LabelWidth(float fs) { return fs * 7.5f; } // the group names left of the device chips
+
 bool IsHubKind(DeviceKind k) { return k == DeviceKind::Controller || k == DeviceKind::RootHub || k == DeviceKind::Hub; }
 
 ImU32 Col(const ImVec4& c, float alpha = 1.0f) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, c.w * alpha)); }
@@ -326,6 +328,14 @@ void App::DrawSeatStatusLine()
     }
 }
 
+bool App::SeatPasswordOk(int s) const
+{
+    if (s <= 0 || !service_.Connected()) return true; // the Desktop needs none; unknown without the service
+    const std::string& storedFor = service_.passwordAccount[s];
+    auto user = [](const std::string& x) { const size_t k = x.find_last_of('\\'); return ToUpper(k == std::string::npos ? x : x.substr(k + 1)); };
+    return service_.passwordStored[s] && (storedFor.empty() || user(storedFor) == user(seats_[s].account));
+}
+
 int App::SeatSessionId(int s) const
 {
     if (s == 0) return (int)WTSGetActiveConsoleSessionId();
@@ -432,7 +442,10 @@ void App::DrawRoom()
         tileMin[s] = ImVec2(tilesLeft + s * (tileW + tileGap), y);
         ImGui::SetCursorScreenPos(tileMin[s]);
         ImGui::PushID(s);
-        ImGui::InvisibleButton("tile", ImVec2(tileW, tileH));
+        if (ImGui::InvisibleButton("tile", ImVec2(tileW, tileH)) && s > 0 && !seats_[s].account.empty() && !SeatPasswordOk(s)) {
+            passwordSeat_ = s;
+            openPasswordPopup_ = true;
+        }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) hoveredSeat = s;
         DeviceDropTarget(s);
         if (!draggingDevice) ImGui::SetItemTooltip("Drop a device here to give it to %s.\nThe card below has its account, sound and network.", seats_[s].name.c_str());
@@ -450,7 +463,6 @@ void App::DrawRoom()
         ImVec2 a, b;
     };
     std::vector<Chip> chips;
-    std::vector<int> shown;
     auto addConnected = [&](int idx, DeviceKind kind) {
         Chip c;
         c.idx = idx;
@@ -470,12 +482,22 @@ void App::DrawRoom()
         const DeviceKind k = MainKind(f);
         if (k == DeviceKind::Monitor) continue;                         // in the picture above
         if ((k == DeviceKind::Hid || k == DeviceKind::UsbDevice) && !direct) continue; // vendor and storage devices: when assigned
+        // A sound device with several outputs (a graphics card: one per monitor) shows each output,
+        // so each can go to its own seat.
+        if (k == DeviceKind::Audio) {
+            const std::vector<int> outs = RenderEndpoints(idx);
+            if (outs.size() > 1) {
+                for (int e : outs) addConnected(e, DeviceKind::Audio);
+                continue;
+            }
+        }
         addConnected(idx, k);
     }
     for (const auto& [id, seat] : assigned_) { // assigned hubs, and devices not connected now
         const int idx = tree_.Find(id);
         if (idx >= 0) {
-            if (!functions_.count(idx)) addConnected(idx, IsHubKind(tree_.nodes[idx].kind) ? DeviceKind::Hub : DeviceKind::UsbDevice);
+            const bool listed = std::any_of(chips.begin(), chips.end(), [&](const Chip& c) { return c.idx == idx; });
+            if (!functions_.count(idx) && !listed) addConnected(idx, IsHubKind(tree_.nodes[idx].kind) ? DeviceKind::Hub : DeviceKind::UsbDevice);
             continue;
         }
         Chip c;
@@ -499,8 +521,20 @@ void App::DrawRoom()
     };
     auto inGroup = [](const Group& g, DeviceKind k) { return k == g.kinds[0] || k == g.kinds[1] || k == g.kinds[2]; };
 
+    // While dragging an assigned device: a strip under the tiles to unassign it.
+    if (draggingDevice && assigned_.count(std::string((const char*)dragging->Data))) {
+        const ImVec2 a(origin.x + LabelWidth(fs), y + tileH + fs * 0.6f), b(origin.x + width, y + tileH + fs * 2.4f);
+        ImGui::SetCursorScreenPos(a);
+        ImGui::InvisibleButton("unassign", ImVec2(b.x - a.x, b.y - a.y));
+        const bool over = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+        DeviceDropTarget(-1);
+        dl->AddRectFilled(a, b, Col(over ? kPanelHi : kPanel), fs * 0.4f);
+        dl->AddRect(a, b, Col(kDim, over ? 1.0f : 0.5f), fs * 0.4f, 0, over ? 2.0f : 1.0f);
+        const char* t = "Drop here to unassign it: every seat can use it again";
+        dl->AddText(ImVec2((a.x + b.x - ImGui::CalcTextSize(t).x) * 0.5f, a.y + (b.y - a.y - fs) * 0.5f), Col(kDim), t);
+    }
     y += tileH + fs * 3.0f; // room for the lines down to the devices
-    const float labelW = fs * 7.5f, chipH = fs * 2.0f, chipGap = fs * 0.5f;
+    const float labelW = LabelWidth(fs), chipH = fs * 2.0f, chipGap = fs * 0.5f;
     const float chipW = fs * 13.5f;
     const float rowLeft = origin.x + labelW, rowRight = origin.x + width;
     int hoveredChip = -1;
@@ -584,8 +618,22 @@ void App::DrawRoom()
         dl->AddRectFilled(a, ImVec2(a.x + fs * 0.35f, b.y), Col(seat.color), fs * 0.4f, ImDrawFlags_RoundCornersLeft);
         const float tx = a.x + fs * 0.8f;
         dl->AddText(ImVec2(tx, a.y + fs * 0.35f), IM_COL32_WHITE, Fit(seat.name, tileW - fs * 1.2f).c_str());
-        const std::string who = s == 0 ? "This PC's own desktop" : seat.account.empty() ? "No account yet" : "Account: " + seat.account;
-        dl->AddText(ImVec2(tx, a.y + fs * 1.5f), Col(s > 0 && seat.account.empty() ? kWarn : kDim), Fit(who, tileW - fs * 1.2f).c_str());
+        // What it still needs before it can start, else its account.
+        int keyboards = 0, mice = 0;
+        for (const Chip& c : chips) {
+            keyboards += c.kind == DeviceKind::Keyboard && c.feed.Feeds(s);
+            mice += c.kind == DeviceKind::Mouse && c.feed.Feeds(s);
+        }
+        std::string who = s == 0 ? "This PC's own desktop" : "Account: " + seat.account;
+        bool todo = true;
+        if (s > 0 && !seat.enabled) { who = "Switched off"; todo = false; }
+        else if (s > 0 && seat.account.empty()) who = "Choose an account (card below)";
+        else if (s > 0 && !SeatPasswordOk(s)) who = "Click to set its password";
+        else if (s > 0 && !keyboards && !mice) who = "Needs a keyboard and mouse";
+        else if (s > 0 && !keyboards) who = "Needs a keyboard";
+        else if (s > 0 && !mice) who = "Needs a mouse";
+        else todo = false;
+        dl->AddText(ImVec2(tx, a.y + fs * 1.5f), Col(todo ? kWarn : kDim), Fit(who, tileW - fs * 1.2f).c_str());
         // How many of each kind it has.
         float gx = tx;
         for (DeviceKind k : { DeviceKind::Keyboard, DeviceKind::Mouse, DeviceKind::Gamepad, DeviceKind::Audio }) {

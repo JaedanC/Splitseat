@@ -1238,15 +1238,19 @@ void PolicyEngine::ApplyOnce()
     // Seat audio: each seat's output is the playback endpoint of a sound device assigned to it
     // (in the device tree, endpoints are children of their sound device).
     {
+        // The nearest assigned node decides, so one output of a graphics card's sound device (a
+        // monitor's HDMI/DisplayPort audio) can go to another seat than the card's other outputs.
         std::array<std::vector<SeatAudio::Endpoint>, kMaxSeats> outputs;
-        for (auto& [id, seat] : cfg.assigned) {
-            const int idx = tree.Find(id);
-            if (idx < 0 || seat < 0 || seat >= kMaxSeats) continue;
-            std::vector<int> nodes;
-            Subtree(tree, idx, nodes);
-            for (int n : nodes) {
-                const std::string& inst = tree.nodes[n].instanceId;
-                if (StartsWith(ToUpper(inst), R"(SWD\MMDEVAPI\{0.0.0.)")) outputs[seat].push_back({ inst.substr(13), tree.nodes[n].name });
+        std::unordered_map<std::string, int> assignedUpper;
+        for (auto& [id, seat] : cfg.assigned) assignedUpper[ToUpper(id)] = seat;
+        for (size_t n = 0; n < tree.nodes.size(); ++n) {
+            const std::string& inst = tree.nodes[n].instanceId;
+            if (!StartsWith(ToUpper(inst), R"(SWD\MMDEVAPI\{0.0.0.)")) continue;
+            for (int a = (int)n; a >= 0; a = tree.nodes[a].parent) {
+                auto it = assignedUpper.find(ToUpper(tree.nodes[a].instanceId));
+                if (it == assignedUpper.end()) continue;
+                if (it->second >= 0 && it->second < kMaxSeats) outputs[it->second].push_back({ inst.substr(13), tree.nodes[n].name });
+                break;
             }
         }
         // The first plugged-in one is played on: the seat's chosen output first, then headphones,
