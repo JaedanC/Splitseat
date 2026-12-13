@@ -16,6 +16,9 @@
 #include <thread>
 #include <vector>
 
+// After views[removed] was erased: KVM groups stop pointing at it, later indices move down one.
+void FixKvmAfterRemove(multiseat::DisplayLayout& l, int removed);
+
 // Control pipe to MultiseatCompositor in this session. A background thread keeps trying to
 // connect and collects the compositor's status; the UI thread sends layouts.
 struct CompositorLink {

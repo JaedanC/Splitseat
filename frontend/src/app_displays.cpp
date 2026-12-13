@@ -266,7 +266,7 @@ static bool ViewDesktopRect(const DisplayView& v, const std::vector<MonitorInfo>
     return true;
 }
 
-static void FixKvmAfterRemove(DisplayLayout& l, int removed)
+void FixKvmAfterRemove(DisplayLayout& l, int removed)
 {
     for (auto it = l.kvmActive.begin(); it != l.kvmActive.end();) {
         if (it->second == removed) { it = l.kvmActive.erase(it); continue; }

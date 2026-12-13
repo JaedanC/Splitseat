@@ -353,6 +353,70 @@ int App::SeatSessionId(int s) const
 
 // ============================================================== Room
 
+void App::RetileMonitor(const std::string& monitorId)
+{
+    std::vector<int> here;
+    for (int i = 0; i < (int)layout_.views.size(); ++i)
+        if (layout_.views[i].monitor == monitorId) here.push_back(i);
+    // Keep their order on screen: top to bottom, then left to right.
+    std::stable_sort(here.begin(), here.end(), [&](int a, int b) {
+        const auto& va = layout_.views[a];
+        const auto& vb = layout_.views[b];
+        return std::abs(va.y - vb.y) > 0.01f ? va.y < vb.y : va.x < vb.x;
+    });
+    const int n = (int)here.size();
+    for (int k = 0; k < n; ++k) {
+        multiseat::DisplayView& v = layout_.views[here[k]];
+        if (n == 1) { v.x = 0; v.y = 0; v.w = 1; v.h = 1; }
+        else if (n == 2) { v.x = k * 0.5f; v.y = 0; v.w = 0.5f; v.h = 1; }
+        else { v.x = (k % 2) * 0.5f; v.y = (k / 2) * 0.5f; v.w = 0.5f; v.h = 0.5f; }
+    }
+}
+
+void App::RemoveSeatFromMonitor(int seat, const std::string& monitorId)
+{
+    bool changed = false;
+    for (int i = (int)layout_.views.size() - 1; i >= 0; --i) {
+        const auto& v = layout_.views[i];
+        if (v.monitor != monitorId || v.seat == 0 || (seat >= 0 && v.seat != seat)) continue;
+        layout_.views.erase(layout_.views.begin() + i);
+        FixKvmAfterRemove(layout_, i);
+        changed = true;
+    }
+    if (!changed) return;
+    selectedView_ = -1;
+    RetileMonitor(monitorId);
+    LayoutChanged();
+}
+
+void App::PlaceSeatOnMonitor(int seat, const std::string& monitorId)
+{
+    if (seat <= 0 || seat >= seatCount_) return;
+    for (const auto& v : layout_.views)
+        if (v.seat == seat && v.monitor == monitorId) return; // already there
+    int onMonitor = 0;
+    for (const auto& v : layout_.views) onMonitor += v.monitor == monitorId;
+    if (onMonitor >= 4) return; // at most a 2x2 split from here (the Screens page does more)
+    // The seat moves here from wherever it was shown, as one screen.
+    std::vector<std::string> left;
+    for (int i = (int)layout_.views.size() - 1; i >= 0; --i) {
+        if (layout_.views[i].seat != seat) continue;
+        if (!layout_.views[i].monitor.empty()) left.push_back(layout_.views[i].monitor);
+        layout_.views.erase(layout_.views.begin() + i);
+        FixKvmAfterRemove(layout_, i);
+    }
+    multiseat::DisplayView v;
+    v.seat = seat;
+    v.monitor = monitorId;
+    v.seatMonitor = 0;
+    v.x = 1; v.y = 1; // placed last when the monitor is tiled
+    layout_.views.push_back(v);
+    for (const auto& m : left) RetileMonitor(m);
+    RetileMonitor(monitorId);
+    selectedView_ = -1;
+    LayoutChanged();
+}
+
 void App::RefreshMonitorsThrottled()
 {
     if (ImGui::GetTime() < nextMonitorRefresh_) return;
@@ -419,9 +483,31 @@ void App::DrawRoom()
             ImGui::SetCursorScreenPos(a);
             ImGui::PushID(m.gdiName.c_str());
             if (ImGui::InvisibleButton("mon", ImVec2(std::max(1.0f, b.x - a.x), std::max(1.0f, b.y - a.y)))) IdentifyMonitors(m.instanceId);
+            if (ImGui::BeginDragDropTarget()) {
+                if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("MS_SEAT_VIEW")) PlaceSeatOnMonitor(*(const int*)p->Data, id);
+                ImGui::EndDragDropTarget();
+            }
+            if (ImGui::BeginPopupContextItem("monmenu")) {
+                ImGui::TextDisabled("Display %d", m.number);
+                ImGui::Separator();
+                bool any = false;
+                for (int s = 1; s < seatCount_; ++s) {
+                    bool here = false;
+                    for (const auto& v : layout_.views) here |= v.seat == s && v.monitor == id;
+                    if (here) {
+                        any = true;
+                        if (ImGui::MenuItem(("Take " + seats_[s].name + " off this monitor").c_str())) RemoveSeatFromMonitor(s, id);
+                    } else if (ImGui::MenuItem(("Show " + seats_[s].name + " here").c_str())) PlaceSeatOnMonitor(s, id);
+                }
+                if (ImGui::MenuItem("Only the Desktop here", nullptr, false, any)) RemoveSeatFromMonitor(-1, id);
+                ImGui::Separator();
+                if (ImGui::MenuItem("Show its number")) IdentifyMonitors(m.instanceId);
+                ImGui::EndPopup();
+            }
             ImGui::PopID();
-            ImGui::SetItemTooltip("Display %d: %ld x %ld, %d Hz%s\nClick to show its number on the monitor.\n"
-                                  "Where each seat's screen goes: the Screens page.",
+            ImGui::SetItemTooltip("Display %d: %ld x %ld, %d Hz%s\nClick to show its number on the monitor. Drop a seat here to show it on this\n"
+                                  "monitor (seats on one monitor share it as a split screen); right-click to take seats off.\n"
+                                  "Exact sizes, extra monitors per seat and KVM: the Screens page.",
                                   m.number, m.rect.right - m.rect.left, m.rect.bottom - m.rect.top, m.refreshHz, m.primary ? " (main display)" : "");
         }
         y += bh * scale + fs * 0.6f;
@@ -447,8 +533,13 @@ void App::DrawRoom()
             openPasswordPopup_ = true;
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) hoveredSeat = s;
+        if (s > 0 && ImGui::BeginDragDropSource()) {
+            ImGui::SetDragDropPayload("MS_SEAT_VIEW", &s, sizeof(s));
+            ImGui::Text("Show %s on a monitor: drop it on one above", seats_[s].name.c_str());
+            ImGui::EndDragDropSource();
+        }
         DeviceDropTarget(s);
-        if (!draggingDevice) ImGui::SetItemTooltip("Drop a device here to give it to %s.\nThe card below has its account, sound and network.", seats_[s].name.c_str());
+        if (!draggingDevice) ImGui::SetItemTooltip("Drop a device here to give it to %s.\nDrag this seat onto a monitor to show it there.\nThe card below has its account, sound and network.", seats_[s].name.c_str());
         ImGui::PopID();
     }
 

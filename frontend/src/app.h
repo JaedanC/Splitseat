@@ -89,6 +89,11 @@ private:
     bool SeatPasswordOk(int seat) const;   // the service holds this seat account's password
     void DrawRoom();
     void RefreshMonitorsThrottled();
+    // Room: a seat dropped on a monitor. The monitor is split evenly between the seats on it (one:
+    // whole, two: side by side, three or four: 2x2), and the seat leaves the other monitors.
+    void PlaceSeatOnMonitor(int seat, const std::string& monitorId);
+    void RemoveSeatFromMonitor(int seat, const std::string& monitorId); // seat -1 = every seat
+    void RetileMonitor(const std::string& monitorId);
     void UpdatePairing();
     void RefreshSystem();
 
