@@ -51,7 +51,7 @@ std::string Fit(const std::string& s, float width)
 }
 
 // Small line drawing of a device kind, centred on c, about 'size' across.
-void Glyph(ImDrawList* dl, DeviceKind k, ImVec2 c, float size, ImU32 col)
+void GlyphImpl(ImDrawList* dl, DeviceKind k, ImVec2 c, float size, ImU32 col)
 {
     const float s = size * 0.5f, t = std::max(1.0f, size * 0.09f);
     switch (k) {
@@ -111,7 +111,7 @@ void PageGlyph(ImDrawList* dl, int page, ImVec2 c, float size, ImU32 col)
             dl->AddRectFilled(ImVec2(x, y), ImVec2(x + s * 0.9f, y + s * 0.9f), ImGui::GetColorU32(kSeatColors[i]), s * 0.15f);
         }
         break;
-    case 1: Glyph(dl, DeviceKind::Monitor, c, size, col); break;
+    case 1: GlyphImpl(dl, DeviceKind::Monitor, c, size, col); break;
     case 2: // Network: a globe
         dl->AddCircle(c, s * 0.85f, col, 16, t);
         dl->AddEllipse(c, ImVec2(s * 0.38f, s * 0.85f), col, 0, 16, t);
@@ -165,6 +165,17 @@ ImGuiID PageDockId(int page)
 }
 
 } // namespace
+
+void ui::DeviceGlyph(ImDrawList* dl, DeviceKind k, ImVec2 c, float size, ImU32 col) { GlyphImpl(dl, k, c, size, col); }
+
+void ui::DeviceGlyphHere(DeviceKind k, ImU32 col)
+{
+    const float h = ImGui::GetTextLineHeight();
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    GlyphImpl(ImGui::GetWindowDrawList(), k, ImVec2(p.x + h * 0.55f, p.y + h * 0.5f), h * 0.85f, col);
+    ImGui::Dummy(ImVec2(h * 1.1f, h));
+    ImGui::SameLine(0, ImGui::GetStyle().ItemSpacing.x * 0.5f);
+}
 
 // ============================================================== shell
 
@@ -314,6 +325,7 @@ void App::DrawSeatStatusLine()
         if (s == 0) { state = "this PC"; c = kGood; }
         else if (!seat.enabled) state = "switched off";
         else if (seat.account.empty()) { state = "needs an account"; c = kWarn; }
+        else if (!SeatPasswordOk(s)) { state = "needs its password"; c = kWarn; }
         else if (!on) state = "ready";
         else if (SeatSessionId(s) >= 0) { state = "signed in"; c = kGood; }
         else { state = "signing in..."; c = kWarn; }
@@ -731,7 +743,7 @@ void App::DrawRoom()
             int n = 0;
             for (const Chip& c : chips) n += c.kind == k && c.feed.owner == s;
             if (!n) continue;
-            Glyph(dl, k, ImVec2(gx + fs * 0.5f, a.y + fs * 3.1f), fs * 0.85f, Col(seat.color));
+            GlyphImpl(dl, k, ImVec2(gx + fs * 0.5f, a.y + fs * 3.1f), fs * 0.85f, Col(seat.color));
             char num[8];
             snprintf(num, sizeof(num), "%d", n);
             dl->AddText(ImVec2(gx + fs * 1.1f, a.y + fs * 2.55f), Col(kDim), num);
@@ -747,7 +759,7 @@ void App::DrawRoom()
         dl->AddRectFilled(c.a, c.b, Col(hot ? kPanelHi : kPanel), chipH * 0.5f);
         if (assigned) dl->AddRect(c.a, c.b, Col(sc, c.feed.inherited ? 0.6f : 1.0f), chipH * 0.5f, 0, hot ? 2.5f : 1.6f);
         else dl->AddRect(c.a, c.b, Col(kDim, 0.6f), chipH * 0.5f, 0, 1.0f);
-        Glyph(dl, c.kind, ImVec2(c.a.x + chipH * 0.6f, (c.a.y + c.b.y) * 0.5f), fs * 0.95f, Col(assigned ? sc : kDim));
+        GlyphImpl(dl, c.kind, ImVec2(c.a.x + chipH * 0.6f, (c.a.y + c.b.y) * 0.5f), fs * 0.95f, Col(assigned ? sc : kDim));
         std::string badge;
         if (c.reconnect) badge = "!";
         else if (c.player) badge = "P" + std::to_string(c.player);

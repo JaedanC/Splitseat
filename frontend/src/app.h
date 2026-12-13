@@ -129,6 +129,7 @@ private:
     void RelinkControllers();                                        // assigned controllers follow a new pairing slot
     // The controller's XInput player number from the service (1-4), 0 = none / not a controller.
     int ControllerPlayer(const std::string& instanceId) const;
+    DeviceKind GlyphKind(const std::string& instanceId) const; // which device glyph to draw (offline: from its record)
     void RememberDevice(const std::string& instanceId);
 
     // ---- network (app_network.cpp)

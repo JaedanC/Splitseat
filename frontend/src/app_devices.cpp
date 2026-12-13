@@ -377,6 +377,25 @@ void App::Relink(const std::string& oldId, const std::string& newId)
     if (selected_ == oldId) selected_ = newId;
 }
 
+DeviceKind App::GlyphKind(const std::string& instanceId) const
+{
+    const int idx = tree_.Find(instanceId);
+    if (idx >= 0) {
+        const DeviceNode& n = tree_.nodes[idx];
+        if (IsContainer(n.kind)) return DeviceKind::Hub;
+        if (auto it = functions_.find(idx); it != functions_.end()) return PrimaryKind(it->second);
+        if (audio::IsRenderEndpoint(n.instanceId)) return DeviceKind::Audio;
+        return DeviceKind::UsbDevice;
+    }
+    auto r = records_.find(instanceId); // not connected: what it was
+    const std::string kind = r != records_.end() ? r->second.kind : std::string();
+    if (kind.find("Keyboard") != std::string::npos) return DeviceKind::Keyboard;
+    if (kind.find("Mouse") != std::string::npos) return DeviceKind::Mouse;
+    if (kind.find("Gamepad") != std::string::npos) return DeviceKind::Gamepad;
+    if (kind.find("Audio") != std::string::npos) return DeviceKind::Audio;
+    return DeviceKind::UsbDevice;
+}
+
 int App::ControllerPlayer(const std::string& instanceId) const
 {
     if (!service_.Connected() || !service_.hasDriverReport) return 0;
@@ -500,14 +519,19 @@ void App::DrawPhysicalNode(int idx, int depth)
     if (container || hasKids) ImGui::SetNextItemOpen(true, deviceFilter_[0] ? ImGuiCond_Always : ImGuiCond_Once);
 
     char label[512];
-    if (container) {
-        const char* what = n.kind == DeviceKind::Controller ? "[CTL]" : "[HUB]";
-        snprintf(label, sizeof(label), "%s %s###%s", what, DisplayName(idx).c_str(), n.instanceId.c_str());
-    } else {
-        snprintf(label, sizeof(label), "%s %s###%s", KindIcon(PrimaryKind(functions_[idx])), DisplayName(idx).c_str(), n.instanceId.c_str());
-    }
+    snprintf(label, sizeof(label), "      %s###%s", DisplayName(idx).c_str(), n.instanceId.c_str()); // room for the glyph
+    const DeviceKind glyph = container ? DeviceKind::Hub : PrimaryKind(functions_[idx]);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
     if (container && !hasKids) ImGui::PushStyleColor(ImGuiCol_Text, kDim);
     const bool open = ImGui::TreeNodeEx(label, flags);
+    {
+        const float h = ImGui::GetTextLineHeight();
+        const Feed feed = EffectiveFeed(idx);
+        const ImVec4 gc = feed.owner >= 0 ? seats_[feed.owner].color : kDim;
+        DeviceGlyph(ImGui::GetWindowDrawList(), glyph,
+                    ImVec2(at.x + ImGui::GetTreeNodeToLabelSpacing() + h * 0.55f, at.y + ImGui::GetStyle().FramePadding.y + h * 0.5f),
+                    h * 0.85f, ImGui::GetColorU32(gc));
+    }
     if (container && !hasKids) ImGui::PopStyleColor();
     DeviceItemInteractions(idx);
 

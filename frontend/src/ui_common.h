@@ -38,6 +38,12 @@ inline const char* KindIcon(DeviceKind k)
     }
 }
 
+// Small line drawing of a device kind (keyboard, mouse, gamepad, headset, monitor, hub, plug),
+// centred on c, about 'size' across (app_room.cpp).
+void DeviceGlyph(ImDrawList* dl, DeviceKind k, ImVec2 c, float size, ImU32 col);
+// Draws the glyph at the cursor and moves the cursor past it (same line).
+void DeviceGlyphHere(DeviceKind k, ImU32 col);
+
 inline constexpr uint32_t KindBit(DeviceKind k) { return 1u << (int)k; }
 
 // What each sharing mode does, which devices it makes sense for, and whether

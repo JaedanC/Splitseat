@@ -494,6 +494,7 @@ void App::DrawSeats()
             ImGui::SetItemTooltip(owned ? "Unassign from this seat" : "Stop sharing this device with this seat");
             ImGui::SameLine();
             const int idx = tree_.Find(id);
+            DeviceGlyphHere(GlyphKind(id), ImGui::GetColorU32(idx < 0 ? kDim : seats_[f.owner].color));
             if (idx < 0) ImGui::PushStyleColor(ImGuiCol_Text, kDim);
             const std::string label = DeviceLabel(id) + (idx < 0 ? "  (not connected)" : "");
             if (ImGui::Selectable(label.c_str(), selected_ == id)) selected_ = id;
