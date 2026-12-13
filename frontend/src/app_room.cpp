@@ -535,7 +535,8 @@ void App::DrawRoom()
     std::vector<ImVec2> tileMin(seatCount_);
     int hoveredSeat = -1;
     const ImGuiPayload* dragging = ImGui::GetDragDropPayload();
-    const bool draggingDevice = dragging && dragging->IsDataType(kDevicePayload);
+    // (Data is null on the frame the drop is delivered.)
+    const bool draggingDevice = dragging && dragging->IsDataType(kDevicePayload) && dragging->Data && dragging->DataSize > 0;
     for (int s = 0; s < seatCount_; ++s) {
         tileMin[s] = ImVec2(tilesLeft + s * (tileW + tileGap), y);
         ImGui::SetCursorScreenPos(tileMin[s]);
