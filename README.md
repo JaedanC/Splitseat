@@ -56,8 +56,8 @@ start the app; Windows starts the service, and the service and the app start the
 ```
 
 The frontend edits a config document (`.mscfg`); **Service > Apply** makes it
-the service's active config. Agents report what their seat can reach;
-**Assigned vs Seen** compares that against the routing table.
+the service's active config. Agents report what their seat can reach (Advanced >
+Sessions).
 
 ## Running the stack in development
 
@@ -112,28 +112,39 @@ yet, so the frontend runs the probes itself.
 - **Device Tree**: two views of the live device tree.
   - *Physical devices* (default): one row per thing you can unplug, named by
     its USB product string, with what it provides (keyboard, mouse, audio...),
-    its seat and its port. Hubs nest under controllers. `*` marks devices with
-    no serial number: those are identified by their port. Bluetooth, onboard
+    its seat and its port, a green dot while it is in use, and a tag (recognised
+    by its serial number) or plug icon (recognised by its USB port). Hubs nest
+    under controllers. Bluetooth, onboard
     audio and displays have their own section; software devices (virtual
     audio cables, synthetic gamepads) are in a collapsed section.
   - *Full PnP tree*: the raw SetupDi tree for debugging.
 
-  Drag a device or a whole hub onto a seat, or right-click it. Everything
-  plugged into an assigned hub inherits its seat (shown as "via hub").
+  Drag a device or a whole hub onto a seat in **Drop onto a seat**, or
+  right-click it. Everything plugged into an assigned hub inherits its seat
+  (shown as "via hub").
   The tree refreshes by itself when devices are plugged in or removed.
-- **Seats**: per-seat cards for account/session, network, CPU affinity and
-  assigned devices. The **Desktop** is this PC's own desktop (whoever is signed in here, with
+- **Room** (the main page): a column per seat holding its devices' tiles, its account,
+  sound, network and CPU cores, and a **Not assigned** tray. Drag a tile onto a seat to give it
+  that seat, or into the tray to free it. A tile's border is its seat's colour; a green dot shows
+  it is in use; small icons show how it is recognised (tag: serial number, plug: USB port) and how
+  it is shared; **+** opens its parts (a sound device's outputs and microphone, a hub's devices),
+  each of which can be dragged to a seat of its own (the + gets a dot in that seat's colour).
+  Click a tile to see it work in the **Device** panel beside: the keys held on a keyboard, a
+  mouse's path and buttons, a controller's buttons and sticks, each sound output's and
+  microphone's level (with a test sound), plus its seat, how it is recognised and how it is
+  shared. A keyboard or mouse routed to a seat while Splitseat is on does not reach the app, so
+  its live view is empty then. The seats stepper (top left) sets how many seats there are (up to
+  7 besides the Desktop); the gear by the screens picture opens the Screens page; drag a seat's
+  name onto a monitor in the picture to show it there. The **Desktop** is this PC's own desktop (whoever is signed in here, with
   this window); **Seat 1-7** pick a Windows account (or create one) and store its password so
   Splitseat can sign them in. While Splitseat is on, **Ctrl+Alt+PageUp** hides or shows the seat
   screens (hidden: every keyboard and mouse types into the Desktop) and **Ctrl+Alt+PageDown**
   moves this PC's keyboard and mouse to the next signed-in seat and back; both can be changed
-  (Seats > Shortcuts). **Pair device** assigns the next device you press a key or
+  (Options > Shortcuts; the top bar's large buttons show both, and click through them too). **Pair device** assigns the next device you press a key or
   click on (Raw Input with `RIDEV_INPUTSINK`), climbing from the HID interface
   up to the physical USB device.
-- **Device Inspector**: properties, sharing mode, and the follow-device vs.
-  follow-port setting.
-- **Assigned vs Seen**: routing table vs. what reaches the seat. This
-  session's raw input stands in for one seat's agent; leaks show in red.
+- **Device Inspector** (Advanced): the Device panel with every property.
+- **Drop onto a seat** (Advanced): a drop target per seat for rows dragged from the device tree.
 - **Input Monitor**: live raw-input stream per physical device.
 - **Sessions**: WTS sessions (the future seats).
 - **Global Objects**: `\BaseNamedObjects` vs. this session's namespace
@@ -180,10 +191,9 @@ device are offered. A hub's mode applies to everything plugged into it.
 | Fan-out | microphone | One capture is copied to each seat's virtual mic. |
 | Passthrough | input, audio, USB | The owner gets the real device; other seats are blocked. For force feedback, vendor tools and anti-cheat. Moving it looks like an unplug. |
 
-Seat cards list **Owned devices** (with their mode and the other seats they
-feed) and **Shared with this seat** (devices owned elsewhere). Its `x` stops
-sharing with that seat only. The tree's Seat column shows the owner badge plus
-a coloured chip for each extra seat.
+A shared device's tile shows the sharing mode's icon and a coloured bar for each other seat it
+feeds; those seats' columns list it too. The tree's Seat column shows the owner badge plus a
+coloured chip for each extra seat.
 
 ### Seat networking
 

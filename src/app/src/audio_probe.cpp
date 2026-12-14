@@ -4,6 +4,7 @@
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <audioclient.h>
+#include <endpointvolume.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace audio {
@@ -208,6 +210,154 @@ std::string DefaultOutputName()
     }
     en->Release();
     return out;
+}
+
+bool IsCaptureEndpoint(const std::string& instanceId)
+{
+    return instanceId.rfind(std::string(kPrefix) + "{0.0.1.", 0) == 0;
+}
+
+// ------------------------------------------------------------------ levels
+
+namespace {
+
+struct Meter {
+    IMMDevice* device = nullptr;
+    IAudioMeterInformation* meter = nullptr;
+    IAudioClient* client = nullptr;          // a recording kept open so a microphone's meter moves
+    IAudioCaptureClient* capture = nullptr;
+    void Release()
+    {
+        if (client) client->Stop();
+        SafeRelease(capture);
+        SafeRelease(client);
+        SafeRelease(meter);
+        SafeRelease(device);
+    }
+};
+
+std::mutex g_levelMutex;
+std::vector<std::string> g_watch, g_listen; // upper-cased instance IDs
+std::unordered_map<std::string, float> g_levels;
+bool g_levelThread = false;
+
+void StartListening(Meter& m)
+{
+    if (m.client || !m.device) return;
+    if (FAILED(m.device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&m.client))) return;
+    WAVEFORMATEX* wf = nullptr;
+    if (SUCCEEDED(m.client->GetMixFormat(&wf)) &&
+        SUCCEEDED(m.client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10000000, 0, wf, nullptr)) &&
+        SUCCEEDED(m.client->GetService(IID_PPV_ARGS(&m.capture))))
+        m.client->Start();
+    else {
+        SafeRelease(m.capture);
+        SafeRelease(m.client);
+    }
+    if (wf) CoTaskMemFree(wf);
+}
+
+void Drain(Meter& m)
+{
+    if (!m.capture) return;
+    UINT32 frames = 0;
+    while (SUCCEEDED(m.capture->GetNextPacketSize(&frames)) && frames) {
+        BYTE* data = nullptr;
+        DWORD flags = 0;
+        if (FAILED(m.capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr))) break;
+        m.capture->ReleaseBuffer(frames);
+    }
+}
+
+void LevelThread()
+{
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::unordered_map<std::string, Meter> meters;
+    std::unordered_map<std::string, IMMDevice*> byId; // live endpoints, refreshed every few seconds
+    IMMDeviceEnumerator* en = nullptr;
+    CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en));
+    ULONGLONG nextScan = 0;
+    for (;;) {
+        std::vector<std::string> watch, listen;
+        {
+            std::lock_guard<std::mutex> lock(g_levelMutex);
+            watch = g_watch;
+            listen = g_listen;
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (en && now >= nextScan) {
+            nextScan = now + 3000;
+            for (auto& [id, d] : byId) d->Release();
+            byId.clear();
+            IMMDeviceCollection* list = nullptr;
+            if (SUCCEEDED(en->EnumAudioEndpoints(eAll, DEVICE_STATE_ACTIVE, &list))) {
+                UINT count = 0;
+                list->GetCount(&count);
+                for (UINT i = 0; i < count; ++i) {
+                    IMMDevice* d = nullptr;
+                    LPWSTR wid = nullptr;
+                    if (SUCCEEDED(list->Item(i, &d)) && SUCCEEDED(d->GetId(&wid))) {
+                        byId[ToUpper(Utf8(wid))] = d;
+                        d = nullptr;
+                    }
+                    if (wid) CoTaskMemFree(wid);
+                    SafeRelease(d);
+                }
+                list->Release();
+            }
+            // Endpoints that went away: their meters go too.
+            for (auto it = meters.begin(); it != meters.end();)
+                if (!byId.count(it->first.substr(strlen(kPrefix)))) { it->second.Release(); it = meters.erase(it); }
+                else ++it;
+        }
+        std::unordered_map<std::string, float> levels;
+        for (const std::string& id : watch) {
+            Meter& m = meters[id];
+            if (!m.meter) {
+                auto d = byId.find(id.substr(strlen(kPrefix)));
+                if (d == byId.end()) continue;
+                m.device = d->second;
+                m.device->AddRef();
+                if (FAILED(m.device->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr, (void**)&m.meter))) { m.Release(); continue; }
+            }
+            const bool wantListen = std::find(listen.begin(), listen.end(), id) != listen.end();
+            if (wantListen) { StartListening(m); Drain(m); }
+            else if (m.client) { m.client->Stop(); SafeRelease(m.capture); SafeRelease(m.client); }
+            float peak = 0;
+            if (SUCCEEDED(m.meter->GetPeakValue(&peak))) levels[id] = peak;
+        }
+        // Meters nobody watches any more.
+        for (auto it = meters.begin(); it != meters.end();)
+            if (std::find(watch.begin(), watch.end(), it->first) == watch.end()) { it->second.Release(); it = meters.erase(it); }
+            else ++it;
+        {
+            std::lock_guard<std::mutex> lock(g_levelMutex);
+            g_levels = std::move(levels);
+        }
+        Sleep(66);
+    }
+}
+
+} // namespace
+
+void WatchLevels(const std::vector<std::string>& endpoints, const std::vector<std::string>& listen)
+{
+    std::lock_guard<std::mutex> lock(g_levelMutex);
+    g_watch.clear();
+    for (auto& e : endpoints) g_watch.push_back(ToUpper(e));
+    g_listen.clear();
+    for (auto& e : listen) g_listen.push_back(ToUpper(e));
+    if (!g_levelThread) {
+        g_levelThread = true;
+        std::thread(LevelThread).detach();
+    }
+}
+
+float Level(const std::string& instanceId)
+{
+    std::lock_guard<std::mutex> lock(g_levelMutex);
+    auto it = g_levels.find(ToUpper(instanceId));
+    return it == g_levels.end() ? 0.0f : it->second;
 }
 
 } // namespace audio

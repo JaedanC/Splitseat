@@ -421,7 +421,7 @@ void App::DeviceDropTarget(int seat)
 {
     if (ImGui::BeginDragDropTarget()) {
         if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload(kDevicePayload))
-            Assign(std::string((const char*)p->Data), seat);
+            DropDevice(std::string((const char*)p->Data), seat);
         ImGui::EndDragDropTarget();
     }
 }
@@ -473,8 +473,12 @@ void App::DeviceItemInteractions(int idx)
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal) && ImGui::BeginTooltip()) {
         ImGui::Text("%s", DisplayName(idx).c_str());
-        ImGui::TextColored(kDim, "%s", n.instanceId.c_str());
-        if (!n.locationPath.empty()) ImGui::TextColored(kDim, "Location: %s", n.locationPath.c_str());
+        if (page_ == kPageAdvanced) { // the Room page keeps it short
+            ImGui::TextColored(kDim, "%s", n.instanceId.c_str());
+            if (!n.locationPath.empty()) ImGui::TextColored(kDim, "Location: %s", n.locationPath.c_str());
+        } else {
+            ImGui::TextColored(kDim, "Drag it onto a seat; click it to see it work; right-click for more.");
+        }
         if (!below.empty()) {
             ImGui::Separator();
             ImGui::Text("Assigning this gives the seat everything plugged into it:");
@@ -535,8 +539,16 @@ void App::DrawPhysicalNode(int idx, int depth)
     if (container && !hasKids) ImGui::PopStyleColor();
     DeviceItemInteractions(idx);
 
-    // Provides
+    // Provides, with a green dot while it is in use
     ImGui::TableNextColumn();
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float h = ImGui::GetTextLineHeight();
+        if (DeviceActive(idx)) ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + h * 0.35f, p.y + h * 0.5f), h * 0.28f, IM_COL32(61, 220, 132, 255));
+        ImGui::Dummy(ImVec2(h * 0.8f, h));
+        if (ImGui::IsItemHovered() && DeviceActive(idx)) ImGui::SetTooltip("In use now");
+        ImGui::SameLine(0, 2);
+    }
     if (container) {
         size_t count = 0;
         if (hasKids) for (int c : kids->second) if (!IsContainer(tree_.nodes[c].kind)) ++count;
@@ -561,14 +573,21 @@ void App::DrawPhysicalNode(int idx, int depth)
     // Port
     ImGui::TableNextColumn();
     const std::string port = PortText(idx);
-    if (!port.empty()) {
-        ImGui::TextUnformatted(port.c_str());
-        if (!container && StartsWith(n.instanceId, "USB\\VID_") && !n.hasSerial) {
-            ImGui::SameLine();
-            ImGui::TextColored(kWarn, "*");
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("No serial number: this device is identified by its port.\nMoving it to another port makes it look like a new device.");
-        }
+    if (!container && StartsWith(n.instanceId, "USB\\VID_")) {
+        // How it is recognised: by its serial number (a tag) or by its port (a plug).
+        const bool serial = UsesSerial(idx);
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float h = ImGui::GetTextLineHeight();
+        IdentityIcon(ImGui::GetWindowDrawList(), serial, ImVec2(p.x + h * 0.5f, p.y + h * 0.5f), h * 0.85f,
+                     ImGui::GetColorU32(serial || n.hasSerial ? kDim : kWarn));
+        ImGui::Dummy(ImVec2(h, h));
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", serial ? "Recognised by its serial number: it keeps its seat on any USB port."
+                                   : n.hasSerial ? "Recognised by its USB port (set in its panel): whatever is plugged in there gets its seat."
+                                                 : "No serial number: recognised by its port. Moving it to another port makes it look like a new device.");
+        ImGui::SameLine(0, 4);
     }
+    if (!port.empty()) ImGui::TextUnformatted(port.c_str());
 
     if (open && hasKids) {
         for (int c : kids->second) DrawPhysicalNode(c, depth + 1);
@@ -583,7 +602,7 @@ void App::DrawPhysicalView()
     ImGui::TableSetupColumn("Device", ImGuiTableColumnFlags_WidthStretch, 3.0f);
     ImGui::TableSetupColumn("Provides", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     ImGui::TableSetupColumn("Seat", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 5.5f);
-    ImGui::TableSetupColumn("Port", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 3.5f);
+    ImGui::TableSetupColumn("Port", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 4.6f);
     ImGui::TableSetupScrollFreeze(0, 1);
     ImGui::TableHeadersRow();
 

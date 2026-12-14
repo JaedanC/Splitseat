@@ -2,6 +2,7 @@
 // endpoint so you can hear which physical speaker/headset it is.
 #pragma once
 #include <string>
+#include <vector>
 
 namespace audio {
 
@@ -20,5 +21,15 @@ std::string LastError();
 // Windows' default playback device ("Speakers (Realtek(R) Audio)"), "" if none. One setting
 // for the whole PC: every seat that plays on this PC's devices shares it.
 std::string DefaultOutputName();
+
+// Microphones and other recording endpoints ("SWD\MMDEVAPI\{0.0.1.xxxxxxxx}.{guid}").
+bool IsCaptureEndpoint(const std::string& instanceId);
+
+// Sound levels: the peak (0..1) of each endpoint in 'endpoints', measured on a background thread
+// about 15 times a second; Level() returns the latest (0 for any other). A microphone's meter
+// only moves while something records from it, so 'listen' names recording endpoints to open a
+// (discarded) recording on; keep it to the one being inspected.
+void WatchLevels(const std::vector<std::string>& endpoints, const std::vector<std::string>& listen);
+float Level(const std::string& instanceId);
 
 } // namespace audio

@@ -5,11 +5,12 @@
 // page's windows. The other pages' dockspaces are kept alive but hidden, so their windows keep
 // their place (and their Draw functions keep running, hidden).
 //
-// Room: the monitors as Windows has them, each seat's screen area in its colour; a tile per
-// seat; and every keyboard, mouse, controller and sound device as a chip joined to its seat by
-// a line in that seat's colour. Drag a chip onto a seat (here or in the Seats cards below) to
-// assign it; right-click it for the rest.
+// Room: how many seats and how they are; the monitors as Windows has them, each seat's screen
+// area in its colour (the gear opens the Screens page); a column per seat holding its devices'
+// tiles (app_tiles.cpp), its account, sound and network; and a tray of devices no seat owns.
+// Drag a tile onto a seat to assign it; click it to see it work in the Device panel beside.
 #include "app.h"
+#include "rawinput.h"
 #include "ui_common.h"
 
 #include <imgui_internal.h> // DockBuilder
@@ -178,7 +179,7 @@ const char* const kPageHints[] = {
 ImGuiID PageDockId(int page)
 {
     char name[32];
-    snprintf(name, sizeof(name), "MultiseatPage%d", page);
+    snprintf(name, sizeof(name), "SplitseatPage%d", page); // (renamed with the Room's new layout: built afresh once)
     return ImHashStr(name);
 }
 
@@ -204,10 +205,10 @@ void App::BuildPageLayout(int page, ImGuiID id, ImVec2 size)
     ImGui::DockBuilderSetNodeSize(id, size);
     switch (page) {
     case kPageRoom: {
-        ImGuiID top, bottom;
-        ImGui::DockBuilderSplitNode(id, ImGuiDir_Down, 0.42f, &bottom, &top);
-        ImGui::DockBuilderDockWindow("Room", top);
-        ImGui::DockBuilderDockWindow("Seats", bottom);
+        ImGuiID room, device;
+        ImGui::DockBuilderSplitNode(id, ImGuiDir_Right, 0.26f, &device, &room);
+        ImGui::DockBuilderDockWindow("Room", room);
+        ImGui::DockBuilderDockWindow("Device", device);
         break;
     }
     case kPageScreens: ImGui::DockBuilderDockWindow("Displays", id); break;
@@ -221,7 +222,7 @@ void App::BuildPageLayout(int page, ImGuiID id, ImVec2 size)
         ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.30f, &leftBottom, &left);
         ImGui::DockBuilderDockWindow("Device Tree", left);
         ImGui::DockBuilderDockWindow("Device Inspector", leftBottom);
-        ImGui::DockBuilderDockWindow("Assigned vs Seen", center);
+        ImGui::DockBuilderDockWindow("Drop onto a seat", center);
         ImGui::DockBuilderDockWindow("Virtual Input", center);
         ImGui::DockBuilderDockWindow("Input Monitor", bottom);
         ImGui::DockBuilderDockWindow("Drivers", right);
@@ -250,20 +251,39 @@ void App::DrawShell()
     ImGui::Begin("##topbar", nullptr, fixed);
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
-    ImGui::SetCursorPosY((barH - fs * 2.2f) * 0.5f);
+    ImGui::SetCursorPosY((barH - fs * 2.6f) * 0.5f);
     DrawPowerSwitch();
-    ImGui::SameLine(0, fs);
-    ImGui::BeginGroup();
-    DrawSeatStatusLine();
     if (IsOn()) {
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(kDim, "Seat screens");
+        ImGui::SameLine(0, fs * 0.6f);
         DrawScreensSwitch();
+        ImGui::SameLine(0, fs * 0.6f);
         DrawFocusSwitch();
+        // Each seat as a dot at the right: its colour, ringed by how it is.
+        const float d = fs * 1.15f;
+        float x = ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - seatCount_ * d;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float y = ImGui::GetWindowPos().y + barH * 0.5f;
+        bool hover = false;
+        for (int s = 0; s < seatCount_; ++s) {
+            ImVec4 c;
+            SeatState(s, c);
+            const ImVec2 p(ImGui::GetWindowPos().x + x + d * 0.5f, y);
+            dl->AddCircleFilled(p, fs * 0.42f, Col(c));
+            dl->AddCircleFilled(p, fs * 0.3f, Col(seats_[s].color));
+            hover |= ImGui::IsMouseHoveringRect(ImVec2(p.x - d * 0.5f, p.y - d * 0.5f), ImVec2(p.x + d * 0.5f, p.y + d * 0.5f));
+            x += d;
+        }
+        if (hover && ImGui::BeginTooltip()) {
+            DrawSeatStatusLine();
+            ImGui::EndTooltip();
+        }
     } else {
+        ImGui::SameLine(0, fs);
+        ImGui::BeginGroup();
+        DrawSeatStatusLine();
         ImGui::TextColored(kDim, "Off: this PC works as normal.");
+        ImGui::EndGroup();
     }
-    ImGui::EndGroup();
     ImGui::End();
 
     // ---- sidebar
@@ -298,9 +318,9 @@ void App::DrawShell()
         ImGui::PushID(p);
         ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0, 0.5f));
         ImGui::PushStyleColor(ImGuiCol_Header, kPanelHi);
-        char label[64];
-        snprintf(label, sizeof(label), "        %s", kPageNames[p]);
-        if (ImGui::Selectable(label, page_ == p, 0, ImVec2(0, h))) { page_ = p; ImGui::MarkIniSettingsDirty(); }
+        if (ImGui::Selectable("##page", page_ == p, 0, ImVec2(0, h))) { page_ = p; ImGui::MarkIniSettingsDirty(); }
+        ImGui::GetWindowDrawList()->AddText(ImVec2(pos.x + fs * 2.6f, pos.y + (h - fs) * 0.5f),
+                                            Col(page_ == p ? ImVec4(1, 1, 1, 1) : ImVec4(0.85f, 0.86f, 0.88f, 1)), kPageNames[p]);
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
         ImGui::SetItemTooltip("%s", kPageHints[p]);
@@ -345,19 +365,11 @@ void App::DrawSeatStatusLine()
 {
     const float fs = ImGui::GetFontSize();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const bool on = IsOn();
     for (int s = 0; s < seatCount_; ++s) {
         if (s) ImGui::SameLine(0, fs);
         const Seat& seat = seats_[s];
-        std::string state;
-        ImVec4 c = kDim;
-        if (s == 0) { state = "this PC"; c = kGood; }
-        else if (!seat.enabled) state = "switched off";
-        else if (seat.account.empty()) { state = "needs an account"; c = kWarn; }
-        else if (!SeatPasswordOk(s)) { state = "needs its password"; c = kWarn; }
-        else if (!on) state = "ready";
-        else if (SeatSessionId(s) >= 0) { state = "signed in"; c = kGood; }
-        else { state = "signing in..."; c = kWarn; }
+        ImVec4 c;
+        const std::string state = SeatState(s, c);
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float h = ImGui::GetTextLineHeight();
         dl->AddCircleFilled(ImVec2(p.x + h * 0.35f, p.y + h * 0.55f), h * 0.3f, Col(seat.color));
@@ -469,355 +481,332 @@ void App::RefreshMonitorsThrottled()
     if (changed) monitors_ = std::move(mons);
 }
 
+float App::DrawRoomScreens(ImVec2 at, float maxW, float maxH)
+{
+    const float fs = ImGui::GetFontSize();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (monitors_.empty()) return 0;
+    RECT box = monitors_[0].rect;
+    for (const auto& m : monitors_) UnionRect(&box, &box, &m.rect);
+    const float bw = (float)(box.right - box.left), bh = (float)(box.bottom - box.top);
+    const float scale = std::min(maxW / bw, maxH / bh);
+    const float left = at.x + (maxW - bw * scale) * 0.5f;
+    const float gap = std::max(2.0f, fs * 0.2f);
+    for (const auto& m : monitors_) {
+        const ImVec2 a(left + (m.rect.left - box.left) * scale + gap, at.y + (m.rect.top - box.top) * scale + gap);
+        const ImVec2 b(left + (m.rect.right - box.left) * scale - gap, at.y + (m.rect.bottom - box.top) * scale - gap);
+        dl->AddRectFilled(a, b, Col(kScreen), fs * 0.3f);
+        // What the Desktop shows wherever no seat covers it.
+        dl->AddRectFilled(ImVec2(a.x + gap, a.y + gap), ImVec2(b.x - gap, b.y - gap), Col(seats_[0].color, 0.35f), fs * 0.2f);
+        const std::string id = ToUpper(m.instanceId.empty() ? m.gdiName : m.instanceId);
+        bool desktopLabel = true;
+        for (const auto& v : layout_.views) {
+            if (v.IsWindow() || v.monitor != id || v.seat < 0 || v.seat >= seatCount_) continue;
+            const float iw = b.x - a.x - gap * 2, ih = b.y - a.y - gap * 2;
+            const ImVec2 va(a.x + gap + v.x * iw, a.y + gap + v.y * ih), vb(va.x + v.w * iw, va.y + v.h * ih);
+            const bool part = v.focusOnly || v.kvmGroup != 0; // shown only some of the time
+            dl->AddRectFilled(ImVec2(va.x + 1, va.y + 1), ImVec2(vb.x - 1, vb.y - 1), Col(seats_[v.seat].color, part ? 0.45f : 0.9f), fs * 0.15f);
+            if (v.x < 0.05f && v.y < 0.05f) desktopLabel = false;
+            dl->PushClipRect(va, vb, true);
+            dl->AddText(ImVec2(va.x + fs * 0.35f, va.y + fs * 0.2f), IM_COL32_WHITE, seats_[v.seat].name.c_str());
+            if (part) dl->AddText(ImVec2(va.x + fs * 0.35f, va.y + fs * 1.2f), IM_COL32(255, 255, 255, 200), v.focusOnly ? "on focus" : "KVM");
+            dl->PopClipRect();
+        }
+        dl->PushClipRect(a, b, true);
+        if (desktopLabel) dl->AddText(ImVec2(a.x + fs * 0.4f, a.y + fs * 0.25f), IM_COL32(255, 255, 255, 170), seats_[0].name.c_str());
+        dl->PopClipRect();
+        char info[16];
+        snprintf(info, sizeof(info), "%d", m.number);
+        dl->AddText(ImVec2(b.x - ImGui::CalcTextSize(info).x - fs * 0.4f, b.y - fs * 1.3f), IM_COL32(255, 255, 255, 150), info);
+        ImGui::SetCursorScreenPos(a);
+        ImGui::PushID(m.gdiName.c_str());
+        if (ImGui::InvisibleButton("mon", ImVec2(std::max(1.0f, b.x - a.x), std::max(1.0f, b.y - a.y)))) IdentifyMonitors(m.instanceId);
+        if (ImGui::BeginDragDropTarget()) {
+            if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("MS_SEAT_VIEW")) PlaceSeatOnMonitor(*(const int*)p->Data, id);
+            ImGui::EndDragDropTarget();
+        }
+        if (ImGui::BeginPopupContextItem("monmenu")) {
+            ImGui::TextDisabled("Display %d", m.number);
+            ImGui::Separator();
+            bool any = false;
+            for (int s = 1; s < seatCount_; ++s) {
+                bool here = false;
+                for (const auto& v : layout_.views) here |= v.seat == s && v.monitor == id;
+                if (here) {
+                    any = true;
+                    if (ImGui::MenuItem(("Take " + seats_[s].name + " off this monitor").c_str())) RemoveSeatFromMonitor(s, id);
+                } else if (ImGui::MenuItem(("Show " + seats_[s].name + " here").c_str())) PlaceSeatOnMonitor(s, id);
+            }
+            if (ImGui::MenuItem("Only the Desktop here", nullptr, false, any)) RemoveSeatFromMonitor(-1, id);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Show its number")) IdentifyMonitors(m.instanceId);
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+        ImGui::SetItemTooltip("Display %d: %ld x %ld, %d Hz%s\nClick to show its number on the monitor. Drag a seat's name here to show it on this\n"
+                              "monitor (seats on one monitor share it as a split screen); right-click to take seats off.\n"
+                              "Exact sizes, extra monitors per seat and KVM: the Screens page (the gear).",
+                              m.number, m.rect.right - m.rect.left, m.rect.bottom - m.rect.top, m.refreshHz, m.primary ? " (main display)" : "");
+    }
+    return bh * scale;
+}
+
+std::string App::SeatState(int s, ImVec4& c) const
+{
+    const Seat& seat = seats_[s];
+    c = kDim;
+    if (s == 0) { c = kGood; return "this PC"; }
+    if (!seat.enabled) return "switched off";
+    if (seat.account.empty()) { c = kWarn; return "needs an account"; }
+    if (!SeatPasswordOk(s)) { c = kWarn; return "needs its password"; }
+    if (!IsOn()) return "ready";
+    if (SeatSessionId(s) >= 0) { c = kGood; return "signed in"; }
+    c = kWarn;
+    return "signing in...";
+}
+
+void App::DrawSeatColumn(int s, float width, const std::vector<RoomTile>& tiles)
+{
+    const float fs = ImGui::GetFontSize();
+    Seat& seat = seats_[s];
+    const ImGuiPayload* dragging = ImGui::GetDragDropPayload();
+    const bool draggingDevice = dragging && dragging->IsDataType(kDevicePayload);
+
+    ImGui::PushID(s);
+    ImGui::PushStyleColor(ImGuiCol_Border, seat.color);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kPanel);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, fs * 0.5f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.5f);
+    ImGui::BeginChild("seat", ImVec2(width, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor(2);
+    ImGui::PushTextWrapPos(0.0f);
+    const float inner = ImGui::GetContentRegionAvail().x;
+
+    // ---- its name (drag it onto a monitor) and state
+    {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float h = fs * 1.7f;
+        if (ImGui::InvisibleButton("head", ImVec2(inner, h)) && s > 0 && !seat.account.empty() && !SeatPasswordOk(s)) {
+            passwordSeat_ = s;
+            openPasswordPopup_ = true;
+        }
+        if (s > 0 && ImGui::BeginDragDropSource()) {
+            ImGui::SetDragDropPayload("MS_SEAT_VIEW", &s, sizeof(s));
+            ImGui::Text("Show %s on a monitor: drop it on one in the picture above", seat.name.c_str());
+            ImGui::EndDragDropSource();
+        }
+        if (s > 0) ImGui::SetItemTooltip("Drag %s onto a monitor in the picture above to show it there.", seat.name.c_str());
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->AddRectFilled(ImVec2(p.x, p.y + h * 0.5f - fs * 0.35f), ImVec2(p.x + fs * 0.7f, p.y + h * 0.5f + fs * 0.35f), Col(seat.color), fs * 0.15f);
+        ImVec4 sc;
+        const std::string state = SeatState(s, sc);
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.2f);
+        const float nameW = ImGui::CalcTextSize(seat.name.c_str()).x;
+        dl->AddText(ImVec2(p.x + fs * 1.1f, p.y + (h - ImGui::GetFontSize()) * 0.5f), IM_COL32_WHITE, seat.name.c_str());
+        ImGui::PopFont();
+        const float room = inner - fs * 1.1f - nameW * 1.0f - fs * 0.8f;
+        const std::string st = Fit(state, room);
+        dl->AddText(ImVec2(p.x + inner - ImGui::CalcTextSize(st.c_str()).x, p.y + (h - fs) * 0.5f), Col(sc), st.c_str());
+    }
+    if (s > 0) {
+        ImGui::Checkbox("Enabled", &seat.enabled);
+        DrawSeatAccount(seat, s);
+    } else {
+        ImGui::TextColored(kDim, "This PC's own desktop: whoever is signed in here. Splitseat never signs it in or out.");
+    }
+
+    // ---- its devices
+    int keyboards = 0, mice = 0;
+    for (const RoomTile& t : tiles) {
+        if (t.idx < 0) continue;
+        const Feed f = EffectiveFeed(t.idx);
+        if (!f.Feeds(s) || !functions_.count(t.idx)) continue;
+        keyboards += (functions_.at(t.idx) & KindBit(DeviceKind::Keyboard)) != 0;
+        mice += (functions_.at(t.idx) & KindBit(DeviceKind::Mouse)) != 0;
+    }
+    if (s > 0 && seat.enabled && (!keyboards || !mice))
+        ImGui::TextColored(kWarn, "%s", !keyboards && !mice ? "Needs a keyboard and a mouse" : !keyboards ? "Needs a keyboard" : "Needs a mouse");
+    ImGui::Spacing();
+    int shown = 0;
+    for (const RoomTile& t : tiles) {
+        if (t.seat != s) continue;
+        DrawDeviceTile(t, ImGui::GetContentRegionAvail().x);
+        ++shown;
+    }
+    // Devices of other seats that also feed this one (broadcast, KVM...).
+    for (const RoomTile& t : tiles) {
+        if (t.seat == s || t.seat < 0) continue;
+        const Feed f = t.idx >= 0 ? EffectiveFeed(t.idx) : FeedFor(t.id);
+        if (!f.Feeds(s)) continue;
+        ImGui::TextColored(seats_[f.owner].color, "+ %s (%s from %s)", DeviceLabel(t.id).c_str(), kModes[(int)f.mode].name, seats_[f.owner].name.c_str());
+    }
+    if (!shown) ImGui::TextColored(kDim, draggingDevice ? "Drop it here." : "Drag devices here, or use Pair device.");
+    if (ImGui::SmallButton(pairingSeat_ == s ? "Waiting for input... (click to cancel)" : "Pair device")) {
+        pairingSeat_ = (pairingSeat_ == s) ? -1 : s;
+        pairingStart_ = ImGui::GetTime();
+        pairingResult_.clear();
+        g_rawInput.pressPending = false;
+    }
+    ImGui::SetItemTooltip("Then press a key or click on the device you want for %s.", seat.name.c_str());
+
+    // ---- sound, network, CPU
+    ImGui::Spacing();
+    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+    if (ImGui::TreeNode("more", "Sound, network and more")) {
+        if (const int sess = SeatSessionId(s); sess >= 0) {
+            const SessionInfo* si = nullptr;
+            for (auto& x : sessions_) if ((int)x.id == sess) si = &x;
+            ImGui::TextColored(kDim, "Session %d%s%s", sess, si ? ", " : "", si ? si->state.c_str() : "");
+        }
+        DrawSeatSound(s);
+        DrawSeatAddress(seat, s, true);
+        const int cpuCount = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        if (ImGui::TreeNode("cpu", "CPU cores (%s)", seat.affinity ? "some" : "all")) {
+            for (int c = 0; c < std::min(cpuCount, 64); ++c) {
+                if (c % 8) ImGui::SameLine();
+                bool on = seat.affinity == 0 || (seat.affinity >> c) & 1;
+                char lbl[8];
+                snprintf(lbl, sizeof(lbl), "%d", c);
+                if (ImGui::Checkbox(lbl, &on)) {
+                    const uint64_t all = cpuCount >= 64 ? ~0ull : ((1ull << cpuCount) - 1);
+                    uint64_t m = seat.affinity ? seat.affinity : all;
+                    m = on ? (m | (1ull << c)) : (m & ~(1ull << c));
+                    seat.affinity = (m == all) ? 0 : m;
+                }
+            }
+            ImGui::TreePop();
+        }
+        ImGui::TreePop();
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::EndChild();
+    // The whole column takes a dropped device.
+    if (draggingDevice && ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()))
+        ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), Col(seat.color), fs * 0.5f, 0, 3.0f);
+    DeviceDropTarget(s);
+    ImGui::PopID();
+}
+
 void App::DrawRoom()
 {
     if (!ImGui::Begin("Room")) { ImGui::End(); return; }
     RefreshMonitorsThrottled();
     const float fs = ImGui::GetFontSize();
+    const float W = ImGui::GetContentRegionAvail().x;
+    const std::vector<RoomTile> tiles = CollectRoomTiles();
 
-    ImGui::TextColored(kDim, "Drag a device onto a seat to give it to that seat. Right-click a device for more; hover it for details.");
-    ImGui::BeginChild("canvas", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const float width = std::max(ImGui::GetContentRegionAvail().x, fs * 30);
-
-    // ---- the monitors, scaled to fit, as Windows lays them out
-    std::vector<ImVec2> seatAnchor(seatCount_, ImVec2(-1, -1)); // where each seat's line to its screen ends
-    float y = origin.y;
-    if (!monitors_.empty()) {
-        RECT box = monitors_[0].rect;
-        for (const auto& m : monitors_) UnionRect(&box, &box, &m.rect);
-        const float bw = (float)(box.right - box.left), bh = (float)(box.bottom - box.top);
-        const float maxH = fs * 9.5f;
-        const float scale = std::min((width * 0.8f) / bw, maxH / bh);
-        const float left = origin.x + (width - bw * scale) * 0.5f;
-        const float gap = std::max(2.0f, fs * 0.2f);
-        for (const auto& m : monitors_) {
-            const ImVec2 a(left + (m.rect.left - box.left) * scale + gap, y + (m.rect.top - box.top) * scale + gap);
-            const ImVec2 b(left + (m.rect.right - box.left) * scale - gap, y + (m.rect.bottom - box.top) * scale - gap);
-            dl->AddRectFilled(a, b, Col(kScreen), fs * 0.3f);
-            // What the Desktop shows wherever no seat covers it.
-            dl->AddRectFilled(ImVec2(a.x + gap, a.y + gap), ImVec2(b.x - gap, b.y - gap), Col(seats_[0].color, 0.35f), fs * 0.2f);
-            if (seatAnchor[0].x < 0 && m.primary) seatAnchor[0] = ImVec2((a.x + b.x) * 0.5f, b.y);
-            const std::string id = ToUpper(m.instanceId.empty() ? m.gdiName : m.instanceId);
-            bool desktopLabel = true;
-            for (const auto& v : layout_.views) {
-                if (v.IsWindow() || v.monitor != id || v.seat < 0 || v.seat >= seatCount_) continue;
-                const float iw = b.x - a.x - gap * 2, ih = b.y - a.y - gap * 2;
-                const ImVec2 va(a.x + gap + v.x * iw, a.y + gap + v.y * ih), vb(va.x + v.w * iw, va.y + v.h * ih);
-                const bool part = v.focusOnly || v.kvmGroup != 0; // shown only some of the time
-                dl->AddRectFilled(ImVec2(va.x + 1, va.y + 1), ImVec2(vb.x - 1, vb.y - 1), Col(seats_[v.seat].color, part ? 0.45f : 0.9f), fs * 0.15f);
-                if (v.x < 0.05f && v.y < 0.05f) desktopLabel = false;
-                dl->PushClipRect(va, vb, true);
-                dl->AddText(ImVec2(va.x + fs * 0.35f, va.y + fs * 0.2f), IM_COL32_WHITE, seats_[v.seat].name.c_str());
-                if (part) dl->AddText(ImVec2(va.x + fs * 0.35f, va.y + fs * 1.2f), IM_COL32(255, 255, 255, 200), v.focusOnly ? "on focus" : "KVM");
-                dl->PopClipRect();
-                if (seatAnchor[v.seat].x < 0) seatAnchor[v.seat] = ImVec2((va.x + vb.x) * 0.5f, b.y); // under it, at the monitor's edge
-            }
-            dl->PushClipRect(a, b, true);
-            if (desktopLabel) dl->AddText(ImVec2(a.x + fs * 0.4f, a.y + fs * 0.25f), IM_COL32(255, 255, 255, 170), seats_[0].name.c_str());
-            dl->PopClipRect();
-            // Number and size under it; click to show the number on the monitor itself.
-            char info[96];
-            snprintf(info, sizeof(info), "%d", m.number);
-            dl->AddText(ImVec2(b.x - ImGui::CalcTextSize(info).x - fs * 0.4f, b.y - fs * 1.3f), IM_COL32(255, 255, 255, 150), info);
-            ImGui::SetCursorScreenPos(a);
-            ImGui::PushID(m.gdiName.c_str());
-            if (ImGui::InvisibleButton("mon", ImVec2(std::max(1.0f, b.x - a.x), std::max(1.0f, b.y - a.y)))) IdentifyMonitors(m.instanceId);
-            if (ImGui::BeginDragDropTarget()) {
-                if (const ImGuiPayload* p = ImGui::AcceptDragDropPayload("MS_SEAT_VIEW")) PlaceSeatOnMonitor(*(const int*)p->Data, id);
-                ImGui::EndDragDropTarget();
-            }
-            if (ImGui::BeginPopupContextItem("monmenu")) {
-                ImGui::TextDisabled("Display %d", m.number);
-                ImGui::Separator();
-                bool any = false;
-                for (int s = 1; s < seatCount_; ++s) {
-                    bool here = false;
-                    for (const auto& v : layout_.views) here |= v.seat == s && v.monitor == id;
-                    if (here) {
-                        any = true;
-                        if (ImGui::MenuItem(("Take " + seats_[s].name + " off this monitor").c_str())) RemoveSeatFromMonitor(s, id);
-                    } else if (ImGui::MenuItem(("Show " + seats_[s].name + " here").c_str())) PlaceSeatOnMonitor(s, id);
-                }
-                if (ImGui::MenuItem("Only the Desktop here", nullptr, false, any)) RemoveSeatFromMonitor(-1, id);
-                ImGui::Separator();
-                if (ImGui::MenuItem("Show its number")) IdentifyMonitors(m.instanceId);
-                ImGui::EndPopup();
-            }
-            ImGui::PopID();
-            ImGui::SetItemTooltip("Display %d: %ld x %ld, %d Hz%s\nClick to show its number on the monitor. Drop a seat here to show it on this\n"
-                                  "monitor (seats on one monitor share it as a split screen); right-click to take seats off.\n"
-                                  "Exact sizes, extra monitors per seat and KVM: the Screens page.",
-                                  m.number, m.rect.right - m.rect.left, m.rect.bottom - m.rect.top, m.refreshHz, m.primary ? " (main display)" : "");
-        }
-        y += bh * scale + fs * 0.6f;
-    }
-    if (seatAnchor[0].x < 0 && !monitors_.empty()) seatAnchor[0] = ImVec2(origin.x + width * 0.5f, y - fs * 0.6f);
-
-    // ---- a tile per seat
-    y += fs * 1.8f; // room for the lines up to the screens
-    const float tileGap = fs * 0.8f;
-    const float tileW = std::min(fs * 15, (width - tileGap * (seatCount_ - 1)) / std::max(1, seatCount_));
-    const float tileH = fs * 4.2f;
-    const float tilesLeft = origin.x + (width - (tileW * seatCount_ + tileGap * (seatCount_ - 1))) * 0.5f;
-    std::vector<ImVec2> tileMin(seatCount_);
-    int hoveredSeat = -1;
-    // The dragged device, copied now: once a tile below accepts the drop, ImGui clears the
-    // payload's data for the rest of the frame (Data is null on the frame the drop is delivered).
-    const ImGuiPayload* dragging = ImGui::GetDragDropPayload();
-    const bool draggingDevice = dragging && dragging->IsDataType(kDevicePayload) && dragging->Data && dragging->DataSize > 0;
-    const std::string draggedId = draggingDevice ? std::string((const char*)dragging->Data) : std::string();
-    for (int s = 0; s < seatCount_; ++s) {
-        tileMin[s] = ImVec2(tilesLeft + s * (tileW + tileGap), y);
-        ImGui::SetCursorScreenPos(tileMin[s]);
-        ImGui::PushID(s);
-        if (ImGui::InvisibleButton("tile", ImVec2(tileW, tileH)) && s > 0 && !seats_[s].account.empty() && !SeatPasswordOk(s)) {
-            passwordSeat_ = s;
-            openPasswordPopup_ = true;
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) hoveredSeat = s;
-        if (s > 0 && ImGui::BeginDragDropSource()) {
-            ImGui::SetDragDropPayload("MS_SEAT_VIEW", &s, sizeof(s));
-            ImGui::Text("Show %s on a monitor: drop it on one above", seats_[s].name.c_str());
-            ImGui::EndDragDropSource();
-        }
-        DeviceDropTarget(s);
-        if (!draggingDevice) ImGui::SetItemTooltip("Drop a device here to give it to %s.\nDrag this seat onto a monitor to show it there.\nThe card below has its account, sound and network.", seats_[s].name.c_str());
-        ImGui::PopID();
-    }
-
-    // ---- the devices, grouped by kind
-    struct Chip {
-        int idx = -1;            // tree node, -1 = not connected
-        std::string id, name;
-        DeviceKind kind = DeviceKind::Other;
-        Feed feed;
-        int player = 0;
-        bool reconnect = false;
-        ImVec2 a, b;
-    };
-    std::vector<Chip> chips;
-    auto addConnected = [&](int idx, DeviceKind kind) {
-        Chip c;
-        c.idx = idx;
-        c.id = tree_.nodes[idx].instanceId;
-        c.name = DisplayName(idx);
-        c.kind = kind;
-        c.feed = EffectiveFeed(idx);
-        if (service_.Connected() && service_.hasDriverReport)
-            for (const auto& g : service_.driverReport.gamepads)
-                if (g.instanceId == c.id) { c.player = g.player; c.reconnect = g.needsReconnect; }
-        chips.push_back(std::move(c));
-    };
-    for (const auto& [idx, f] : functions_) {
-        const std::string& id = tree_.nodes[idx].instanceId;
-        const bool direct = assigned_.count(id) > 0;
-        if (std::find(virtualPhysical_.begin(), virtualPhysical_.end(), idx) != virtualPhysical_.end() && !direct) continue;
-        const DeviceKind k = MainKind(f);
-        if (k == DeviceKind::Monitor) continue;                         // in the picture above
-        if ((k == DeviceKind::Hid || k == DeviceKind::UsbDevice) && !direct) continue; // vendor and storage devices: when assigned
-        // A sound device with several outputs (a graphics card: one per monitor) shows each output,
-        // so each can go to its own seat.
-        if (k == DeviceKind::Audio) {
-            const std::vector<int> outs = RenderEndpoints(idx);
-            if (outs.size() > 1) {
-                for (int e : outs) addConnected(e, DeviceKind::Audio);
-                continue;
-            }
-        }
-        addConnected(idx, k);
-    }
-    for (const auto& [id, seat] : assigned_) { // assigned hubs, and devices not connected now
-        const int idx = tree_.Find(id);
-        if (idx >= 0) {
-            const bool listed = std::any_of(chips.begin(), chips.end(), [&](const Chip& c) { return c.idx == idx; });
-            if (!functions_.count(idx) && !listed) addConnected(idx, IsHubKind(tree_.nodes[idx].kind) ? DeviceKind::Hub : DeviceKind::UsbDevice);
-            continue;
-        }
-        Chip c;
-        c.id = id;
-        c.name = DeviceLabel(id);
-        auto r = records_.find(id);
-        const std::string kind = r != records_.end() ? r->second.kind : std::string();
-        c.kind = kind.find("Keyboard") != std::string::npos ? DeviceKind::Keyboard : kind.find("Mouse") != std::string::npos ? DeviceKind::Mouse
-               : kind.find("Gamepad") != std::string::npos ? DeviceKind::Gamepad : kind.find("Audio") != std::string::npos ? DeviceKind::Audio
-               : DeviceKind::UsbDevice;
-        c.feed = FeedFor(id);
-        chips.push_back(std::move(c));
-    }
-    struct Group { const char* name; DeviceKind kinds[3]; };
-    static const Group kGroups[] = {
-        { "Keyboards", { DeviceKind::Keyboard, DeviceKind::Keyboard, DeviceKind::Keyboard } },
-        { "Mice", { DeviceKind::Mouse, DeviceKind::Mouse, DeviceKind::Mouse } },
-        { "Controllers", { DeviceKind::Gamepad, DeviceKind::Gamepad, DeviceKind::Gamepad } },
-        { "Sound", { DeviceKind::Audio, DeviceKind::Audio, DeviceKind::Audio } },
-        { "Hubs and other", { DeviceKind::Hub, DeviceKind::UsbDevice, DeviceKind::Hid } },
-    };
-    auto inGroup = [](const Group& g, DeviceKind k) { return k == g.kinds[0] || k == g.kinds[1] || k == g.kinds[2]; };
-
-    // While dragging an assigned device: a strip under the tiles to unassign it.
-    if (draggingDevice && assigned_.count(draggedId)) {
-        const ImVec2 a(origin.x + LabelWidth(fs), y + tileH + fs * 0.6f), b(origin.x + width, y + tileH + fs * 2.4f);
-        ImGui::SetCursorScreenPos(a);
-        ImGui::InvisibleButton("unassign", ImVec2(b.x - a.x, b.y - a.y));
-        const bool over = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
-        DeviceDropTarget(-1);
-        dl->AddRectFilled(a, b, Col(over ? kPanelHi : kPanel), fs * 0.4f);
-        dl->AddRect(a, b, Col(kDim, over ? 1.0f : 0.5f), fs * 0.4f, 0, over ? 2.0f : 1.0f);
-        const char* t = "Drop here to unassign it: every seat can use it again";
-        dl->AddText(ImVec2((a.x + b.x - ImGui::CalcTextSize(t).x) * 0.5f, a.y + (b.y - a.y - fs) * 0.5f), Col(kDim), t);
-    }
-    y += tileH + fs * 3.0f; // room for the lines down to the devices
-    const float labelW = LabelWidth(fs), chipH = fs * 2.0f, chipGap = fs * 0.5f;
-    const float chipW = fs * 13.5f;
-    const float rowLeft = origin.x + labelW, rowRight = origin.x + width;
-    int hoveredChip = -1;
-    for (const Group& g : kGroups) {
-        std::vector<int> members;
-        for (int i = 0; i < (int)chips.size(); ++i)
-            if (inGroup(g, chips[i].kind)) members.push_back(i);
-        if (members.empty()) continue;
-        // Assigned ones first, by seat, then the rest by name.
-        std::sort(members.begin(), members.end(), [&](int a, int b) {
-            const int sa = chips[a].feed.owner < 0 ? 99 : chips[a].feed.owner, sb = chips[b].feed.owner < 0 ? 99 : chips[b].feed.owner;
-            return sa != sb ? sa < sb : chips[a].name < chips[b].name;
-        });
-        dl->AddText(ImVec2(origin.x, y + (chipH - fs) * 0.5f), Col(kDim), g.name);
-        float x = rowLeft;
-        for (int i : members) {
-            if (x + chipW > rowRight && x > rowLeft) { x = rowLeft; y += chipH + chipGap; }
-            Chip& c = chips[i];
-            c.a = ImVec2(x, y);
-            c.b = ImVec2(x + chipW, y + chipH);
-            ImGui::SetCursorScreenPos(c.a);
-            ImGui::PushID(c.id.c_str());
-            ImGui::InvisibleButton("chip", ImVec2(chipW, chipH));
-            if (ImGui::IsItemHovered()) hoveredChip = i;
-            if (c.idx >= 0) DeviceItemInteractions(c.idx);
-            else {
-                if (ImGui::BeginDragDropSource()) {
-                    ImGui::SetDragDropPayload(kDevicePayload, c.id.c_str(), c.id.size() + 1);
-                    ImGui::Text("Assign: %s", c.name.c_str());
-                    ImGui::EndDragDropSource();
-                }
-                ImGui::SetItemTooltip("%s\nNot connected now. It keeps its seat and goes back to it when plugged in.", c.name.c_str());
-                if (ImGui::BeginPopupContextItem()) {
-                    for (int s = 0; s < seatCount_; ++s)
-                        if (ImGui::MenuItem(("Assign to " + seats_[s].name).c_str())) Assign(c.id, s);
-                    if (ImGui::MenuItem("Unassign")) Assign(c.id, -1);
-                    ImGui::EndPopup();
-                }
-            }
-            ImGui::PopID();
-            x += chipW + chipGap;
-        }
-        y += chipH + fs * 0.9f;
-    }
-    if (chips.empty()) {
-        dl->AddText(ImVec2(origin.x, y), Col(kDim), "No keyboards, mice, controllers or sound devices found.");
-        y += fs * 1.5f;
-    }
-
-    // ---- draw: lines first, then tiles and chips over them
-    const int focusSeat = hoveredSeat >= 0 ? hoveredSeat : hoveredChip >= 0 ? chips[hoveredChip].feed.owner : -1;
-    auto tileTop = [&](int s) { return ImVec2(tileMin[s].x + tileW * 0.5f, tileMin[s].y); };
-    for (int s = 0; s < seatCount_; ++s) // seat -> its screen
-        if (seatAnchor[s].x >= 0) {
-            const float a = focusSeat < 0 || focusSeat == s ? 0.7f : 0.15f;
-            Wire(dl, tileTop(s), seatAnchor[s], Col(seats_[s].color, a), std::max(1.5f, fs * 0.1f), false);
-        }
-    // Device -> seat, spread along the bottom of the tile.
-    std::vector<int> perSeat(seatCount_, 0), placed(seatCount_, 0);
-    for (const Chip& c : chips)
-        for (int s = 0; s < seatCount_; ++s) if (c.feed.Feeds(s)) ++perSeat[s];
-    for (int i = 0; i < (int)chips.size(); ++i) {
-        const Chip& c = chips[i];
-        for (int s = 0; s < seatCount_; ++s) {
-            if (!c.feed.Feeds(s)) continue;
-            const float k = (float)(++placed[s]) / (perSeat[s] + 1);
-            const ImVec2 end(tileMin[s].x + tileW * (0.15f + 0.7f * k), tileMin[s].y + tileH);
-            const ImVec2 start((c.a.x + c.b.x) * 0.5f, c.a.y);
-            const bool hot = hoveredChip == i || (focusSeat == s && hoveredChip < 0);
-            const float alpha = focusSeat < 0 ? 0.75f : hot ? 1.0f : 0.12f;
-            const bool owned = c.feed.owner == s;
-            Wire(dl, start, end, Col(seats_[s].color, alpha), (hot ? 2.6f : 1.6f) * std::max(1.0f, fs / 17.0f), !owned || c.feed.inherited || c.idx < 0);
-        }
-    }
-    for (int s = 0; s < seatCount_; ++s) {
-        const Seat& seat = seats_[s];
-        const ImVec2 a = tileMin[s], b(a.x + tileW, a.y + tileH);
-        const bool drop = draggingDevice && hoveredSeat == s;
-        dl->AddRectFilled(a, b, Col(drop ? Mix(kPanelHi, seat.color, 0.35f) : hoveredSeat == s ? kPanelHi : kPanel), fs * 0.4f);
-        dl->AddRect(a, b, Col(seat.color, drop || hoveredSeat == s ? 1.0f : 0.55f), fs * 0.4f, 0, drop ? 2.5f : 1.5f);
-        dl->AddRectFilled(a, ImVec2(a.x + fs * 0.35f, b.y), Col(seat.color), fs * 0.4f, ImDrawFlags_RoundCornersLeft);
-        const float tx = a.x + fs * 0.8f;
-        dl->AddText(ImVec2(tx, a.y + fs * 0.35f), IM_COL32_WHITE, Fit(seat.name, tileW - fs * 1.2f).c_str());
-        // What it still needs before it can start, else its account.
-        int keyboards = 0, mice = 0;
-        for (const Chip& c : chips) {
-            keyboards += c.kind == DeviceKind::Keyboard && c.feed.Feeds(s);
-            mice += c.kind == DeviceKind::Mouse && c.feed.Feeds(s);
-        }
-        std::string who = s == 0 ? "This PC's own desktop" : "Account: " + seat.account;
-        bool todo = true;
-        if (s > 0 && !seat.enabled) { who = "Switched off"; todo = false; }
-        else if (s > 0 && seat.account.empty()) who = "Choose an account (card below)";
-        else if (s > 0 && !SeatPasswordOk(s)) who = "Click to set its password";
-        else if (s > 0 && !keyboards && !mice) who = "Needs a keyboard and mouse";
-        else if (s > 0 && !keyboards) who = "Needs a keyboard";
-        else if (s > 0 && !mice) who = "Needs a mouse";
-        else todo = false;
-        dl->AddText(ImVec2(tx, a.y + fs * 1.5f), Col(todo ? kWarn : kDim), Fit(who, tileW - fs * 1.2f).c_str());
-        // How many of each kind it has.
-        float gx = tx;
-        for (DeviceKind k : { DeviceKind::Keyboard, DeviceKind::Mouse, DeviceKind::Gamepad, DeviceKind::Audio }) {
-            int n = 0;
-            for (const Chip& c : chips) n += c.kind == k && c.feed.owner == s;
-            if (!n) continue;
-            GlyphImpl(dl, k, ImVec2(gx + fs * 0.5f, a.y + fs * 3.1f), fs * 0.85f, Col(seat.color));
-            char num[8];
-            snprintf(num, sizeof(num), "%d", n);
-            dl->AddText(ImVec2(gx + fs * 1.1f, a.y + fs * 2.55f), Col(kDim), num);
-            gx += fs * 2.1f;
-        }
-        if (gx == tx) dl->AddText(ImVec2(tx, a.y + fs * 2.55f), Col(kDim), drop ? "Drop to assign" : "No devices yet");
-    }
-    for (int i = 0; i < (int)chips.size(); ++i) {
-        const Chip& c = chips[i];
-        const bool assigned = c.feed.owner >= 0;
-        const ImVec4 sc = assigned ? seats_[c.feed.owner].color : kDim;
-        const bool hot = hoveredChip == i || selected_ == c.id;
-        dl->AddRectFilled(c.a, c.b, Col(hot ? kPanelHi : kPanel), chipH * 0.5f);
-        if (assigned) dl->AddRect(c.a, c.b, Col(sc, c.feed.inherited ? 0.6f : 1.0f), chipH * 0.5f, 0, hot ? 2.5f : 1.6f);
-        else dl->AddRect(c.a, c.b, Col(kDim, 0.6f), chipH * 0.5f, 0, 1.0f);
-        GlyphImpl(dl, c.kind, ImVec2(c.a.x + chipH * 0.6f, (c.a.y + c.b.y) * 0.5f), fs * 0.95f, Col(assigned ? sc : kDim));
-        std::string badge;
-        if (c.reconnect) badge = "!";
-        else if (c.player) badge = "P" + std::to_string(c.player);
-        const float badgeW = badge.empty() ? 0 : ImGui::CalcTextSize(badge.c_str()).x + fs * 0.6f;
-        const float tx = c.a.x + chipH * 1.15f;
-        const std::string name = Fit(c.name, c.b.x - tx - badgeW - chipH * 0.4f);
-        dl->AddText(ImVec2(tx, c.a.y + (chipH - fs) * 0.5f), Col(c.idx < 0 ? kDim : ImVec4(1, 1, 1, 1)), name.c_str());
-        if (!badge.empty()) {
-            const ImVec2 bp(c.b.x - badgeW - chipH * 0.3f, c.a.y + (chipH - fs) * 0.5f);
-            dl->AddRectFilled(ImVec2(bp.x, bp.y - 1), ImVec2(bp.x + badgeW, bp.y + fs + 1), Col(c.reconnect ? kWarn : sc, 0.3f), fs * 0.3f);
-            dl->AddText(ImVec2(bp.x + fs * 0.3f, bp.y), Col(c.reconnect ? kWarn : ImVec4(1, 1, 1, 1)), badge.c_str());
-        }
-    }
-    // Extra notes on the hovered chip (DeviceItemInteractions shows the device's own tooltip).
-    if (hoveredChip >= 0 && !draggingDevice) {
-        const Chip& c = chips[hoveredChip];
-        if (c.reconnect && ImGui::BeginTooltip()) {
-            ImGui::TextColored(kWarn, "Switch this controller off and on");
-            ImGui::TextUnformatted("It was already connected when Splitseat turned on, so it still reaches every seat.\n"
-                                   "Hold its Xbox button until it turns off, then press it again.");
-            ImGui::EndTooltip();
-        }
-    }
-
-    ImGui::SetCursorScreenPos(ImVec2(origin.x, y));
-    ImGui::Dummy(ImVec2(width, fs));
+    // ---- top: how many seats and how they are, and the monitors (gear: the Screens page)
+    const ImVec2 top = ImGui::GetCursorScreenPos();
+    const float picW = std::min(W * 0.4f, fs * 22), picH = fs * 7.0f;
+    const float leftW = W - picW - fs;
+    ImGui::BeginGroup();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, kPanel);
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, fs * 0.5f);
+    ImGui::BeginChild("count", ImVec2(0, 0), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(kDim, "Seats");
+    ImGui::SameLine();
+    const float bh = ImGui::GetFrameHeight() * 1.15f;
+    ImGui::BeginDisabled(seatCount_ <= 1);
+    if (ImGui::Button("-", ImVec2(bh, bh))) --seatCount_;
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("One seat fewer (its settings are kept)");
+    ImGui::SameLine();
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
+    ImGui::Text("%d", seatCount_ - 1);
+    ImGui::PopFont();
+    ImGui::SetItemTooltip("Seats besides the Desktop (this PC's own desktop, always there). Each seat is a session\n"
+                          "of its own with its own Windows account, shown on the monitors. Up to %d.", multiseat::kMaxSeats - 1);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(seatCount_ >= multiseat::kMaxSeats);
+    if (ImGui::Button("+", ImVec2(bh, bh))) ++seatCount_;
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("One seat more");
     ImGui::EndChild();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    ImGui::SameLine(0, fs);
+    ImGui::BeginGroup();
+    ImGui::Dummy(ImVec2(0, fs * 0.2f));
+    DrawSeatStatusLine();
+    ImGui::EndGroup();
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + leftW);
+    ImGui::TextColored(kDim, "Drag a device onto a seat to give it to that seat, or into Not assigned below to free it. "
+                             "Click a device to see it work. Drag a seat's name onto a monitor to show it there.");
+    ImGui::PopTextWrapPos();
+    if (pairingSeat_ >= 0) {
+        ImGui::TextColored(seats_[pairingSeat_].color, "Pairing %s:", seats_[pairingSeat_].name.c_str());
+        ImGui::SameLine();
+        ImGui::TextUnformatted("press a key or click on the device you want for it.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel")) pairingSeat_ = -1;
+    } else if (!pairingResult_.empty()) {
+        ImGui::TextColored(kGood, "Paired: %s", pairingResult_.c_str());
+    }
+    ImGui::EndGroup();
+    const float leftBottom = ImGui::GetItemRectMax().y;
+
+    const float picX = top.x + W - picW;
+    const float ph = DrawRoomScreens(ImVec2(picX, top.y), picW - fs * 2.2f, picH);
+    ImGui::SetCursorScreenPos(ImVec2(top.x + W - fs * 1.9f, top.y));
+    if (ImGui::Button("##gear", ImVec2(fs * 1.9f, fs * 1.9f))) page_ = kPageScreens;
+    {
+        const ImVec2 g0 = ImGui::GetItemRectMin(), g1 = ImGui::GetItemRectMax();
+        const ImVec2 c((g0.x + g1.x) * 0.5f, (g0.y + g1.y) * 0.5f);
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float r = fs * 0.45f;
+        for (int i = 0; i < 8; ++i) { // a gear: teeth around a ring
+            const float a = i * 3.14159f / 4;
+            dl->AddLine(ImVec2(c.x + std::cos(a) * r, c.y + std::sin(a) * r), ImVec2(c.x + std::cos(a) * r * 1.45f, c.y + std::sin(a) * r * 1.45f),
+                        IM_COL32_WHITE, std::max(1.5f, fs * 0.16f));
+        }
+        dl->AddCircle(c, r, IM_COL32_WHITE, 16, std::max(1.5f, fs * 0.14f));
+        dl->AddCircleFilled(c, r * 0.35f, IM_COL32_WHITE);
+    }
+    ImGui::SetItemTooltip("Screens: where each seat's screen goes, its resolution and refresh rate");
+    ImGui::SetCursorScreenPos(ImVec2(top.x, std::max(leftBottom, top.y + std::max(ph, fs * 1.9f)) + fs * 0.6f));
+
+    // ---- a column per seat; more seats than fit wrap into rows
+    const float gap = fs * 0.7f;
+    const int perRow = std::clamp((int)((W + gap) / (fs * 15 + gap)), 1, std::max(1, seatCount_));
+    const float colW = (W - gap * (perRow - 1)) / perRow;
+    for (int s = 0; s < seatCount_; ++s) {
+        if (s % perRow) ImGui::SameLine(0, gap);
+        DrawSeatColumn(s, colW, tiles);
+    }
+
+    // ---- not assigned
+    ImGui::Dummy(ImVec2(0, fs * 0.3f));
+    const ImGuiPayload* dragging = ImGui::GetDragDropPayload();
+    const bool draggingDevice = dragging && dragging->IsDataType(kDevicePayload);
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(kDim.x, kDim.y, kDim.z, 0.6f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.10f, 0.105f, 0.12f, 1));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, fs * 0.5f);
+    ImGui::BeginChild("tray", ImVec2(W, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor(2);
+    ImGui::TextUnformatted("Not assigned");
+    ImGui::SameLine();
+    ImGui::TextColored(kDim, "Every seat can use these (keyboards and mice type into the Desktop). Drop a device here to free it.");
+    const float tw = ImGui::GetContentRegionAvail().x;
+    const int perLine = std::max(1, (int)((tw + gap) / (fs * 14 + gap)));
+    const float tileW = (tw - gap * (perLine - 1)) / perLine;
+    int n = 0;
+    for (const RoomTile& t : tiles) {
+        if (t.seat >= 0) continue;
+        if (n++ % perLine) ImGui::SameLine(0, gap); // a row is as tall as its tallest tile
+        ImGui::BeginGroup();
+        DrawDeviceTile(t, tileW);
+        ImGui::EndGroup();
+    }
+    if (!n) ImGui::TextColored(kDim, "Nothing: every keyboard, mouse, controller and sound device belongs to a seat.");
+    ImGui::EndChild();
+    if (draggingDevice && ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()))
+        ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), Col(ImVec4(1, 1, 1, 0.8f)), fs * 0.5f, 0, 3.0f);
+    DeviceDropTarget(-1);
+
+    DrawAccountPopups();
+    DrawNewAddressPopup();
     ImGui::End();
 }

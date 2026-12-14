@@ -58,6 +58,7 @@ void App::Frame()
         if (d != dirty_) { dirty_ = d; UpdateTitle(); }
     }
     UpdatePairing();
+    UpdateActivity(now);
 
     DrawMenuBar();
     DrawShell();
@@ -72,14 +73,14 @@ void App::Frame()
     // Only the page shown submits its windows: the others stay docked in their pages' hidden
     // dockspaces (a window submitted into a dockspace that was never shown would float).
     switch (page_) {
-    case kPageRoom: DrawRoom(); DrawSeats(); break;
+    case kPageRoom: DrawRoom(); DrawDeviceWindow(); break;
     case kPageScreens: DrawDisplays(); break;
     case kPageNetwork: DrawNetwork(); break;
     case kPageApps: DrawApplications(); break;
     default:
         DrawDeviceTree();
         DrawInspector();
-        DrawAssignedVsSeen();
+        DrawSeatDropTargets();
         DrawVirtualInput();
         DrawInputMonitor();
         DrawDrivers();
@@ -145,20 +146,15 @@ void App::DrawMenuBar()
         ImGui::MenuItem("ImGui demo", nullptr, &showDemo_);
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Seats")) {
-        int extra = seatCount_ - 1;
-        ImGui::SetNextItemWidth(120);
-        if (ImGui::SliderInt("Seats besides the Desktop", &extra, 0, multiseat::kMaxSeats - 1)) seatCount_ = extra + 1;
-        ImGui::SetItemTooltip("The Desktop is this PC's own desktop (it is always there). Seats are extra sessions,\n"
-                              "each with its own Windows account, shown on the monitors.");
+    if (ImGui::BeginMenu("Options")) {
         if (ImGui::MenuItem("Shortcuts...")) openShortcuts_ = true;
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
+        ImGui::SliderInt("Seat sound delay", &audioLatencyMs_, 60, 1000, "%d ms", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SetItemTooltip("The most sound Splitseat keeps queued for a seat's output; anything later is skipped, so the\n"
+                              "seat's sound stays this close to live. Windows sends a seat's sound in blocks of about 186 ms,\n"
+                              "so below about 200 ms it turns choppy. Lower = less lag (games), higher = smoother.");
+        ImGui::Separator();
         if (ImGui::MenuItem("Clear all assignments")) { assigned_.clear(); records_.clear(); }
-        ImGui::EndMenu();
-    }
-    if (ImGui::BeginMenu("Go")) {
-        static const char* kNames[] = { "Room", "Screens", "Network", "Apps", "Advanced" };
-        for (int p = 0; p < kPageCount; ++p)
-            if (ImGui::MenuItem(kNames[p], nullptr, page_ == p)) page_ = p;
         ImGui::EndMenu();
     }
     DrawServiceMenu();
@@ -315,452 +311,91 @@ void App::DrawAccountPopups()
     }
 }
 
-void App::DrawSeats()
+void App::DrawSeatSound(int s)
 {
-    if (!ImGui::Begin("Seats")) { ImGui::End(); return; }
-
-    if (pairingSeat_ >= 0) {
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.25f, 0.20f, 0.05f, 1));
-        ImGui::BeginChild("pairing", ImVec2(0, ImGui::GetFrameHeightWithSpacing() * 1.6f), ImGuiChildFlags_Borders);
-        ImGui::TextColored(seats_[pairingSeat_].color, "Pairing %s:", seats_[pairingSeat_].name.c_str());
-        ImGui::SameLine();
-        ImGui::Text("press a key or click on the device you want for this seat.");
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Cancel")) pairingSeat_ = -1;
-        ImGui::EndChild();
-        ImGui::PopStyleColor();
-    } else if (!pairingResult_.empty()) {
-        ImGui::TextColored(kSeatColors[2], "Paired: %s", pairingResult_.c_str());
+    Seat& seat = seats_[s];
+    // Where the seat's sound goes. A seat with seat audio (service/src/seat_audio.h) has its
+    // own sound device, which Multiseat plays on the output assigned to the seat; the Desktop,
+    // and seats without it, play on Windows' default output (one setting for the whole PC).
+    if (ImGui::GetTime() >= nextOutputCheck_) {
+        nextOutputCheck_ = ImGui::GetTime() + 2.0;
+        defaultOutput_ = audio::DefaultOutputName();
     }
-
-    // Seat audio: how far behind the seats' sound may run (every seat).
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-    ImGui::SliderInt("Seat sound delay", &audioLatencyMs_, 60, 1000, "%d ms", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::SetItemTooltip("The most sound Splitseat keeps queued for a seat's output; anything later is skipped, so the\n"
-                          "seat's sound stays this close to live. Windows sends a seat's sound in blocks of about 186 ms,\n"
-                          "so below about 200 ms it turns choppy. Lower = less lag (games), higher = smoother.\n"
-                          "Hover a seat's Sound line for what it actually queues.");
-
-    const int cpuCount = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-    // As many cards side by side as fit (at least 260 px each); more seats wrap into rows.
-    const ImVec2 avail = ImGui::GetContentRegionAvail();
-    const float gap = ImGui::GetStyle().ItemSpacing.x;
-    const int perRow = std::clamp((int)((avail.x + gap) / (260.0f + gap)), 1, std::max(1, seatCount_));
-    const int rows = (seatCount_ + perRow - 1) / perRow;
-    const float cardW = (avail.x - gap * (perRow - 1)) / perRow;
-    const float cardH = rows > 1 ? std::max(ImGui::GetFontSize() * 22, (avail.y - ImGui::GetStyle().ItemSpacing.y * (rows - 1)) / rows) : 0.0f;
-
-    for (int s = 0; s < seatCount_; ++s) {
-        Seat& seat = seats_[s];
-        if (s % perRow) ImGui::SameLine();
-        ImGui::PushID(s);
-        ImGui::PushStyleColor(ImGuiCol_Border, seat.color);
-        ImGui::BeginChild("card", ImVec2(cardW, cardH), ImGuiChildFlags_Borders);
-        ImGui::PopStyleColor();
-
-        SeatChip(seat.color);
-        ImGui::TextColored(seat.color, "%s", seat.name.c_str());
-        if (s > 0) {
-            ImGui::SameLine();
-            ImGui::Checkbox("Enabled", &seat.enabled);
-        }
-
-        // Session: match the seat's account against logged-on sessions.
-        const SessionInfo* sess = nullptr;
-        for (auto& si : sessions_) {
-            const std::string u = ToUpper(si.user);
-            const std::string a = "\\" + ToUpper(seat.account);
-            if (u.size() >= a.size() && u.compare(u.size() - a.size(), a.size(), a) == 0) sess = &si;
-        }
-        if (s == 0) {
-            // The Desktop: this PC's own desktop, whoever is signed in at the console.
-            sess = nullptr;
-            const DWORD console = WTSGetActiveConsoleSessionId();
-            for (auto& si : sessions_) if (si.id == console) sess = &si;
-            ImGui::TextWrapped("This PC's own desktop: whoever is signed in here, with this window. Use it to run "
-                               "Splitseat, or to play too. It needs no account; Splitseat never signs it in or out.");
-            ImGui::TextColored(kDim, "%s shows or hides the seat screens: while hidden, every keyboard and mouse types here.", hotkeyViews_.c_str());
-        } else {
-            DrawSeatAccount(seat, s);
-        }
-        if (sess) ImGui::Text("Session: %lu (%s, %s)", sess->id, sess->station.c_str(), sess->state.c_str());
-        else ImGui::TextColored(kDim, "Session: not logged on");
-        // Where the seat's sound goes. A seat with seat audio (service/src/seat_audio.h) has its
-        // own sound device, which Multiseat plays on the output assigned to the seat; the Desktop,
-        // and seats without it, play on Windows' default output (one setting for the whole PC).
-        if (ImGui::GetTime() >= nextOutputCheck_) {
-            nextOutputCheck_ = ImGui::GetTime() + 2.0;
-            defaultOutput_ = audio::DefaultOutputName();
-        }
-        const multiseat::DriverReport::SeatAudioStatus* own = nullptr;
-        if (service_.Connected() && service_.hasDriverReport)
-            for (auto& a : service_.driverReport.seatAudio)
-                if (a.seat == s && (!own || a.state == "playing")) own = &a; // the lossless channel and the lossy one
-        bool noSound = false;
-        if (service_.Connected() && service_.hasDriverReport)
-            for (uint8_t n : service_.driverReport.seatsWithoutSound) noSound |= n == s;
-        if (!own && noSound) {
-            const auto& blockers = service_.driverReport.audioBlockers;
-            ImGui::TextColored(kBad, "Sound: not connected%s", blockers.empty() ? "" : " (a service is blocking it)");
-            if (ImGui::BeginItemTooltip()) {
-                ImGui::TextUnformatted("This seat is signed in but Windows never opened its sound channel: Remote Desktop's\n"
-                                       "redirector (UmRdpService) did not hear that the seat connected.");
-                if (!blockers.empty()) {
-                    ImGui::Separator();
-                    ImGui::TextUnformatted("These services accept Windows' session notifications but do not answer, which holds\n"
-                                           "the notifications up for the redirector:");
-                    for (auto& b : blockers) ImGui::BulletText("%s", b.c_str());
-                    ImGui::TextUnformatted("Fix: end or restart it (as administrator), then turn Splitseat off and on. For example:\n"
-                                           "  Stop-Process -Id ((((sc.exe queryex FvSvc) | Select-String 'PID') -split ':')[1].Trim()) -Force\n"
-                                           "If it keeps coming back, disable it (NVIDIA FrameView SDK service: part of the NVIDIA\n"
-                                           "App's performance overlay).");
-                } else {
-                    ImGui::TextColored(kDim, "Looking for a service that blocks it...");
-                }
-                ImGui::EndTooltip();
+    const multiseat::DriverReport::SeatAudioStatus* own = nullptr;
+    if (service_.Connected() && service_.hasDriverReport)
+        for (auto& a : service_.driverReport.seatAudio)
+            if (a.seat == s && (!own || a.state == "playing")) own = &a; // the lossless channel and the lossy one
+    bool noSound = false;
+    if (service_.Connected() && service_.hasDriverReport)
+        for (uint8_t n : service_.driverReport.seatsWithoutSound) noSound |= n == s;
+    if (!own && noSound) {
+        const auto& blockers = service_.driverReport.audioBlockers;
+        ImGui::TextColored(kBad, "Sound: not connected%s", blockers.empty() ? "" : " (a service is blocking it)");
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::TextUnformatted("This seat is signed in but Windows never opened its sound channel: Remote Desktop's\n"
+                                   "redirector (UmRdpService) did not hear that the seat connected.");
+            if (!blockers.empty()) {
+                ImGui::Separator();
+                ImGui::TextUnformatted("These services accept Windows' session notifications but do not answer, which holds\n"
+                                       "the notifications up for the redirector:");
+                for (auto& b : blockers) ImGui::BulletText("%s", b.c_str());
+                ImGui::TextUnformatted("Fix: end or restart it (as administrator), then turn Splitseat off and on. For example:\n"
+                                       "  Stop-Process -Id ((((sc.exe queryex FvSvc) | Select-String 'PID') -split ':')[1].Trim()) -Force\n"
+                                       "If it keeps coming back, disable it (NVIDIA FrameView SDK service: part of the NVIDIA\n"
+                                       "App's performance overlay).");
+            } else {
+                ImGui::TextColored(kDim, "Looking for a service that blocks it...");
             }
-        } else if (own) {
-            const std::string where = !own->output.empty() ? own->output : own->error.empty() ? "(nothing played yet)" : own->error;
-            ImGui::TextColored(own->error.empty() ? kGood : kWarn, "Sound: %s", where.c_str());
-            if (ImGui::BeginItemTooltip()) {
-                ImGui::TextUnformatted("This seat has its own sound device (its only one, and its default). Splitseat plays it on\n"
-                                       "the output of a sound device assigned to the seat, or on Windows' default output if none is.");
-                std::string assigned;
-                for (auto& o : service_.driverReport.seatOutputs)
-                    if (o.seat == s) assigned += (assigned.empty() ? "" : ", ") + o.name;
-                ImGui::Text("Assigned outputs: %s", assigned.empty() ? "none" : assigned.c_str());
-                ImGui::Text("State: %s%s%s", own->state.c_str(), own->format.empty() ? "" : ", ", own->format.c_str());
-                if (own->state == "playing") ImGui::Text("Delay now: about %u ms (setting %d ms)", own->queuedMs, audioLatencyMs_);
-                if (own->droppedMs) ImGui::Text("Skipped to stay within the delay: %u ms in total", own->droppedMs);
-                ImGui::EndTooltip();
-            }
-        } else {
-            ImGui::TextColored(s == 0 ? kDim : kWarn, "Sound: %s", defaultOutput_.empty() ? "(no output device)" : defaultOutput_.c_str());
-            ImGui::SetItemTooltip(s == 0 ? "The Desktop plays on Windows' default output device." :
-                                           "This seat plays on Windows' default output device, which is one setting for the whole PC:\n"
-                                           "changing it in any seat changes it for all of them (seat audio is off or not started).");
+            ImGui::EndTooltip();
         }
-
-        // Seat audio: which output of the seat's sound devices it plays on.
-        if (s > 0) {
-            std::vector<std::pair<std::string, std::string>> outs; // endpoint instance ID, name
-            for (auto& [id, owner] : assigned_) {
-                if (owner != s) continue;
-                const int idx = tree_.Find(id);
-                if (idx >= 0)
-                    for (int e : RenderEndpoints(idx))
-                        if (EffectiveFeed(e).owner == s) outs.push_back({ tree_.nodes[e].instanceId, tree_.nodes[e].name });
-            }
-            std::string current = "Automatic (headphones, then speakers)";
-            for (auto& [inst, name] : outs)
-                if (EqualsI(inst, seat.audioOutput)) current = name;
-            if (!seat.audioOutput.empty() && current.rfind("Automatic", 0) == 0) current = "(chosen output is not connected)";
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::BeginCombo("##soundout", current.c_str())) {
-                if (ImGui::Selectable("Automatic (headphones, then speakers)", seat.audioOutput.empty())) seat.audioOutput.clear();
-                if (outs.empty()) ImGui::TextColored(kDim, "Assign a sound device to this seat to choose one of its outputs.");
-                for (auto& [inst, name] : outs)
-                    if (ImGui::Selectable(name.c_str(), EqualsI(inst, seat.audioOutput))) seat.audioOutput = ToUpper(inst);
-                ImGui::EndCombo();
-            }
-            ImGui::SetItemTooltip("Which output this seat's sound plays on: one of the sound devices assigned to it.\n"
-                                  "Automatic: headphones first, then speakers, then the others (a monitor's HDMI or\n"
-                                  "DisplayPort audio, digital outputs). If the chosen one is unplugged, Automatic applies.");
+    } else if (own) {
+        const std::string where = !own->output.empty() ? own->output : own->error.empty() ? "(nothing played yet)" : own->error;
+        ImGui::TextColored(own->error.empty() ? kGood : kWarn, "Sound: %s", where.c_str());
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::TextUnformatted("This seat has its own sound device (its only one, and its default). Splitseat plays it on\n"
+                                   "the output of a sound device assigned to the seat, or on Windows' default output if none is.");
+            std::string assigned;
+            for (auto& o : service_.driverReport.seatOutputs)
+                if (o.seat == s) assigned += (assigned.empty() ? "" : ", ") + o.name;
+            ImGui::Text("Assigned outputs: %s", assigned.empty() ? "none" : assigned.c_str());
+            ImGui::Text("State: %s%s%s", own->state.c_str(), own->format.empty() ? "" : ", ", own->format.c_str());
+            if (own->state == "playing") ImGui::Text("Delay now: about %u ms (setting %d ms)", own->queuedMs, audioLatencyMs_);
+            if (own->droppedMs) ImGui::Text("Skipped to stay within the delay: %u ms in total", own->droppedMs);
+            ImGui::EndTooltip();
         }
-
-        DrawSeatAddress(seat, s, true);
-
-        // CPU affinity
-        if (ImGui::TreeNode("cpu", "CPU affinity (%s)", seat.affinity ? "custom" : "all cores")) {
-            for (int c = 0; c < std::min(cpuCount, 64); ++c) {
-                if (c % 8) ImGui::SameLine();
-                bool on = seat.affinity == 0 || (seat.affinity >> c) & 1;
-                char lbl[8];
-                snprintf(lbl, sizeof(lbl), "%d", c);
-                if (ImGui::Checkbox(lbl, &on)) {
-                    uint64_t all = cpuCount >= 64 ? ~0ull : ((1ull << cpuCount) - 1);
-                    uint64_t m = seat.affinity ? seat.affinity : all;
-                    m = on ? (m | (1ull << c)) : (m & ~(1ull << c));
-                    seat.affinity = (m == all) ? 0 : m;
-                }
-            }
-            ImGui::TreePop();
-        }
-
-        if (ImGui::Button(pairingSeat_ == s ? "Waiting for input..." : "Pair device", ImVec2(-FLT_MIN, 0))) {
-            pairingSeat_ = (pairingSeat_ == s) ? -1 : s;
-            pairingStart_ = ImGui::GetTime();
-            pairingResult_.clear();
-            g_rawInput.pressPending = false;
-        }
-
-        // Devices this seat owns, then devices other seats share into it.
-        std::vector<std::string> ids;
-        for (auto& [id, owner] : assigned_) ids.push_back(id);
-        std::sort(ids.begin(), ids.end(), [&](const std::string& a, const std::string& b) { return DeviceLabel(a) < DeviceLabel(b); });
-
-        std::string toRemove, toUnshare;
-        auto deviceRow = [&](const std::string& id, const Feed& f, bool owned) {
-            ImGui::PushID(id.c_str());
-            if (ImGui::SmallButton("x")) (owned ? toRemove : toUnshare) = id;
-            ImGui::SetItemTooltip(owned ? "Unassign from this seat" : "Stop sharing this device with this seat");
-            ImGui::SameLine();
-            const int idx = tree_.Find(id);
-            DeviceGlyphHere(GlyphKind(id), ImGui::GetColorU32(idx < 0 ? kDim : seats_[f.owner].color));
-            if (idx < 0) ImGui::PushStyleColor(ImGuiCol_Text, kDim);
-            const std::string label = DeviceLabel(id) + (idx < 0 ? "  (not connected)" : "");
-            if (ImGui::Selectable(label.c_str(), selected_ == id)) selected_ = id;
-            if (idx < 0) ImGui::PopStyleColor();
-            if (ImGui::IsItemHovered()) {
-                if (idx < 0) ImGui::SetTooltip("%s\nStill assigned; becomes active again when plugged back in.", id.c_str());
-                else if (!tree_.nodes[idx].children.empty()) ImGui::SetTooltip("%s\nEverything plugged into this follows the same seat and mode.", id.c_str());
-            }
-            // Controllers in it (itself, or each one of an assigned wireless adapter): their player
-            // number as this seat's games see it.
-            if (idx >= 0 && service_.Connected() && service_.hasDriverReport) {
-                for (const auto& g : service_.driverReport.gamepads) {
-                    const int gi = tree_.Find(g.instanceId);
-                    if (gi < 0 || g.seat != s) continue;
-                    bool under = false;
-                    for (int p = gi; p >= 0 && !under; p = tree_.nodes[p].parent) under = p == idx;
-                    if (!under) continue;
-                    ImGui::Indent(ImGui::GetFrameHeight());
-                    const std::string who = gi == idx ? "" : DisplayName(gi) + ": ";
-                    if (g.needsReconnect) {
-                        ImGui::TextColored(kWarn, "%sswitch it off and on to bring it to %s", who.c_str(), seat.name.c_str());
-                        ImGui::SetItemTooltip("It was already connected when Splitseat turned on, so it still reaches every seat.\n"
-                                              "Hold its Xbox button until it turns off, then press it again: it reconnects as %s's only.",
-                                              seat.name.c_str());
-                    } else {
-                        if (g.player) ImGui::TextColored(kGood, "%splayer %d in %s", who.c_str(), g.player, seat.name.c_str());
-                        else ImGui::TextColored(kDim, "%sno player number yet", who.c_str());
-                        // Windows starts GameInput's helper only in the Desktop's session, and its
-                        // session-0 service may not read a seat's controllers (it would hand them to
-                        // whatever has focus, in any seat).
-                        const char* gameInput = s == 0 ? "" :
-                            "\n\nApps that read controllers through Windows' GameInput (browsers' gamepad pages,\n"
-                            "some Microsoft Store / Game Pass games) see no controllers in a seat. XInput games do.";
-                        if (g.player) ImGui::SetItemTooltip("What XInput games in %s see. Each seat numbers its own controllers from player 1.%s", seat.name.c_str(), gameInput);
-                        else ImGui::SetItemTooltip("The first game (or Steam) in %s that looks for controllers gives it one, from player 1.%s", seat.name.c_str(), gameInput);
-                    }
-                    ImGui::Unindent(ImGui::GetFrameHeight());
-                }
-            }
-            // Mode line under the name: what this device does for this seat.
-            const ModeInfo& m = kModes[(int)f.mode];
-            if (owned && f.mode != SharingMode::Exclusive) {
-                std::string also;
-                for (int o = 0; o < seatCount_; ++o)
-                    if (o != s && f.Feeds(o)) also += (also.empty() ? "" : ", ") + seats_[o].name;
-                ImGui::Indent(ImGui::GetFrameHeight());
-                if (m.shares) ImGui::TextColored(also.empty() ? kWarn : kDim, "%s%s%s", m.name, also.empty() ? ": no other seat picked" : " -> ", also.c_str());
-                else ImGui::TextColored(kDim, "%s (real device)", m.name);
-                ImGui::Unindent(ImGui::GetFrameHeight());
-            } else if (!owned) {
-                ImGui::Indent(ImGui::GetFrameHeight());
-                ImGui::TextColored(seats_[f.owner].color, "%s from %s", m.name, seats_[f.owner].name.c_str());
-                ImGui::Unindent(ImGui::GetFrameHeight());
-            }
-            ImGui::PopID();
-        };
-
-        ImGui::SeparatorText("Owned devices");
-        ImGui::BeginChild("devs", ImVec2(0, 0), ImGuiChildFlags_Borders);
-        int owned = 0, shared = 0;
-        for (auto& id : ids) {
-            const Feed f = FeedFor(id);
-            if (f.owner == s) { deviceRow(id, f, true); ++owned; }
-        }
-        if (owned == 0) ImGui::TextColored(kDim, "Drag devices or hubs here,\nor use Pair device.");
-        for (auto& id : ids) {
-            const Feed f = FeedFor(id);
-            if (f.owner == s || !f.Feeds(s)) continue;
-            if (shared++ == 0) { ImGui::Spacing(); ImGui::SeparatorText("Shared with this seat"); }
-            deviceRow(id, f, false);
-        }
-        if (!toRemove.empty()) Assign(toRemove, -1);
-        if (!toUnshare.empty()) policy_[toUnshare].sharedSeats &= (uint8_t)~(1u << s);
-        ImGui::EndChild();
-        DeviceDropTarget(s);
-
-        ImGui::EndChild();
-        DeviceDropTarget(s);
-        ImGui::PopID();
-    }
-    DrawAccountPopups();
-    DrawNewAddressPopup();
-    ImGui::End();
-}
-
-void App::DrawInspector()
-{
-    if (!ImGui::Begin("Device Inspector")) { ImGui::End(); return; }
-    const int idx = tree_.Find(selected_);
-    if (idx < 0) {
-        ImGui::TextColored(kDim, "Select a device in the tree.");
-        ImGui::End();
-        return;
-    }
-    const DeviceNode& n = tree_.nodes[idx];
-    ImGui::TextWrapped("%s", DisplayName(idx).c_str());
-    DrawIdentifyControls(idx);
-
-
-    ImGui::SeparatorText("Seat and sharing");
-    const Feed f = EffectiveFeed(idx);
-    ImGui::PushTextWrapPos(0.0f);
-    // What the assignment means while Multiseat is on (keyboards and mice: where they type).
-    auto meaning = [&](int owner) {
-        if (owner < 0)
-            return std::string("Unassigned: a keyboard or mouse types into the ") + seats_[0].name +
-                   "; any other device (a gamepad, say) can be used from every seat. Assign it to give it to one seat only.";
-        if (owner == 0)
-            return "Assigned to the " + seats_[0].name + ": it types into the " + seats_[0].name + ", and only the " + seats_[0].name +
-                   " can use it (no seat sees it).";
-        return "Assigned to " + seats_[owner].name + ": as soon as Splitseat is on it works only in " + seats_[owner].name +
-               " and stops moving the " + seats_[0].name + "'s cursor. If the " + seats_[0].name + " is left without a keyboard or mouse, " +
-               hotkeyViews_ + " on any keyboard hides the seat screens and sends everything to it, and " + hotkeyNext_ +
-               " lends every keyboard and mouse to one seat at a time.";
-    };
-    if (f.owner < 0) {
-        ImGui::TextColored(kDim, "%s", meaning(-1).c_str());
-    } else if (f.inherited) {
-        ImGui::TextColored(seats_[f.owner].color, "%s, %s", seats_[f.owner].name.c_str(), kModes[(int)f.mode].name);
-        ImGui::TextColored(kDim, "Inherited from %s. Seat and sharing mode are set there.", DeviceLabel(f.fromId).c_str());
-        if (ImGui::SmallButton("Edit on parent")) selected_ = f.fromId;
     } else {
-        SeatBadge(seats_[f.owner].name.c_str(), seats_[f.owner].color, true);
-        ImGui::SameLine();
-        ImGui::TextUnformatted("owns this device");
-        ImGui::TextColored(kDim, "%s", meaning(f.owner).c_str());
+        ImGui::TextColored(s == 0 ? kDim : kWarn, "Sound: %s", defaultOutput_.empty() ? "(no output device)" : defaultOutput_.c_str());
+        ImGui::SetItemTooltip(s == 0 ? "The Desktop plays on Windows' default output device." :
+                                       "This seat plays on Windows' default output device, which is one setting for the whole PC:\n"
+                                       "changing it in any seat changes it for all of them (seat audio is off or not started).");
+    }
 
-        DevicePolicy& pol = policy_[n.instanceId];
-        const uint32_t kinds = DeviceKinds(idx);
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10);
-        if (ImGui::BeginCombo("Sharing mode", kModes[(int)pol.mode].name)) {
-            for (int m = 0; m < IM_ARRAYSIZE(kModes); ++m) {
-                // Only offer modes that make sense for this device (keep the current one visible regardless).
-                if (!(kModes[m].kinds & kinds) && m != (int)pol.mode) continue;
-                if (ImGui::Selectable(kModes[m].name, m == (int)pol.mode)) pol.mode = (SharingMode)m;
-                if (ImGui::BeginItemTooltip()) {
-                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28);
-                    ImGui::TextUnformatted(kModes[m].summary);
-                    ImGui::PopTextWrapPos();
-                    ImGui::EndTooltip();
-                }
-            }
+    // Seat audio: which output of the seat's sound devices it plays on.
+    if (s > 0) {
+        std::vector<std::pair<std::string, std::string>> outs; // endpoint instance ID, name
+        for (auto& [id, owner] : assigned_) {
+            if (owner != s) continue;
+            const int idx = tree_.Find(id);
+            if (idx >= 0)
+                for (int e : RenderEndpoints(idx))
+                    if (EffectiveFeed(e).owner == s) outs.push_back({ tree_.nodes[e].instanceId, tree_.nodes[e].name });
+        }
+        std::string current = "Automatic (headphones, then speakers)";
+        for (auto& [inst, name] : outs)
+            if (EqualsI(inst, seat.audioOutput)) current = name;
+        if (!seat.audioOutput.empty() && current.rfind("Automatic", 0) == 0) current = "(chosen output is not connected)";
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##soundout", current.c_str())) {
+            if (ImGui::Selectable("Automatic (headphones, then speakers)", seat.audioOutput.empty())) seat.audioOutput.clear();
+            if (outs.empty()) ImGui::TextColored(kDim, "Assign a sound device to this seat to choose one of its outputs.");
+            for (auto& [inst, name] : outs)
+                if (ImGui::Selectable(name.c_str(), EqualsI(inst, seat.audioOutput))) seat.audioOutput = ToUpper(inst);
             ImGui::EndCombo();
         }
-        const ModeInfo& mi = kModes[(int)pol.mode];
-        ImGui::TextColored(kDim, "%s", mi.summary);
-        if (!(mi.kinds & kinds)) ImGui::TextColored(kWarn, "%s does not apply to this kind of device.", mi.name);
-
-        if (mi.shares) {
-            ImGui::Text("Also feeds:");
-            int picked = 0;
-            for (int s = 0; s < seatCount_; ++s) {
-                if (s == f.owner) continue;
-                ImGui::SameLine();
-                bool on = (pol.sharedSeats >> s) & 1;
-                picked += on;
-                ImGui::PushStyleColor(ImGuiCol_CheckMark, seats_[s].color);
-                if (ImGui::Checkbox(seats_[s].name.c_str(), &on)) pol.sharedSeats = (uint8_t)(on ? pol.sharedSeats | (1 << s) : pol.sharedSeats & ~(1 << s));
-                ImGui::PopStyleColor();
-            }
-            if (!picked) ImGui::TextColored(kWarn, "Pick at least one other seat; until then it behaves like Exclusive.");
-            if (pol.mode == SharingMode::Kvm) ImGui::TextColored(kDim, "The switch hotkey is configured in a later milestone.");
-            if (pol.mode == SharingMode::SplitKeys) ImGui::TextColored(kDim, "The key map editor is not built yet; until then every key goes to the owner.");
-        }
+        ImGui::SetItemTooltip("Which output this seat's sound plays on: one of the sound devices assigned to it.\n"
+                              "Automatic: headphones first, then speakers, then the others (a monitor's HDMI or\n"
+                              "DisplayPort audio, digital outputs). If the chosen one is unplugged, Automatic applies.");
     }
-    ImGui::PopTextWrapPos();
-
-    ImGui::SeparatorText("Identity");
-    DevicePolicy& pol = policy_[n.instanceId];
-    int ident = (int)pol.identity;
-    ImGui::RadioButton("Follow device (serial)", &ident, 0);
-    ImGui::SameLine();
-    ImGui::RadioButton("Follow port (location path)", &ident, 1);
-    pol.identity = (IdentityPolicy)ident;
-    if (pol.identity == IdentityPolicy::FollowDevice && !n.hasSerial && n.instanceId.rfind("USB\\VID_", 0) == 0)
-        ImGui::TextColored(kBad, "This device has no serial; it will be re-identified if moved to another port.");
-    ImGui::TextColored(kDim, "Policy is held locally until the service (milestone 5) is running.");
-
-    if (ImGui::CollapsingHeader("Device details", ImGuiTreeNodeFlags_DefaultOpen)) {
-        // Label column sized to its text; the value column takes the rest so wrapping has room.
-        if (ImGui::BeginTable("props", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable)) {
-            ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed);
-            ImGui::TableSetupColumn("v", ImGuiTableColumnFlags_WidthStretch);
-            auto row = [](const char* k, const std::string& v) {
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn(); ImGui::TextColored(kDim, "%s", k);
-                ImGui::TableNextColumn(); ImGui::TextWrapped("%s", v.empty() ? "-" : v.c_str());
-            };
-            row("Kind", DeviceKindName(n.kind));
-            row("Name (driver)", n.name);
-            row("Product (USB)", n.product);
-            row("VID:PID", n.vidPid);
-            row("Port", PortText(idx));
-            row("Instance ID", n.instanceId);
-            row("Class", n.className);
-            row("Service", n.service);
-            row("Location path", n.locationPath);
-            row("Container ID", n.containerId);
-            row("Identity", n.hasSerial ? "serial number (stable on any port)" : "no serial: instance ID depends on hub/port");
-            ImGui::EndTable();
-        }
-    }
-    ImGui::End();
-}
-
-void App::DrawAssignedVsSeen()
-{
-    if (!ImGui::Begin("Assigned vs Seen")) { ImGui::End(); return; }
-    ImGui::TextWrapped("Assigned = routing table. Seen = ground truth measured from inside each seat's session by its agent "
-                       "(what it can enumerate and open). Anything a seat can reach but is not fed is a leak (red). "
-                       "Until the drivers exist, every seat reaches every device.");
-    ImGui::SetNextItemWidth(160);
-    std::string localLabel = seats_[localSeat_].name;
-    if (ImGui::BeginCombo("This session's probe stands in for", localLabel.c_str())) {
-        for (int s = 0; s < seatCount_; ++s)
-            if (ImGui::Selectable(seats_[s].name.c_str(), localSeat_ == s)) localSeat_ = s;
-        ImGui::EndCombo();
-    }
-
-    if (ImGui::BeginTable("avs", seatCount_, ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY)) {
-        for (int s = 0; s < seatCount_; ++s) ImGui::TableSetupColumn(seats_[s].name.c_str());
-        ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableHeadersRow();
-        ImGui::TableNextRow();
-        for (int s = 0; s < seatCount_; ++s) {
-            ImGui::TableNextColumn();
-            ImGui::PushID(s);
-            ImGui::TextColored(seats_[s].color, "Assigned (effective)");
-            int shown = 0;
-            for (size_t i = 0; i < tree_.nodes.size(); ++i) {
-                const DeviceNode& d = tree_.nodes[i];
-                const bool endpoint = d.kind == DeviceKind::Keyboard || d.kind == DeviceKind::Mouse || d.kind == DeviceKind::Gamepad ||
-                                      d.kind == DeviceKind::Audio || d.kind == DeviceKind::Monitor;
-                if (!endpoint) continue;
-                const Feed f = EffectiveFeed((int)i);
-                if (!f.Feeds(s)) continue;
-                if (f.owner == s) ImGui::BulletText("%s %s", KindIcon(d.kind), d.name.c_str());
-                else ImGui::BulletText("%s %s  (%s from %s)", KindIcon(d.kind), d.name.c_str(), kModes[(int)f.mode].name, seats_[f.owner].name.c_str());
-                ++shown;
-            }
-            if (!shown) ImGui::TextColored(kDim, "  nothing");
-
-            ImGui::Spacing();
-            ImGui::TextColored(seats_[s].color, "Seen");
-            const AgentInfo* agent = service_.Connected() ? AgentForSeat(s) : nullptr;
-            if (agent && agent->hasSnapshot) DrawSeenFromAgent(s, *agent);
-            else if (agent) ImGui::TextColored(kDim, "  agent connected, waiting for its first report");
-            else if (s == localSeat_) DrawSeenLocal(s);
-            else ImGui::TextColored(kDim, "  no agent for this seat (see Sessions)");
-            ImGui::PopID();
-        }
-        ImGui::EndTable();
-    }
-    ImGui::End();
 }
 
 void App::DrawInputMonitor()

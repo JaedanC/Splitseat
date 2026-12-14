@@ -112,8 +112,8 @@ int App::SeatForAgent(const AgentInfo& a) const
         for (int s = 0; s < seatCount_; ++s)
             if (!seats_[s].account.empty() && (EqualsI(a.snapshot.user, seats_[s].account) || EndsWithI(a.snapshot.user, "\\" + seats_[s].account)))
                 return s;
-    // An agent in the frontend's own session stands in for the "local" seat.
-    return a.session == CurrentSessionId() ? localSeat_ : -1;
+    // An agent in the frontend's own session is the Desktop's.
+    return a.session == CurrentSessionId() ? 0 : -1; // the Desktop
 }
 
 const AgentInfo* App::AgentForSeat(int seat) const
@@ -284,110 +284,4 @@ void App::DrawDrivers()
         ImGui::PopTextWrapPos();
     }
     ImGui::End();
-}
-
-// ============================================================== ground truth
-
-namespace {
-
-struct SeenGroup {
-    std::string label;
-    uint32_t kinds = 0;       // bit per SeenKind
-    bool ok = true;
-    std::string why;
-    int blocked = 0;          // HID interfaces refused
-    int openable = 0;
-};
-
-const char* KindsText(uint32_t kinds)
-{
-    static std::string s;
-    s.clear();
-    auto add = [&](SeenKind k, const char* t) { if (kinds & (1u << (int)k)) { if (!s.empty()) s += ", "; s += t; } };
-    add(SeenKind::RawKeyboard, "keyboard");
-    add(SeenKind::RawMouse, "mouse");
-    add(SeenKind::RawHid, "raw HID");
-    add(SeenKind::HidInterface, "HID");
-    add(SeenKind::AudioRender, "speaker");
-    add(SeenKind::AudioCapture, "mic");
-    return s.c_str();
-}
-
-} // namespace
-
-void App::DrawSeenFromAgent(int seat, const AgentInfo& a)
-{
-    const multiseat::Snapshot& s = a.snapshot;
-    ImGui::TextColored(kDim, "  agent: session %u, %s", a.session, s.user.c_str());
-
-    // One line per physical device: everything an agent sees is grouped under
-    // the device it belongs to, then judged against the routing table.
-    std::map<std::string, SeenGroup> input, audio;
-    int unknown = 0;
-    for (auto& d : s.devices) {
-        const int idx = tree_.Find(d.instanceId);
-        if (idx < 0) { ++unknown; continue; }
-        const bool isAudio = d.kind == SeenKind::AudioRender || d.kind == SeenKind::AudioCapture;
-        const int root = PhysicalRoot(idx);
-        SeenGroup& g = (isAudio ? audio : input)[tree_.nodes[root].instanceId];
-        if (g.label.empty()) g.label = DisplayName(root); // the device, not one of its endpoints/interfaces
-        g.kinds |= 1u << (int)d.kind;
-        if (d.kind == SeenKind::HidInterface) (d.openable ? g.openable : g.blocked)++;
-        // Only what the seat can actually reach counts against it.
-        if (d.kind == SeenKind::HidInterface && !d.openable) continue;
-        const Feed f = EffectiveFeed(idx);
-        if (!f.Feeds(seat)) {
-            g.ok = false;
-            g.why = f.owner >= 0 ? "assigned to " + seats_[f.owner].name : "unassigned";
-        } else if (f.owner != seat && g.why.empty()) {
-            g.why = std::string(kModes[(int)f.mode].name) + " from " + seats_[f.owner].name;
-        }
-    }
-
-    auto list = [&](const char* title, std::map<std::string, SeenGroup>& groups) {
-        int leaks = 0;
-        for (auto& [id, g] : groups) leaks += !g.ok;
-        if (ImGui::TreeNodeEx(title, ImGuiTreeNodeFlags_DefaultOpen, "%s (%zu%s)", title, groups.size(),
-                              leaks ? (", " + std::to_string(leaks) + " leaking").c_str() : "")) {
-            for (auto& [id, g] : groups) {
-                const std::string extra = g.blocked ? "  [" + std::to_string(g.blocked) + " blocked]" : "";
-                if (g.ok) ImGui::BulletText("%s  (%s)%s%s%s", g.label.c_str(), KindsText(g.kinds), g.why.empty() ? "" : "  - ", g.why.c_str(), extra.c_str());
-                else ImGui::TextColored(kBad, "  LEAK %s  (%s) - %s%s", g.label.c_str(), KindsText(g.kinds), g.why.c_str(), extra.c_str());
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", id.c_str());
-            }
-            ImGui::TreePop();
-        }
-    };
-    list("Input devices", input);
-    list("Audio endpoints", audio);
-    if (s.xinputMask) {
-        std::string slots;
-        for (int i = 0; i < 4; ++i)
-            if ((s.xinputMask >> i) & 1) slots += (slots.empty() ? "" : ", ") + std::to_string(i);
-        ImGui::TextColored(kWarn, "  XInput slots %s visible", slots.c_str());
-        ImGui::SetItemTooltip("XInput is not session-aware: every seat sees every controller until the device filter lands.");
-    }
-    if (!s.displays.empty() && ImGui::TreeNode("displays", "Displays (%zu)", s.displays.size())) {
-        for (auto& d : s.displays) ImGui::BulletText("%s", d.c_str());
-        ImGui::TreePop();
-    }
-    if (!s.sockets.empty() && ImGui::TreeNode("sockets", "Listening sockets (%zu)", s.sockets.size())) {
-        for (auto& k : s.sockets) ImGui::BulletText("%s %s:%u  %s", k.tcp ? "TCP" : "UDP", k.localIp.c_str(), k.port, k.process.c_str());
-        ImGui::TreePop();
-    }
-    if (unknown) ImGui::TextColored(kDim, "  %d item(s) not in this PC's device tree", unknown);
-}
-
-void App::DrawSeenLocal(int seat)
-{
-    ImGui::TextColored(kDim, "  no agent; raw input arriving in this session (%lu):", CurrentSessionId());
-    for (auto& [h, st] : g_rawInput.devices) {
-        const int idx = tree_.Find(st.instanceId);
-        const Feed f = idx >= 0 ? EffectiveFeed(idx) : Feed{};
-        const std::string name = idx >= 0 ? DisplayName(PhysicalRoot(idx)) : st.instanceId;
-        if (f.Feeds(seat)) ImGui::BulletText("%s  %s", st.type.c_str(), name.c_str());
-        else ImGui::TextColored(kBad, "  LEAK %s  %s  (%s)", st.type.c_str(), name.c_str(),
-                                f.owner >= 0 ? ("assigned to " + seats_[f.owner].name).c_str() : "unassigned");
-    }
-    if (g_rawInput.devices.empty()) ImGui::TextColored(kDim, "  no input yet");
 }

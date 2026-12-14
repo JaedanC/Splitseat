@@ -553,6 +553,28 @@ bool App::ConfirmExit()
     return true;
 }
 
+namespace {
+
+// A large two-line button for the top bar: what it is now, and how to change it.
+bool BigButton(const char* id, const std::string& title, const std::string& sub, const ImVec4& accent, const ImVec4& bg)
+{
+    const float fs = ImGui::GetFontSize();
+    const ImVec2 ts = ImGui::CalcTextSize(title.c_str()), ss = ImGui::CalcTextSize(sub.c_str());
+    const ImVec2 size(std::max(ts.x, ss.x) + fs * 1.6f, fs * 2.6f);
+    const ImVec2 a = ImGui::GetCursorScreenPos(), b(a.x + size.x, a.y + size.y);
+    const bool clicked = ImGui::InvisibleButton(id, size);
+    const bool hovered = ImGui::IsItemHovered(), held = ImGui::IsItemActive();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float k = held ? 1.35f : hovered ? 1.2f : 1.0f;
+    dl->AddRectFilled(a, b, ImGui::GetColorU32(ImVec4(std::min(1.0f, bg.x * k), std::min(1.0f, bg.y * k), std::min(1.0f, bg.z * k), 1)), fs * 0.4f);
+    dl->AddRect(a, b, ImGui::GetColorU32(accent), fs * 0.4f, 0, 1.5f);
+    dl->AddText(ImVec2(a.x + fs * 0.8f, a.y + fs * 0.3f), IM_COL32_WHITE, title.c_str());
+    dl->AddText(ImVec2(a.x + fs * 0.8f, a.y + fs * 1.35f), ImGui::GetColorU32(kDim), sub.c_str());
+    return clicked;
+}
+
+} // namespace
+
 void App::DrawPowerSwitch()
 {
     const bool on = IsOn();
@@ -568,7 +590,7 @@ void App::DrawPowerSwitch()
     else if (seats == 1) snprintf(label, sizeof(label), "Start 1 seat");
     else snprintf(label, sizeof(label), "Start %d seats", seats);
     ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.2f);
-    const bool clicked = ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 7.5f, ImGui::GetFontSize() * 1.9f));
+    const bool clicked = ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 7.5f, ImGui::GetFontSize() * 2.6f / 1.2f));
     ImGui::PopFont();
     if (clicked) {
         if (on) confirmOff_ = true;
@@ -614,16 +636,12 @@ void App::DrawFocusSwitch()
     if (!service_.Connected() || service_.active != 1) return;
     const auto& cycle = service_.focusSeats;
     const int focus = service_.focus;
-    ImGui::SameLine();
-    ImGui::TextColored(kDim, "Keyboards + mice:");
-    ImGui::SameLine();
     const ImVec4 c = focus == multiseat::kFocusAssigned ? ImVec4(0.5f, 0.52f, 0.58f, 1)
                      : focus == multiseat::kFocusAllDesktop ? seats_[0].color
                                                             : seats_[std::clamp(focus, 0, multiseat::kMaxSeats - 1)].color;
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(c.x * 0.45f, c.y * 0.45f, c.z * 0.45f, 1));
-    const std::string text = "  " + FocusName(focus) + "  ";
-    if (ImGui::SmallButton(text.c_str())) service_.SendFocus(-1);
-    ImGui::PopStyleColor();
+    if (BigButton("##focus", "Keyboards and mice: " + FocusName(focus), hotkeyNext_ + " or click: the next step",
+                  c, ImVec4(0.13f + c.x * 0.12f, 0.14f + c.y * 0.12f, 0.17f + c.z * 0.12f, 1)))
+        service_.SendFocus(-1);
     if (ImGui::BeginPopupContextItem("##focusmenu")) {
         for (int f : cycle)
             if (ImGui::MenuItem(FocusName(f).c_str(), nullptr, f == focus)) service_.SendFocus(f);
@@ -688,17 +706,10 @@ void App::DrawScreensSwitch()
 {
     if (!IsOn()) return;
     const bool hidden = ViewsHidden();
-    ImGui::SameLine();
-    if (hidden) {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.40f, 0.08f, 1));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.65f, 0.48f, 0.12f, 1));
-    } else {
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.22f, 0.24f, 0.28f, 1));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.30f, 0.32f, 0.37f, 1));
-    }
-    const std::string text = hidden ? "  Seat screens: HIDDEN  " : "  Seat screens: shown  ";
-    if (ImGui::SmallButton(text.c_str())) ToggleViews();
-    ImGui::PopStyleColor(2);
+    if (BigButton("##screens", hidden ? "Seat screens: HIDDEN" : "Seat screens: shown",
+                  hotkeyViews_ + " or click: " + (hidden ? "show them" : "hide them"),
+                  hidden ? kWarn : ImVec4(0.45f, 0.48f, 0.55f, 1), hidden ? ImVec4(0.42f, 0.30f, 0.06f, 1) : ImVec4(0.15f, 0.16f, 0.19f, 1)))
+        ToggleViews();
     if (ImGui::BeginItemTooltip()) {
         if (hidden) {
             ImGui::TextUnformatted("The seat screens are hidden: you are looking at the Desktop, and every keyboard and\n"
@@ -709,7 +720,7 @@ void App::DrawScreensSwitch()
                                    "keyboard and mouse type into it.");
             ImGui::Text("Click, or press %s on any keyboard, to hide them and use the Desktop.", hotkeyViews_.c_str());
         }
-        ImGui::TextColored(kDim, "Change the shortcut: Seats > Shortcuts...");
+        ImGui::TextColored(kDim, "Change the shortcut: Options > Shortcuts...");
         ImGui::EndTooltip();
     }
 }
@@ -922,66 +933,16 @@ void App::DrawDisplays()
     DrawDisplayToolbar();
     // Tall enough for the whole view editor (13 rows) or the views table, whichever needs more,
     // leaving the canvas at least 160 px.
+    // The monitors take what the settings below leave (the views list sits beside the settings).
     const float editorH = ImGui::GetFrameHeightWithSpacing() * 13 + ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().WindowPadding.y * 2;
-    const float listH = ImGui::GetTextLineHeightWithSpacing() * (float)(layout_.views.size() + 3) + 90.0f;
-    const float tableH = std::max(0.0f, std::min(ImGui::GetContentRegionAvail().y - 160.0f, std::max(editorH, listH)));
+    const float tableH = std::max(0.0f, std::min(ImGui::GetContentRegionAvail().y - 160.0f, editorH));
     if (ImGui::BeginChild("##canvas", ImVec2(0, std::max(160.0f, ImGui::GetContentRegionAvail().y - tableH)), ImGuiChildFlags_Borders,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
         DrawDisplayCanvas();
     ImGui::EndChild();
 
-    // ---- views table + selected view editor
-    const auto status = compositor_ ? compositor_->Status() : std::vector<CompositorLink::ViewStatus>{};
-    if (ImGui::BeginTable("##views", 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable,
-                          ImVec2(ImGui::GetContentRegionAvail().x * 0.58f, 0))) {
-        ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 22);
-        ImGui::TableSetupColumn("Seat");
-        ImGui::TableSetupColumn("Where");
-        ImGui::TableSetupColumn("Fit");
-        ImGui::TableSetupColumn("KVM group", ImGuiTableColumnFlags_WidthFixed, 70);
-        ImGui::TableSetupColumn("State");
-        ImGui::TableSetupColumn("fps", ImGuiTableColumnFlags_WidthFixed, 40);
-        ImGui::TableSetupColumn("latency (avg / max)");
-        ImGui::TableHeadersRow();
-        static const char* kFit[] = { "letterbox", "stretch", "fill" };
-        for (int i = (int)layout_.views.size() - 1; i >= 0; --i) { // front first
-            const DisplayView& v = layout_.views[i];
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            char id[16];
-            snprintf(id, sizeof(id), "%d##row", i + 1);
-            if (ImGui::Selectable(id, selectedView_ == i, ImGuiSelectableFlags_SpanAllColumns)) selectedView_ = i;
-            if (ImGui::BeginPopupContextItem()) { selectedView_ = i; DrawViewMenu(i); ImGui::EndPopup(); }
-            ImGui::TableNextColumn();
-            ImGui::TextColored(seats_[std::clamp(v.seat, 0, multiseat::kMaxSeats - 1)].color, "%s", v.seat < seatCount_ ? seats_[v.seat].name.c_str() : "?");
-            ImGui::TableNextColumn();
-            if (v.IsWindow()) ImGui::TextUnformatted("window");
-            else if (const MonitorInfo* m = FindMonitor(monitors_, v.monitor))
-                ImGui::Text("monitor %d  %.0f%%,%.0f%% %.0fx%.0f%%", m->number, v.x * 100, v.y * 100, v.w * 100, v.h * 100);
-            else ImGui::TextColored(kWarn, "monitor missing");
-            ImGui::TableNextColumn();
-            ImGui::TextUnformatted(kFit[(int)v.fit]);
-            ImGui::TableNextColumn();
-            if (v.kvmGroup) ImGui::Text("%d%s", v.kvmGroup, multiseat::ActiveKvmView(layout_, v.kvmGroup) == i ? "*" : "");
-            ImGui::TableNextColumn();
-            if (i < (int)status.size()) {
-                const auto& s = status[i];
-                ImGui::TextColored(s.state == ViewState::Live ? kGood : kDim, "%s%s", StateText(s.state), s.shown ? "" : " (hidden)");
-                ImGui::TableNextColumn();
-                ImGui::Text("%.0f", s.fps);
-                ImGui::TableNextColumn();
-                if (s.state == ViewState::Live) ImGui::Text("%.2f / %.2f ms%s", s.latencyAvgMs, s.latencyMaxMs, s.dropped ? "  drops" : "");
-            } else {
-                ImGui::TextDisabled("-");
-                ImGui::TableNextColumn();
-                ImGui::TableNextColumn();
-            }
-        }
-        ImGui::EndTable();
-    }
-    ImGui::SameLine();
-    ImGui::BeginChild("##edit", ImVec2(0, 0), ImGuiChildFlags_Borders);
+    // ---- the selected view's settings, and every view beside them
+    ImGui::BeginChild("##edit", ImVec2(ImGui::GetContentRegionAvail().x * 0.45f, 0), ImGuiChildFlags_Borders);
     if (selectedView_ >= 0 && selectedView_ < (int)layout_.views.size()) {
         DisplayView& v = layout_.views[selectedView_];
         bool changed = false;
@@ -1153,6 +1114,56 @@ void App::DrawDisplays()
         ImGui::TextColored(kDim, "Drag a seat button onto a monitor to add one.");
     }
     ImGui::EndChild();
+    ImGui::SameLine();
+    const auto status = compositor_ ? compositor_->Status() : std::vector<CompositorLink::ViewStatus>{};
+    if (ImGui::BeginTable("##views", 8, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable,
+                          ImVec2(0, 0))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 22);
+        ImGui::TableSetupColumn("Seat");
+        ImGui::TableSetupColumn("Where");
+        ImGui::TableSetupColumn("Fit");
+        ImGui::TableSetupColumn("KVM group", ImGuiTableColumnFlags_WidthFixed, 70);
+        ImGui::TableSetupColumn("State");
+        ImGui::TableSetupColumn("fps", ImGuiTableColumnFlags_WidthFixed, 40);
+        ImGui::TableSetupColumn("latency (avg / max)");
+        ImGui::TableHeadersRow();
+        static const char* kFit[] = { "letterbox", "stretch", "fill" };
+        for (int i = (int)layout_.views.size() - 1; i >= 0; --i) { // front first
+            const DisplayView& v = layout_.views[i];
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            char id[16];
+            snprintf(id, sizeof(id), "%d##row", i + 1);
+            if (ImGui::Selectable(id, selectedView_ == i, ImGuiSelectableFlags_SpanAllColumns)) selectedView_ = i;
+            if (ImGui::BeginPopupContextItem()) { selectedView_ = i; DrawViewMenu(i); ImGui::EndPopup(); }
+            ImGui::TableNextColumn();
+            ImGui::TextColored(seats_[std::clamp(v.seat, 0, multiseat::kMaxSeats - 1)].color, "%s", v.seat < seatCount_ ? seats_[v.seat].name.c_str() : "?");
+            ImGui::TableNextColumn();
+            if (v.IsWindow()) ImGui::TextUnformatted("window");
+            else if (const MonitorInfo* m = FindMonitor(monitors_, v.monitor))
+                ImGui::Text("monitor %d  %.0f%%,%.0f%% %.0fx%.0f%%", m->number, v.x * 100, v.y * 100, v.w * 100, v.h * 100);
+            else ImGui::TextColored(kWarn, "monitor missing");
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(kFit[(int)v.fit]);
+            ImGui::TableNextColumn();
+            if (v.kvmGroup) ImGui::Text("%d%s", v.kvmGroup, multiseat::ActiveKvmView(layout_, v.kvmGroup) == i ? "*" : "");
+            ImGui::TableNextColumn();
+            if (i < (int)status.size()) {
+                const auto& s = status[i];
+                ImGui::TextColored(s.state == ViewState::Live ? kGood : kDim, "%s%s", StateText(s.state), s.shown ? "" : " (hidden)");
+                ImGui::TableNextColumn();
+                ImGui::Text("%.0f", s.fps);
+                ImGui::TableNextColumn();
+                if (s.state == ViewState::Live) ImGui::Text("%.2f / %.2f ms%s", s.latencyAvgMs, s.latencyMaxMs, s.dropped ? "  drops" : "");
+            } else {
+                ImGui::TextDisabled("-");
+                ImGui::TableNextColumn();
+                ImGui::TableNextColumn();
+            }
+        }
+        ImGui::EndTable();
+    }
     ImGui::End();
 }
 

@@ -17,6 +17,8 @@
 #include <mutex>
 #include <thread>
 #include <string>
+#include <deque>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -59,9 +61,8 @@ public:
 private:
     // ---- views (app.cpp)
     void DrawMenuBar();
-    void DrawSeats();
-    void DrawInspector();
-    void DrawAssignedVsSeen();
+    void DrawInspector();                 // Advanced page: the device panel with every detail
+    void DrawSeatDropTargets();           // Advanced page: drop a device from the tree onto a seat
     void DrawInputMonitor();
     void DrawSessions();
     void DrawObjects();
@@ -90,6 +91,10 @@ private:
     int SeatSessionId(int seat) const;     // Windows session the seat is signed in to, -1 = none
     bool SeatPasswordOk(int seat) const;   // the service holds this seat account's password
     void DrawRoom();
+    float DrawRoomScreens(ImVec2 at, float maxW, float maxH); // the monitors and seat screens; returns its height
+    void DrawSeatSound(int s);                                // where the seat's sound goes
+    void DrawDeviceWindow();                                  // Room page: the selected device, live
+    std::string SeatState(int s, ImVec4& color) const;        // "signed in", "needs its password"...
     void RefreshMonitorsThrottled();
     // Room: a seat dropped on a monitor. The monitor is split evenly between the seats on it (one:
     // whole, two: side by side, three or four: 2x2), and the seat leaves the other monitors.
@@ -98,6 +103,33 @@ private:
     void RetileMonitor(const std::string& monitorId);
     void UpdatePairing();
     void RefreshSystem();
+
+    // ---- device tiles and what is in use (app_tiles.cpp)
+    // A tile per device on the Room page: a top-level device (not a part of an assigned hub),
+    // in the column of the seat it belongs to (-1 = the "Not assigned" tray).
+    struct RoomTile {
+        std::string id;       // instance ID (the device may be unplugged: idx -1)
+        int idx = -1;
+        int seat = -1;
+        int partOf = -1;      // shown on its own because it is in another seat than the device it is part of
+    };
+    std::vector<RoomTile> CollectRoomTiles() const;
+    void DrawSeatColumn(int s, float width, const std::vector<RoomTile>& tiles); // a seat: its devices, account, sound, network
+    std::vector<int> DeviceParts(int idx) const;       // shown inside a tile: a sound device's outputs and inputs, a hub's devices
+    void DrawDeviceTile(const RoomTile& t, float width);
+    std::set<std::string> openTiles_;                  // tiles showing their parts
+    void DropDevice(const std::string& id, int seat);  // a drop onto a seat (-1 = the tray): assign, or inherit again
+    void UpdateActivity(double now);                   // which devices are in use now
+    bool DeviceActive(int idx) const { return activeNodes_.count(idx) > 0; }
+    std::unordered_map<std::string, double> activeAt_;   // instance ID -> last input or sound (ImGui time)
+    std::unordered_map<std::string, uint32_t> packetsSeen_; // filtered stack -> its packet count (driver report)
+    std::set<int> activeNodes_;                          // nodes in use now, and their ancestors
+    double nextLevelWatch_ = 0, nextLevelSample_ = 0;
+    std::unordered_map<std::string, std::deque<float>> levelHistory_; // sound endpoint -> recent levels
+    bool UsesSerial(int idx) const;                     // recognised by its serial number (not its port)
+    // ---- the device panel (app_inspector.cpp)
+    void DrawDevicePanel(bool details);
+    void DrawLiveView(int idx);
 
     // ---- devices (app_devices.cpp)
     void RefreshDevices();
@@ -185,8 +217,6 @@ private:
     const AgentInfo* AgentForSeat(int seat) const;
     void DrawAgentsTable();
     void DrawDrivers();
-    void DrawSeenFromAgent(int seat, const AgentInfo& a);
-    void DrawSeenLocal(int seat);
 
     // ---- config (app_config.cpp)
     void RegisterSettingsHandler();
@@ -209,7 +239,6 @@ private:
     ServiceClient service_;
     std::array<Seat, multiseat::kMaxSeats> seats_;
     int seatCount_ = 2;
-    int localSeat_ = 0; // which seat this session's local probe stands in for
     std::unordered_map<uint32_t, int> agentSeatOverride_; // agent session -> seat (-1 = none); absent = automatic
 
     // devices

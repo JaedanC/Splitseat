@@ -47,6 +47,10 @@ inline const char* KindIcon(DeviceKind k)
 void DeviceGlyph(ImDrawList* dl, DeviceKind k, ImVec2 c, float size, ImU32 col);
 // Draws the glyph at the cursor and moves the cursor past it (same line).
 void DeviceGlyphHere(DeviceKind k, ImU32 col);
+// How Splitseat recognises a device: a tag (its serial number) or a plug (its USB port); and a
+// sharing mode's icon (nothing for Exclusive). Centred on c, about 'size' across (app_tiles.cpp).
+void IdentityIcon(ImDrawList* dl, bool serial, ImVec2 c, float size, ImU32 col);
+void ModeIcon(ImDrawList* dl, multiseat::SharingMode m, ImVec2 c, float size, ImU32 col);
 
 inline constexpr uint32_t KindBit(DeviceKind k) { return 1u << (int)k; }
 
