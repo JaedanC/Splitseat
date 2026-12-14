@@ -1,6 +1,6 @@
 ﻿# Splitseat
 
-One Windows PC, several players: up to four independent seats, each one a real
+One Windows PC, several players: up to eight independent seats (the Desktop and seven more), each one a real
 Windows logon session with its own keyboard, mouse, controllers, screen, sound
 and Steam, shown on the PC's monitors. The full design is in
 [docs/design-notes.md](docs/design-notes.md).
@@ -123,7 +123,7 @@ yet, so the frontend runs the probes itself.
   The tree refreshes by itself when devices are plugged in or removed.
 - **Seats**: per-seat cards for account/session, network, CPU affinity and
   assigned devices. The **Desktop** is this PC's own desktop (whoever is signed in here, with
-  this window); **Seat 1-3** pick a Windows account (or create one) and store its password so
+  this window); **Seat 1-7** pick a Windows account (or create one) and store its password so
   Splitseat can sign them in. While Splitseat is on, **Ctrl+Alt+PageUp** hides or shows the seat
   screens (hidden: every keyboard and mouse types into the Desktop) and **Ctrl+Alt+PageDown**
   moves this PC's keyboard and mouse to the next signed-in seat and back; both can be changed

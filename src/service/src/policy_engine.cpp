@@ -333,6 +333,10 @@ PolicyEngine::PolicyEngine(ReportCallback onReportChanged)
       wake_(CreateEventW(nullptr, FALSE, FALSE, nullptr)),
       stop_(CreateEventW(nullptr, TRUE, FALSE, nullptr))
 {
+    for (int s = 0; s < kMaxSeats; ++s) {
+        inputSession_[s] = -1;
+        noSoundSession_[s] = -1;
+    }
     steam_ = std::make_unique<SteamGuard>([this] { SetEvent(wake_); }); // report the change now
     audio_ = std::make_unique<SeatAudio>([this] { SetEvent(wake_); });
     net_ = std::make_unique<SeatNetwork>();

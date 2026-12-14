@@ -134,6 +134,12 @@ void App::DrawMenuBar()
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {
+        if (ImGui::MenuItem("Keep this window above seat screens", nullptr, &keepAbove_)) {
+            editorSent_ = (HWND)-1; // re-sent to the compositor
+            ImGui::MarkIniSettingsDirty();
+        }
+        ImGui::SetItemTooltip("While seat screens are shown, this window stays on top of them, so a seat screen\n"
+                              "can never cover it. Off: it stacks like any other window.");
         if (ImGui::MenuItem("Identify monitors")) IdentifyMonitors();
         if (ImGui::MenuItem("Reset layout")) resetLayout_ = true;
         ImGui::MenuItem("ImGui demo", nullptr, &showDemo_);
@@ -336,14 +342,20 @@ void App::DrawSeats()
                           "Hover a seat's Sound line for what it actually queues.");
 
     const int cpuCount = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-    const float cardW = std::max(260.0f, (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * (seatCount_ - 1)) / seatCount_);
+    // As many cards side by side as fit (at least 260 px each); more seats wrap into rows.
+    const ImVec2 avail = ImGui::GetContentRegionAvail();
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const int perRow = std::clamp((int)((avail.x + gap) / (260.0f + gap)), 1, std::max(1, seatCount_));
+    const int rows = (seatCount_ + perRow - 1) / perRow;
+    const float cardW = (avail.x - gap * (perRow - 1)) / perRow;
+    const float cardH = rows > 1 ? std::max(ImGui::GetFontSize() * 22, (avail.y - ImGui::GetStyle().ItemSpacing.y * (rows - 1)) / rows) : 0.0f;
 
     for (int s = 0; s < seatCount_; ++s) {
         Seat& seat = seats_[s];
-        if (s > 0) ImGui::SameLine();
+        if (s % perRow) ImGui::SameLine();
         ImGui::PushID(s);
         ImGui::PushStyleColor(ImGuiCol_Border, seat.color);
-        ImGui::BeginChild("card", ImVec2(cardW, 0), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("card", ImVec2(cardW, cardH), ImGuiChildFlags_Borders);
         ImGui::PopStyleColor();
 
         SeatChip(seat.color);

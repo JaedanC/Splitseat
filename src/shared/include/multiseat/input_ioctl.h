@@ -42,8 +42,8 @@
 #define MSIN_ATTACH_MATCH    L"VID_1209"
 
 #define MSIN_MAX_ID      200
-#define MSIN_MAX_DEVICES 32
-#define MSIN_MAX_ROUTES  32
+#define MSIN_MAX_DEVICES 64
+#define MSIN_MAX_ROUTES  64
 
 #define MSIN_MODE_PASS     0
 #define MSIN_MODE_DROP     1

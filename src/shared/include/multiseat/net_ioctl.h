@@ -48,7 +48,7 @@
 #define MSNET_DOS_NAME L"\\DosDevices\\MultiseatNet"
 #define MSNET_USER_PATH L"\\\\.\\MultiseatNet"
 
-#define MSNET_MAX_SEATS 4
+#define MSNET_MAX_SEATS 8
 #define MSNET_MAX_LOCAL 32 /* the PC's own IPv4 addresses passed to the driver */
 
 /* Callouts (FwpsCalloutRegister in the driver, FwpmCalloutAdd in the service). */
@@ -99,7 +99,7 @@ typedef struct _MSNET_STATS {
     MSNET_SEAT_STATS Seats[MSNET_MAX_SEATS];
 } MSNET_STATS;
 
-#define MSNET_VERSION 2
+#define MSNET_VERSION 3
 
 #define MSNET_IOCTL(fn) CTL_CODE(FILE_DEVICE_NETWORK, 0x900 + (fn), METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_MSNET_GET_STATS   MSNET_IOCTL(1) /* out: MSNET_STATS */

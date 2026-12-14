@@ -14,6 +14,10 @@ inline const ImVec4 kSeatColors[multiseat::kMaxSeats] = {
     { 1.00f, 0.60f, 0.20f, 1.0f }, // orange
     { 0.35f, 0.85f, 0.40f, 1.0f }, // green
     { 0.80f, 0.45f, 1.00f, 1.0f }, // purple
+    { 1.00f, 0.40f, 0.45f, 1.0f }, // red
+    { 0.25f, 0.85f, 0.85f, 1.0f }, // teal
+    { 0.95f, 0.85f, 0.25f, 1.0f }, // yellow
+    { 1.00f, 0.55f, 0.80f, 1.0f }, // pink
 };
 inline const ImVec4 kBad = { 1.0f, 0.30f, 0.30f, 1.0f };
 inline const ImVec4 kWarn = { 1.0f, 0.75f, 0.25f, 1.0f };

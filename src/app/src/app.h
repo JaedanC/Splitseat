@@ -354,7 +354,7 @@ private:
     bool IsOn() const;
     std::string SourceAccount(int seat) const; // what the compositor shows for a seat (test pattern when simulating)
     bool simulate_ = false;                 // test patterns instead of seat sessions (nothing saved)
-    bool keepAbove_ = true;                 // the editor stays above the compositor's views
+    bool keepAbove_ = false;                // the editor stays above the compositor's views (View menu; remembered)
     HWND editorSent_ = (HWND)-1;            // last editor window sent to the compositor
     bool localOn_ = false;                  // turned on without a service (compositor/simulation only)
     bool confirmOff_ = false;               // open the "turn off?" popup

@@ -4,7 +4,7 @@ Dec 7, 2026 · @Jaedan
 
 ## Goals and requirements
 
-One Windows PC runs up to four independent seats, like ASTER or SoftXpand. Each seat knows only the devices, network address and named objects assigned to it. Built in C++ on the Win32 API and WDK, with a Dear ImGui frontend.
+One Windows PC runs up to eight independent seats (the Desktop and seven more), like ASTER or SoftXpand. Each seat knows only the devices, network address and named objects assigned to it. Built in C++ on the Win32 API and WDK, with a Dear ImGui frontend.
 
 - **Strict device pinning:** a seat sees only its own keyboards, mice, gamepads, audio endpoints and monitors. Fixes the ASTER problem where one keyboard or mouse drives several seats.
 - **Device sharing on purpose:** one device may feed several seats: a keyboard in broadcast, KVM or split-key mode; a monitor in KVM or split-screen mode; an audio device that mixes the seats' streams.
@@ -232,3 +232,42 @@ Start with input isolation: it fixes the pinning problem and the rest of the des
 - [ ] Target Windows editions: Windows 10, 11, or both?
 - [ ] Several static IPs on one adapter, or one vNIC per seat?
 - [ ] Which games form the test set (raw input, DirectInput, XInput, LAN broadcast)?
+
+## Ideas (backlog)
+
+Not planned yet; kept so they are not lost. The goal stays LAN parties: an idea belongs here if it makes a LAN party easier, not because Splitseat could do it.
+
+### Seats played over the network (Sunshine / Moonlight)
+
+**The idea:** a player brings a laptop instead of a keyboard, mouse and screen. Moonlight on the laptop connects to a seat on the Splitseat PC over wired LAN. The seat's picture streams to the laptop, and the laptop's keyboard, mouse and pad drive that seat. The seat may also be invisible: on no monitor at all, only streamed.
+
+Example: four players on their own laptops, each streaming one seat. The TV shows all four seats in quadrants (the compositor's split-screen), so the team and spectators see every view. Weak laptops play games the one strong PC renders.
+
+**First test:** run Sunshine inside a seat session and connect Moonlight to it.
+- Capture: does Sunshine's capture (Desktop Duplication / Windows.Graphics.Capture) work on a seat's display? That display is our IddCx monitor in a non-console session, and Desktop Duplication has been picky about non-console sessions.
+- Keyboard and mouse: Sunshine injects them with SendInput in its own session. That should land in the right seat with no routing work.
+- Controllers: Sunshine creates virtual pads (ViGEm) machine-wide. Splitseat would have to assign each new virtual pad to its seat (the access filter already does this for physical pads).
+- Several Sunshine instances on one PC: each needs its own ports and its own pairing state.
+
+**If it works, the better long-term shape:** the compositor already receives every seat's frames (seatframes.h). Splitseat could encode and stream those itself, speaking the Moonlight protocol or its own, without running a Sunshine per seat. One process would then own every stream and know which seat each one is, and input could go straight into the seat's virtual keyboard, mouse and pads (vinput), so no SendInput or ViGEm is needed.
+
+**Costs:**
+- Bandwidth is the small part. Wired gigabit carries several 1080p60 streams at 20-50 Mbit/s each.
+- The real limits are the encoder and the GPU. NVIDIA caps concurrent NVENC sessions on consumer cards, and every stream encodes on the same GPU that renders every seat's game. Mixing a few low-bitrate H.264/HEVC streams with one higher-quality stream fits that.
+- PyroWave (https://github.com/Themaister/pyrowave) is a GPU wavelet codec built for very low latency at high bandwidth on a LAN. It could be the codec for the one "main" stream, but it has no Moonlight client, so it means a client of our own. Worth a look after the Sunshine test, not before.
+
+### Per-game profiles, and one install for every seat (compared with Nucleus Co-op)
+
+Nucleus Co-op runs several copies of a game in one Windows session. That needs per-game handlers: hooks, renamed mutexes, input and window juggling, and a "copy" of the game folder made of symlinks, so each instance has its own writable files.
+
+Splitseat starts from separate Windows sessions and accounts, so most of that comes free:
+- every seat has its own AppData, HKCU registry, Local\ objects, window station, input and audio;
+- many games run in several seats from one install with nothing extra.
+
+What is left for a profile to cover:
+- **Global\ objects** some games use as "already running" locks (the agent's opt-in renaming hook, already in the plan above).
+- **Files the game writes into its own install folder** (saves, configs, logs, lock files). Answer: Nucleus's trick, automated. A per-seat folder that mirrors the install with hard links (same volume, no admin, no extra disk) or symlinks (the service is SYSTEM, so creating them is no problem). Only the files the game writes are real per-seat copies, so no second physical install. The profile lists which files to copy.
+- **Per-seat launch**: arguments, player name, ports, which seat's folder to start.
+- **Launchers that allow one copy per PC** (Steam already handled by SteamGuard; others case by case).
+
+A profile would be a small declarative file per game, not code. It would hold: copied files, Global\ names to rename, launch command per seat, and notes. Splitseat applies it when a seat starts that game. Start with the games the user actually plays, one at a time, and only add a profile when a game needs one.

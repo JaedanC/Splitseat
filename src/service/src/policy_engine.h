@@ -101,7 +101,7 @@ private:
     std::map<std::string, int> padSession_; // engine thread: controller (HID instance) -> session its player light was cleared for
     std::map<std::string, std::set<std::string>> padAttach_; // engine thread: assigned device -> its wireless controllers' parent IDs
     std::set<std::string> poweredOff_;      // engine thread: wireless controllers switched off this On (once each)
-    std::atomic<int> inputSession_[multiseat::kMaxSeats] = { -1, -1, -1, -1 }; // session fed by the seat's devices
+    std::atomic<int> inputSession_[multiseat::kMaxSeats]; // session fed by the seat's devices (-1 = none; set in the constructor)
 
     ReportCallback onReportChanged_;
     mutable std::mutex mu_;
@@ -113,7 +113,7 @@ private:
     std::unique_ptr<SeatNetwork> net_;  // each seat's sockets on its own address (engine thread; Stop after it ends)
     // Seats signed in without a sound channel (engine thread): since when, per seat session.
     ULONGLONG noSoundSince_[multiseat::kMaxSeats] = {};
-    int noSoundSession_[multiseat::kMaxSeats] = { -1, -1, -1, -1 };
+    int noSoundSession_[multiseat::kMaxSeats]; // -1 (set in the constructor)
     // Services that hold up Windows' session-change notifications (see DriverReport::audioBlockers),
     // found by a background check at most once a minute.
     // Shared with the check's thread, which may outlive the engine.

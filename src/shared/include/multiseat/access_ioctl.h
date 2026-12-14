@@ -28,8 +28,8 @@
 #define MSAC_ATTACH_MATCH      L"VID_1209"   /* Multiseat's virtual devices; plus attach_list.h */
 
 #define MSAC_MAX_ID         200   /* WCHARs, instance IDs are upper-cased */
-#define MSAC_MAX_POLICIES   64
-#define MSAC_MAX_DEVICES    32
+#define MSAC_MAX_POLICIES   128
+#define MSAC_MAX_DEVICES    64
 
 #define MSAC_IOCTL(n, access) CTL_CODE(FILE_DEVICE_UNKNOWN, 0xA00 + (n), METHOD_BUFFERED, access)
 #define IOCTL_MSAC_SET_POLICY   MSAC_IOCTL(0, FILE_WRITE_ACCESS) /* in MSAC_POLICY                       */

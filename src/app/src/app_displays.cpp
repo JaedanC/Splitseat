@@ -1178,7 +1178,7 @@ void App::DrawDisplayToolbar()
                               "It closes when Splitseat is turned off or this program exits.");
     }
     ImGui::SameLine();
-    if (ImGui::Checkbox("Keep this window above the views", &keepAbove_)) editorSent_ = (HWND)-1;
+    if (ImGui::Checkbox("Keep this window above the views", &keepAbove_)) { editorSent_ = (HWND)-1; ImGui::MarkIniSettingsDirty(); }
     ImGui::SetItemTooltip("While seat screens are shown, this window stays on top of them, so dragging a\n"
                           "view over it can never hide it.");
 

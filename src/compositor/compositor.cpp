@@ -79,7 +79,8 @@ static void Log(const char* fmt, ...)
     if (f && n > 0) { fwrite(line, 1, (size_t)n, f); fflush(f); }
 }
 
-static const float kSeatColors[kMaxSeats][3] = { { 0.35f, 0.60f, 1.00f }, { 1.00f, 0.62f, 0.25f }, { 0.40f, 0.85f, 0.45f }, { 0.90f, 0.45f, 0.85f } };
+static const float kSeatColors[kMaxSeats][3] = { { 0.35f, 0.60f, 1.00f }, { 1.00f, 0.62f, 0.25f }, { 0.40f, 0.85f, 0.45f }, { 0.90f, 0.45f, 0.85f },
+                                                 { 1.00f, 0.40f, 0.45f }, { 0.25f, 0.85f, 0.85f }, { 0.95f, 0.85f, 0.25f }, { 1.00f, 0.55f, 0.80f } };
 
 static const char kShader[] = R"(
 Texture2D frame : register(t0);
