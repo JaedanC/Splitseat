@@ -7,10 +7,11 @@ add_library(multiseat_core STATIC
   src/filter_clients.cpp
   src/hotkey.cpp
   src/log.cpp
+  src/net_redirect.cpp
   src/pipe.cpp
   src/snapshot.cpp
   src/strings.cpp
   src/vinput_client.cpp)
 target_include_directories(multiseat_core PUBLIC include)
-target_link_libraries(multiseat_core PUBLIC advapi32 shell32 setupapi newdev cfgmgr32 wtsapi32)
+target_link_libraries(multiseat_core PUBLIC advapi32 shell32 setupapi newdev cfgmgr32 wtsapi32 fwpuclnt ws2_32 rpcrt4 iphlpapi)
 set_target_properties(multiseat_core PROPERTIES FOLDER "libs")

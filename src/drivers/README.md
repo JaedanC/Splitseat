@@ -9,7 +9,7 @@ is a bluescreen.
 | `access/` Device-access filter (deny user-mode opens by session) | KMDF | 3 | v1 working in the VM (virtual devices only) |
 | `input/` Input filter + in-kernel router (below kbdclass / mouclass) | KMDF | 2 | v1 working in the VM (virtual devices only) |
 | Virtual gamepad bus, IddCx display, PortCls audio | KMDF/UMDF | 6–8 | — |
-| WFP callout (bind/connect redirect by user SID) | KMDF | 9 | — |
+| `net/` Seat network addresses: WFP bind/connect redirect by user SID | KMDF (non-PnP) | 9 | working in the VM |
 
 ## vinput: virtual keyboards and mice
 
@@ -42,6 +42,45 @@ MultiseatVInputCtl click 2 right
 MultiseatVInputCtl list
 MultiseatVInputCtl destroy all
 MultiseatVInputCtl uninstall
+```
+
+## net: seat network addresses
+
+`MultiseatNet.sys` is a non-PnP KMDF driver (a demand-start kernel service,
+registered by setup.py, started by the Splitseat service). It registers four
+Windows Filtering Platform callouts: bind redirect and connect redirect, IPv4
+and IPv6. It holds no rules itself: the service adds them in a dynamic WFP
+session that ends with the service, one filter per seat and layer, matched by
+the seat account's SID, with the seat's address in the filter's provider
+context. Without rules the callouts are never called.
+
+What moves where, and why (`src/shared/include/multiseat/net_ioctl.h` has the
+details; each rule was VM-tested):
+
+- Binds to "any address" with a port (servers), and every UDP bind, go onto the
+  seat's address. WFP cannot change a UDP socket's source after the bind.
+- TCP client sockets stay unbound until they connect. Then the connect callout
+  moves them, unless they go to 127.0.0.1 or to one of the PC's own addresses:
+  those connections stay inside Windows, and changing their source fails.
+- IPv6: IPv4 connections of dual-stack sockets move. `[::]` binds move only
+  with the seat's "dual-stack servers" option, because an IPv6-only socket
+  cannot bind an IPv4-mapped address.
+- localhost per seat: the ports the driver moved a seat's servers onto are
+  remembered (with the server's process, until the socket closes: the
+  resource-release callouts). A connection from the same seat to 127.x on such
+  a port is redirected to the seat's address, marked with the driver's redirect
+  handle and the server's PID; Windows refuses it (WSAEACCES) without them.
+  Unconnected UDP `sendto` to 127.x fails before WFP (WSAEADDRNOTAVAIL), so
+  that case still needs the seat's address.
+
+`MultiseatNetCtl.exe` drives it by hand when Splitseat is off. It needs
+administrator rights:
+
+```powershell
+MultiseatNetCtl seat seat2 192.168.1.201 24 --for 60  # seat2's sockets on .201 for a minute
+MultiseatNetCtl probe 192.168.1.1 80                  # what this process's sockets get
+MultiseatNetCtl localhost                             # servers on "any address" reached through 127.0.0.1
+MultiseatNetCtl status                                # connections moved per seat
 ```
 
 ## access: device-access filter

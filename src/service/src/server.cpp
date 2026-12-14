@@ -238,6 +238,7 @@ bool Server::Start(std::string& err)
 
     // Multiseat starts off: no physical device stays with the filters from an earlier run.
     PolicyEngine::ReleasePhysicalDevices();
+    SeatNetwork::CleanupAfterCrash(); // seat addresses a crashed run added
 
     // The policy engine turns the config into driver state and reports back.
     engine_ = std::make_unique<PolicyEngine>([this](const DriverReport& report) {

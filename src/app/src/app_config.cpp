@@ -106,6 +106,8 @@ multiseat::Config App::ToConfig() const
         b.staticIp = a.staticIp;
         b.audioOutput = a.audioOutput;
         b.dhcpAdapter = a.dhcpAdapter;
+        b.staticAdapter = a.staticAdapter;
+        b.dualStack = a.dualStack;
         b.affinity = a.affinity;
     }
     c.assigned.insert(assigned_.begin(), assigned_.end());
@@ -133,6 +135,8 @@ void App::FromConfig(const multiseat::Config& c)
         b.staticIp = a.staticIp;
         b.audioOutput = a.audioOutput;
         b.dhcpAdapter = a.dhcpAdapter;
+        b.staticAdapter = a.staticAdapter;
+        b.dualStack = a.dualStack;
         b.affinity = a.affinity;
     }
     assigned_ = { c.assigned.begin(), c.assigned.end() };

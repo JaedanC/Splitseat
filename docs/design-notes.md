@@ -137,6 +137,12 @@ A Windows Filtering Platform (WFP) callout driver redirects each seat's binds an
 - **Seat-to-seat traffic** on the same PC loops back inside Windows and works.
 - **Test early:** LAN discovery by UDP broadcast. A socket bound to one IP may not receive broadcasts the way a game expects. Also test `SO_EXCLUSIVEADDRUSE` behaviour.
 - **ForceBindIP, for reference:** an injected DLL hooking `bind`, `connect` and `sendto`. Fragile and disliked by anti-cheat; WFP replaces it.
+- **Built (2026-12-14):** `src/drivers/net` + `src/service/src/seat_network.cpp`. Addresses on the PC are added while on, as skip-as-source addresses. On a DHCP adapter Windows needs `dhcpstaticipcoexistence` first: without it, adding an address turns DHCP off, and the PC loses its leased address. VM findings that shaped the rules:
+  - WFP marks no bind as implicit, so TCP client binds (any address, port 0) are left to the connect callout.
+  - The connect callout cannot change UDP's source, so UDP binds move at bind time. A seat's UDP therefore cannot reach 127.0.0.1.
+  - Changing the source of a connection to the PC's own address fails with WSAEACCES. The service passes the PC's addresses so those connections are skipped.
+  - An IPv6-only socket cannot bind `::ffff:a.b.c.d`, so moving `[::]` binds is opt-in.
+  - localhost per seat: a connect to 127.x redirected to the seat's own server needs `localRedirectHandle` (FwpsRedirectHandleCreate0) and `localRedirectTargetPID` (the server's PID, remembered at bind), and the source must be left to Windows; otherwise WSAEACCES. Unconnected UDP `sendto` 127.x from a socket on the seat's address fails before WFP (WSAEADDRNOTAVAIL). Fixing that would mean leaving UDP clients unbound and setting their source per datagram (inject with IP_PKTINFO at the datagram layer).
 
 ## Mutexes and single-instance checks
 

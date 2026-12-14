@@ -52,6 +52,7 @@ add_subdirectory(src/provider)      # MultiseatProtocol.dll (seat session provid
 add_subdirectory(src/tools/vinput)  # MultiseatVInputCtl.exe (dev: virtual keyboard/mouse control)
 add_subdirectory(src/tools/access)  # MultiseatAccessCtl.exe (dev: device-access filter control)
 add_subdirectory(src/tools/input)   # MultiseatInputCtl.exe (dev: input filter / router control)
+add_subdirectory(src/tools/net)     # MultiseatNetCtl.exe (dev: seat network addresses, socket probe)
 add_subdirectory(src/tools/testsource) # MultiseatTestSource.exe (dev: synthetic seat screen, account test:N)
 
 # Kernel drivers are WDK MSBuild projects. They join the Visual Studio solution

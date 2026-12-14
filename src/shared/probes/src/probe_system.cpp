@@ -98,7 +98,7 @@ std::vector<NetAdapter> EnumerateAdapters()
     std::vector<NetAdapter> out;
     ULONG size = 32 * 1024;
     std::vector<BYTE> buf(size);
-    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS;
     ULONG rc = GetAdaptersAddresses(AF_INET, flags, nullptr, (PIP_ADAPTER_ADDRESSES)buf.data(), &size);
     if (rc == ERROR_BUFFER_OVERFLOW) {
         buf.resize(size);
@@ -130,6 +130,12 @@ std::vector<NetAdapter> EnumerateAdapters()
             char ip[INET_ADDRSTRLEN] = {};
             inet_ntop(AF_INET, &((sockaddr_in*)u->Address.lpSockaddr)->sin_addr, ip, sizeof(ip));
             n.ipv4.push_back(ip);
+            n.prefix.push_back(u->OnLinkPrefixLength);
+        }
+        if (a->FirstGatewayAddress && a->FirstGatewayAddress->Address.lpSockaddr->sa_family == AF_INET) {
+            char gw[INET_ADDRSTRLEN] = {};
+            inet_ntop(AF_INET, &((sockaddr_in*)a->FirstGatewayAddress->Address.lpSockaddr)->sin_addr, gw, sizeof(gw));
+            n.gateway = gw;
         }
         out.push_back(std::move(n));
     }

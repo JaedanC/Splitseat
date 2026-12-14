@@ -56,6 +56,8 @@ struct AdapterAddr { std::string adapter, ip; };
 struct NetAdapter {
     std::string name, description, mac;
     std::vector<std::string> ipv4;
+    std::vector<int> prefix;    // ipv4[i]'s subnet prefix length
+    std::string gateway;        // first IPv4 default gateway ("" = none)
     bool up = false, dhcp = false;
     bool wifi = false, ethernet = false;
     bool hyperVNic = false;     // "Hyper-V Virtual Ethernet Adapter" (a vEthernet on a Hyper-V switch)

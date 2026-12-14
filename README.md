@@ -138,8 +138,8 @@ yet, so the frontend runs the probes itself.
 - **Sessions**: WTS sessions (the future seats).
 - **Global Objects**: `\BaseNamedObjects` vs. this session's namespace
   (NtQueryDirectoryObject). Names that exist in both are highlighted.
-- **Network**: virtual switch status, seat → network plan with clash
-  warnings, adapters, listening sockets with owning session.
+- **Network**: each seat's own address with its live state, the virtual
+  switch, adapters, listening sockets with the seat that owns them.
 - **Compositor Preview**: layout mock-up (windowed, split 2/4, KVM) until IddCx
   lands.
 - **Virtual Input**: create and drive virtual keyboards and mice through the
@@ -159,7 +159,7 @@ yet, so the frontend runs the probes itself.
   ("Display 2"). A single monitor can be flashed from its Inspector or
   right-click menu.
 
-The Network tab links to **Network Connections** (Control Panel > Network and
+The Network page links to **Network Connections** (Control Panel > Network and
 Internet > Network Connections), plus **Turn Windows features on or off** or
 **Hyper-V Manager** depending on whether Hyper-V is enabled.
 
@@ -187,18 +187,52 @@ a coloured chip for each extra seat.
 
 ### Seat networking
 
-Each seat picks one of:
+A seat can have an IP address of its own on your network, so games and the
+router see it as a PC of its own, and servers in two seats can use the same
+port. It works like ForceBindIP, but nothing is injected into games: the
+`MultiseatNet` driver (a Windows Filtering Platform callout) moves the sockets
+of the seat's Windows account onto its address while Splitseat is on. Choose it
+on the seat card or the **Network** page:
 
-- **Shared**: the PC's normal address. Servers on the same port clash between seats.
-- **DHCP**: the seat gets its own virtual NIC with its own MAC, so the router
-  gives it its own lease. This needs a Hyper-V external virtual switch with a
-  host vNIC per seat, so the **Hyper-V role must be enabled** (Windows Pro,
-  Enterprise or Education). WSL2/Docker's Virtual Machine Platform is not
+- **Shared: this PC's address**: as without Splitseat. Servers on the same port
+  clash between seats.
+- **Own address on this PC**: an address the PC has, or **New address...**: an
+  address of your choice on one of its adapters. Splitseat adds it while it is
+  on and removes it when it is off, as a "skip as source" address, so the PC's
+  own traffic keeps its usual address. On a DHCP adapter it first switches on
+  Windows' DHCP/static coexistence (Windows 10 2004 or later). The dialog
+  suggests a free-looking address and can ask the network whether a device
+  already uses it. Pick one outside the router's DHCP range.
+- **Own virtual adapter**: the seat gets a virtual NIC with its own MAC, so the
+  router gives it its own lease. This needs a Hyper-V external virtual switch
+  with a host vNIC per seat, so the **Hyper-V role must be enabled** (Windows
+  Pro, Enterprise or Education). WSL2/Docker's Virtual Machine Platform is not
   enough. It also needs **wired Ethernet**: a Wi-Fi client can only use its own
   MAC, so most routers won't hand out separate leases over Wi-Fi. The Network
-  tab shows the setup commands.
-- **Static**: one of the addresses already configured on the PC. No virtual
-  switch needed: add extra IPs to one adapter and pick one per seat.
+  page shows the setup commands.
+
+The Desktop's address applies to whoever is signed in at the PC. What to expect:
+
+- `localhost` in a seat reaches that seat's own servers: the driver remembers
+  the ports it moved a seat's servers onto and sends the seat's connections to
+  127.0.0.1 on those ports to the seat's address. Other loopback services
+  (Steam's, local tools) are left alone. To join another seat's server, use
+  that seat's address.
+- Exception: UDP sent with `sendto` to 127.0.0.1 (no `connect` first) fails in
+  Windows before the driver sees it, because a seat's UDP sockets sit on the
+  seat's address. If a game cannot join its own seat's server through
+  localhost, use the seat's address.
+- A seat can join another seat's server on this PC. Over TCP that server may
+  see this PC's own address for it, because the connection stays inside
+  Windows and its source cannot be changed. UDP shows the seat's address.
+- Addresses in other networks (ZeroTier, Hamachi, Radmin VPN) are left alone.
+- IPv6 keeps the PC's IPv6 address. **Dual-stack servers too** (Network page)
+  also moves servers that listen on IPv6 and IPv4 at once (Java, so Minecraft;
+  .NET DualMode; Godot). It is off by default, because a program that opens an
+  IPv6-only socket cannot start with it on.
+- The Network page's **Listening sockets** show which address each seat's
+  servers are on. `MultiseatService --drivers` prints each seat's address and
+  how many connections were moved.
 
 ### Config files
 

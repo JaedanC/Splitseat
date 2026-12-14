@@ -44,6 +44,12 @@ void DriverReport::Write(Writer& w) const
     for (auto& b : audioBlockers) w.str(b);
     w.u32((uint32_t)gamepads.size());
     for (auto& g : gamepads) { w.str(g.instanceId); w.u8((uint8_t)g.seat); w.u8(g.player); w.str(g.error); w.u8(g.needsReconnect ? 1 : 0); }
+    w.u32((uint32_t)seatNet.size());
+    for (auto& n : seatNet) {
+        w.u8(n.seat); w.u8(n.state); w.str(n.address); w.str(n.adapter); w.str(n.detail); w.u8(n.added ? 1 : 0);
+        w.u32(n.binds); w.u32(n.connects); w.u32(n.errors);
+    }
+    w.str(netError);
 }
 
 bool DriverReport::Read(Reader& r)
@@ -89,6 +95,14 @@ bool DriverReport::Read(Reader& r)
     if (!r.atEnd()) { // older services send no controllers
         gamepads.resize(r.count(64));
         for (auto& g : gamepads) { g.instanceId = r.str(); g.seat = (int8_t)r.u8(); g.player = r.u8(); g.error = r.str(); g.needsReconnect = r.u8() != 0; }
+    }
+    if (!r.atEnd()) { // older services have no seat network addresses
+        seatNet.resize(r.count(16));
+        for (auto& n : seatNet) {
+            n.seat = r.u8(); n.state = r.u8(); n.address = r.str(); n.adapter = r.str(); n.detail = r.str(); n.added = r.u8() != 0;
+            n.binds = r.u32(); n.connects = r.u32(); n.errors = r.u32();
+        }
+        netError = r.str();
     }
     return r.good();
 }

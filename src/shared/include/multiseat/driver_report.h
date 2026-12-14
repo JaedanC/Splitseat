@@ -88,6 +88,21 @@ struct DriverReport {
     };
     std::vector<Gamepad> gamepads;
 
+    // Seat network addresses (service/src/seat_network.h): each seat not on the PC's shared
+    // address, and whether its sockets are on its own address now.
+    enum NetState : uint8_t { NetWaiting = 0, NetActive = 1, NetError = 2 };
+    struct SeatNet {
+        uint8_t seat = 0;
+        uint8_t state = NetWaiting;
+        std::string address;            // "192.168.1.51/24" ("" = not known yet)
+        std::string adapter;            // the adapter it is on
+        std::string detail;             // NetWaiting / NetError: why
+        bool added = false;             // Splitseat added the address to the adapter (removed at Off)
+        uint32_t binds = 0, connects = 0, errors = 0; // sockets moved since On (driver counters)
+    };
+    std::vector<SeatNet> seatNet;
+    std::string netError;               // the network driver as a whole (missing, not starting)
+
     void Write(Writer& w) const;
     bool Read(Reader& r);
 };

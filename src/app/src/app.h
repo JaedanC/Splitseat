@@ -13,6 +13,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <string>
@@ -31,6 +32,8 @@ struct Seat {
     std::string staticIp;     // NetMode::Static
     std::string audioOutput;  // seat audio: chosen playback endpoint instance ID, "" = automatic
     std::string dhcpAdapter;  // NetMode::Dhcp: existing vEthernet name; empty = create "vEthernet (<seat>)"
+    std::string staticAdapter; // NetMode::Static: adapter the address is added to while on (if the PC lacks it)
+    bool dualStack = false;   // also move dual-stack IPv6 servers (see multiseat::SeatConfig)
     uint64_t affinity = 0;    // logical processor mask, 0 = all
     bool enabled = true;
 };
@@ -57,7 +60,6 @@ private:
     // ---- views (app.cpp)
     void DrawMenuBar();
     void DrawSeats();
-    void DrawSeatNetwork(Seat& seat, int s);
     void DrawInspector();
     void DrawAssignedVsSeen();
     void DrawInputMonitor();
@@ -134,6 +136,24 @@ private:
 
     // ---- network (app_network.cpp)
     void DrawNetwork();
+    // A seat's network address picker (seat card: compact; Network tab: with its options).
+    void DrawSeatAddress(Seat& seat, int s, bool compact);
+    void DrawSeatAddressStatus(int s);   // live state from the service
+    void DrawNewAddressPopup();
+    void SuggestAddress();               // a free-looking address on newAddrAdapter_'s network
+    double nextNetRefresh_ = 0;
+    int newAddrSeat_ = -1;               // seat the "New address" popup is for
+    bool openNewAddr_ = false;
+    std::string newAddrAdapter_;
+    char newAddrIp_[32] = {};
+    // "Is it free?": ARP for the address on a worker thread (shared with it; it may outlive a popup).
+    struct ArpCheck {
+        std::mutex mu;
+        std::string ip;
+        int state = 0;                   // 0 idle, 1 asking, 2 nobody answered, 3 a device answered, 4 error
+        std::string mac;
+    };
+    std::shared_ptr<ArpCheck> arp_ = std::make_shared<ArpCheck>();
 
     // ---- applications that need help to run once per seat, e.g. Steam (app_applications.cpp)
     void DrawApplications();

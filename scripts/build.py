@@ -33,10 +33,12 @@ DRIVER_CONFIG = "Debug"  # the configuration tested in the VM
 
 # What build/package holds (setup.py installs from it).
 BIN_FILES = ["MultiseatService.exe", "MultiseatFrontend.exe", "MultiseatCompositor.exe", "MultiseatTestSource.exe",
-             "MultiseatAgent.exe", "MultiseatProtocol.dll", "MultiseatVInputCtl.exe", "MultiseatInputCtl.exe", "MultiseatAccessCtl.exe"]
+             "MultiseatAgent.exe", "MultiseatProtocol.dll", "MultiseatVInputCtl.exe", "MultiseatInputCtl.exe", "MultiseatAccessCtl.exe",
+             "MultiseatNetCtl.exe"]
 DRIVER_FILES = ["MultiseatVInput/MultiseatVInput.inf", "MultiseatVInput/MultiseatVInput.sys", "MultiseatVInput/multiseatvinput.cat",
                 "MultiseatSeatDisplay/MultiseatSeatDisplay.inf", "MultiseatSeatDisplay/MultiseatSeatDisplay.dll",
-                "MultiseatSeatDisplay/multiseatseatdisplay.cat", "MultiseatInput.sys", "MultiseatAccess.sys", "MultiseatVInput.cer"]
+                "MultiseatSeatDisplay/multiseatseatdisplay.cat", "MultiseatInput.sys", "MultiseatAccess.sys", "MultiseatNet.sys",
+                "MultiseatVInput.cer"]
 PACKAGE = ROOT / "build" / "package"
 
 

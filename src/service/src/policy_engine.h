@@ -15,6 +15,7 @@
 #include <multiseat/vinput_client.h>
 
 #include "seat_audio.h"
+#include "seat_network.h"
 #include "steam_guard.h"
 
 #include <atomic>
@@ -109,6 +110,7 @@ private:
     multiseat::DriverReport report_;
     std::unique_ptr<SteamGuard> steam_; // one Steam per seat, while on
     std::unique_ptr<SeatAudio> audio_;  // each seat session's own sound device, played on the seat's output
+    std::unique_ptr<SeatNetwork> net_;  // each seat's sockets on its own address (engine thread; Stop after it ends)
     // Seats signed in without a sound channel (engine thread): since when, per seat session.
     ULONGLONG noSoundSince_[multiseat::kMaxSeats] = {};
     int noSoundSession_[multiseat::kMaxSeats] = { -1, -1, -1, -1 };

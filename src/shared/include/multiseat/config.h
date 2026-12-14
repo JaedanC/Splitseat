@@ -13,10 +13,12 @@
 
 namespace multiseat {
 
+// A seat's network address (service/src/seat_network.h, drivers/net). Every mode but Shared puts
+// the seat account's sockets on the seat's own IPv4 address while Splitseat is on.
 enum class NetMode : uint8_t {
     Shared, // the PC's normal address; servers on the same port clash between seats
     Dhcp,   // own vNIC (own MAC) gets its own lease from the router
-    Static, // one of the PC's addresses, bound by the WFP redirect
+    Static, // an address of this PC (added to staticAdapter while on, if it is not there yet)
 };
 
 // Seat index 0 is the Desktop: this PC's own desktop (the console session, whoever is signed
@@ -36,6 +38,10 @@ struct SeatConfig {
     // "" = automatic (headphones, then speakers, then the others, e.g. a monitor's).
     std::string audioOutput;
     std::string dhcpAdapter;  // NetMode::Dhcp: existing vEthernet name; empty = create "vEthernet (<seat>)"
+    std::string staticAdapter; // NetMode::Static: the adapter staticIp is added to (friendly name) when the PC lacks it
+    // Also move dual-stack IPv6 servers ([::], e.g. Java, .NET DualMode, Godot) onto the seat's
+    // address. Off by default: an IPv6-only socket cannot bind there and the program fails.
+    bool dualStack = false;
     uint64_t affinity = 0;    // logical processor mask, 0 = all
 };
 

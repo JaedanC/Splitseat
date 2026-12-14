@@ -68,6 +68,8 @@ std::string SerializeConfig(const Config& c)
         if (!seat.staticIp.empty()) o << "static_ip=" << seat.staticIp << "\n";
         if (!seat.audioOutput.empty()) o << "audio_output=" << seat.audioOutput << "\n";
         if (!seat.dhcpAdapter.empty()) o << "dhcp_adapter=" << seat.dhcpAdapter << "\n";
+        if (!seat.staticAdapter.empty()) o << "static_adapter=" << seat.staticAdapter << "\n";
+        if (seat.dualStack) o << "dual_stack=1\n";
         char aff[32];
         snprintf(aff, sizeof(aff), "0x%llX", (unsigned long long)seat.affinity);
         o << "affinity=" << aff << "\n";
@@ -148,6 +150,8 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             else if (key == "static_ip") s.staticIp = val;
             else if (key == "audio_output") s.audioOutput = ToUpper(val);
             else if (key == "dhcp_adapter") s.dhcpAdapter = val;
+            else if (key == "static_adapter") s.staticAdapter = val;
+            else if (key == "dual_stack") s.dualStack = val != "0";
             else if (key == "affinity") s.affinity = strtoull(val.c_str(), nullptr, 0);
         } else if (section == DisplaySec) {
             ParseDisplayLine(key, val, c.display);

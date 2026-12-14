@@ -60,7 +60,11 @@ CLASS_KEYS = {
     "HIDClass": r"HKLM:\SYSTEM\CurrentControlSet\Control\Class\{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}",
 }
 FILTER_SERVICES = ["MultiseatInput", "MultiseatAccess"]
-FILTER_DISPLAY = {"MultiseatInput": "Splitseat Input Filter", "MultiseatAccess": "Splitseat Access Filter"}
+# The seat network driver (WFP callouts): a plain demand-start kernel service, never a class filter.
+NET_SERVICE = "MultiseatNet"
+KERNEL_SERVICES = FILTER_SERVICES + [NET_SERVICE]
+KERNEL_DISPLAY = {"MultiseatInput": "Splitseat Input Filter", "MultiseatAccess": "Splitseat Access Filter",
+                  NET_SERVICE: "Splitseat Seat Network"}
 GUI_PROCESSES = ["MultiseatFrontend", "MultiseatCompositor", "MultiseatTestSource", "MultiseatAgent", "MultiseatSeatView"]
 
 
@@ -404,7 +408,7 @@ def package_files() -> list:
         return [f"bin/{f}" for f in build.BIN_FILES] + [f"drivers/{f}" for f in build.DRIVER_FILES]
     except ImportError:  # running from a package folder or the installed copy
         return [f"bin/{f}" for f in ("MultiseatService.exe", "MultiseatFrontend.exe", "MultiseatVInputCtl.exe", "MultiseatProtocol.dll")] + \
-               ["drivers/MultiseatInput.sys", "drivers/MultiseatAccess.sys", "drivers/MultiseatVInput.cer"]
+               ["drivers/MultiseatInput.sys", "drivers/MultiseatAccess.sys", "drivers/MultiseatNet.sys", "drivers/MultiseatVInput.cer"]
 
 
 def in_repo() -> bool:
@@ -524,11 +528,22 @@ def write_recovery_script() -> None:
             lines.append(f'reg add "{target}" /v UpperFilters /t REG_MULTI_SZ /d "{joined}" /f >nul')
         else:
             lines.append(f'reg delete "{target}" /v UpperFilters /f >nul 2>&1')
-    for s in FILTER_SERVICES:
+    for s in KERNEL_SERVICES:
         lines.append(rf'reg delete "HKLM\MSOFFLINE\%1\Services\{s}" /f >nul 2>&1')
     lines.append("exit /b 0")
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     RECOVERY.write_text("\r\n".join(lines) + "\r\n", encoding="ascii")
+
+
+def register_kernel_service(name: str) -> None:
+    """Copies drivers/<name>.sys to System32\\drivers and registers it as a demand-start kernel
+    service (journaled). Filters stay in no class filter list: the service lists them only while
+    Splitseat is on; the seat network driver is started by the service when a seat needs it."""
+    target = WINDIR / "System32" / "drivers" / f"{name}.sys"
+    add_journal({"kind": "kernel-service", "name": name, "file": str(target)})
+    shutil.copy2(INSTALL_DIR / "drivers" / f"{name}.sys", target)
+    run(["sc.exe", "create", name, "type=", "kernel", "start=", "demand", "error=", "normal",
+         "binPath=", rf"System32\drivers\{name}.sys", "DisplayName=", KERNEL_DISPLAY[name]])
 
 
 def replace_file(src: Path, dst: Path) -> bool:
@@ -662,16 +677,11 @@ def first_install(args, pkg: Path) -> None:
     add_driver_packages(lambda: run([str(INSTALL_DIR / "MultiseatVInputCtl.exe"), "install",
                                      str(INSTALL_DIR / "drivers" / "MultiseatVInput" / "MultiseatVInput.inf")]))
 
-    step("Drivers: input and access filters (registered, not attached to anything)")
-    for name in FILTER_SERVICES:
-        target = WINDIR / "System32" / "drivers" / f"{name}.sys"
+    step("Drivers: input and access filters, seat network (registered, inactive while Splitseat is off)")
+    for name in KERNEL_SERVICES:
         if service_exists(name):
             raise SetupError(f'Service {name} already exists from an earlier install: run "python setup.py uninstall" first (and restart).')
-        add_journal({"kind": "kernel-service", "name": name, "file": str(target)})
-        shutil.copy2(INSTALL_DIR / "drivers" / f"{name}.sys", target)
-        # Demand start and in no class filter list: the service lists it only while Multiseat is on.
-        run(["sc.exe", "create", name, "type=", "kernel", "start=", "demand", "error=", "normal",
-             "binPath=", rf"System32\drivers\{name}.sys", "DisplayName=", FILTER_DISPLAY[name]])
+        register_kernel_service(name)
     write_recovery_script()
 
     step("Seat session provider")
@@ -743,7 +753,13 @@ def update(args, pkg: Path) -> None:
     trust_certificate(INSTALL_DIR / "drivers" / "MultiseatVInput.cer")
     restart = False
     forget_seat_displays()
-    for name in FILTER_SERVICES:
+    for name in KERNEL_SERVICES:
+        if not service_exists(name):  # a driver newer than this install
+            register_kernel_service(name)
+            good(f"{KERNEL_DISPLAY[name]} driver added")
+            continue
+        if name == NET_SERVICE:  # unloads once the service (and with it its network rules) has stopped
+            run(["sc.exe", "stop", name], check=False)
         if not replace_file(INSTALL_DIR / "drivers" / f"{name}.sys", WINDIR / "System32" / "drivers" / f"{name}.sys"):
             later.append(f"{name}.sys")
     for inf in (INSTALL_DIR / "drivers" / "MultiseatSeatDisplay" / "MultiseatSeatDisplay.inf",
@@ -816,7 +832,7 @@ def cmd_status(args) -> int:
     svc = run(["sc.exe", "query", "MultiseatService"], check=False)
     state = re.search(r"STATE\s*:\s*\d+\s+(\w+)", svc.stdout or "")
     say(f"Service: {state.group(1) if state else 'not installed'}")
-    for s in FILTER_SERVICES:
+    for s in KERNEL_SERVICES:
         say(f"{s}: {'registered' if service_exists(s) else 'not installed'}")
     for c, key in CLASS_KEYS.items():
         say(f"{c} UpperFilters: {', '.join(reg_get(key, 'UpperFilters')[0] or [])}")
@@ -892,8 +908,9 @@ def cmd_uninstall(args) -> int:
             run(["sc.exe", "delete", "MultiseatService"], check=False)
         good("MultiseatService removed")
 
-    step("Filters")
-    for s in FILTER_SERVICES:
+    step("Filters and seat network driver")
+    run(["sc.exe", "stop", NET_SERVICE], check=False)
+    for s in KERNEL_SERVICES:
         attempt(s, lambda s=s: remove_kernel_filter(s))
 
     step("Virtual keyboards/mice and seat display")

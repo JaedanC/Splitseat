@@ -283,6 +283,13 @@ int RunDrivers()
         }
     }
     for (auto& n : rep.notes) printf("Note: %s\n", n.c_str());
+    if (!rep.netError.empty()) printf("Seat network: %s\n", rep.netError.c_str());
+    for (auto& n : rep.seatNet) {
+        const char* state = n.state == DriverReport::NetActive ? "on" : n.state == DriverReport::NetError ? "error" : "waiting";
+        printf("Seat network %s: %s %s%s%s  binds %u, connections %u, errors %u%s%s\n", SeatLabel(n.seat).c_str(), state,
+               n.address.empty() ? "-" : n.address.c_str(), n.adapter.empty() ? "" : " on ", n.adapter.c_str(),
+               n.binds, n.connects, n.errors, n.detail.empty() ? "" : "  ", n.detail.c_str());
+    }
     return 0;
 }
 

@@ -456,7 +456,7 @@ void App::DrawSeats()
                                   "DisplayPort audio, digital outputs). If the chosen one is unplugged, Automatic applies.");
         }
 
-        DrawSeatNetwork(seat, s);
+        DrawSeatAddress(seat, s, true);
 
         // CPU affinity
         if (ImGui::TreeNode("cpu", "CPU affinity (%s)", seat.affinity ? "custom" : "all cores")) {
@@ -576,58 +576,8 @@ void App::DrawSeats()
         ImGui::PopID();
     }
     DrawAccountPopups();
+    DrawNewAddressPopup();
     ImGui::End();
-}
-
-void App::DrawSeatNetwork(Seat& seat, int s)
-{
-    const std::string defaultVnic = "vEthernet (" + seat.name + ")";
-    std::string label;
-    switch (seat.netMode) {
-    case NetMode::Shared: label = "Shared (PC's address)"; break;
-    case NetMode::Dhcp:   label = "DHCP via " + (seat.dhcpAdapter.empty() ? defaultVnic : seat.dhcpAdapter); break;
-    case NetMode::Static: label = seat.staticIp.empty() ? "Static (choose an address)" : "Static " + seat.staticIp; break;
-    }
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::BeginCombo("##net", label.c_str())) {
-        if (ImGui::Selectable("Shared (PC's address)", seat.netMode == NetMode::Shared)) seat.netMode = NetMode::Shared;
-        ImGui::SetItemTooltip("Uses the PC's normal address. Servers on the same port clash between seats.");
-        if (ImGui::Selectable("DHCP (own virtual NIC)", seat.netMode == NetMode::Dhcp)) seat.netMode = NetMode::Dhcp;
-        ImGui::SetItemTooltip("The seat gets its own vNIC and MAC, so the router gives it its own lease.\nNeeds a Hyper-V virtual switch: see the Network tab.");
-        ImGui::SeparatorText("Static");
-        for (auto& a : ips_) {
-            if (a.ip.rfind("127.", 0) == 0) continue;
-            const std::string l = a.ip + "  (" + a.adapter + ")";
-            if (ImGui::Selectable(l.c_str(), seat.netMode == NetMode::Static && seat.staticIp == a.ip)) {
-                seat.netMode = NetMode::Static;
-                seat.staticIp = a.ip;
-            }
-        }
-        ImGui::EndCombo();
-    }
-
-    if (seat.netMode == NetMode::Dhcp) {
-        bool haveSwitch = false;
-        for (auto& a : adapters_) haveSwitch |= a.hyperVNic && !a.defaultSwitch;
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        const std::string vnicLabel = seat.dhcpAdapter.empty() ? "New: " + defaultVnic : seat.dhcpAdapter;
-        if (ImGui::BeginCombo("##vnic", vnicLabel.c_str())) {
-            if (ImGui::Selectable(("New: " + defaultVnic).c_str(), seat.dhcpAdapter.empty())) seat.dhcpAdapter.clear();
-            for (auto& a : adapters_) {
-                if (!a.hyperVNic || a.defaultSwitch) continue;
-                const std::string l = a.name + (a.ipv4.empty() ? "" : "  (" + a.ipv4[0] + ")");
-                if (ImGui::Selectable(l.c_str(), seat.dhcpAdapter == a.name)) seat.dhcpAdapter = a.name;
-            }
-            ImGui::EndCombo();
-        }
-        if (!hyperV_.vmmsInstalled) ImGui::TextColored(kBad, "Needs Hyper-V (see Network tab)");
-        else if (!haveSwitch) ImGui::TextColored(kWarn, "No virtual switch yet (see Network tab)");
-    } else if (seat.netMode == NetMode::Static && !seat.staticIp.empty()) {
-        bool present = false;
-        for (auto& a : ips_) present |= a.ip == seat.staticIp;
-        if (!present) ImGui::TextColored(kWarn, "%s is not configured on any adapter", seat.staticIp.c_str());
-    }
-    (void)s;
 }
 
 void App::DrawInspector()
