@@ -130,10 +130,13 @@ yet, so the frontend runs the probes itself.
   it is shared; **+** opens its parts (a sound device's outputs and microphone, a hub's devices),
   each of which can be dragged to a seat of its own (the + gets a dot in that seat's colour).
   Click a tile to see it work in the **Device** panel beside: the keys held on a keyboard, a
-  mouse's path and buttons, a controller's buttons and sticks, each sound output's and
+  mouse's path (zoomed to fit) and its five buttons and wheel, a controller's sticks, triggers,
+  bumpers and buttons, each sound output's and
   microphone's level (with a test sound), plus its seat, how it is recognised and how it is
   shared. A keyboard or mouse routed to a seat while Splitseat is on does not reach the app, so
-  its live view is empty then. The seats stepper (top left) sets how many seats there are (up to
+  its live view is empty then. Under its devices, each seat has a row for where its sound plays
+  (an output of the sound devices given to it), its network address and its CPU cores. The seats
+  stepper (top bar, next to Start) sets how many seats there are (up to
   7 besides the Desktop); the gear by the screens picture opens the Screens page; drag a seat's
   name onto a monitor in the picture to show it there. The **Desktop** is this PC's own desktop (whoever is signed in here, with
   this window); **Seat 1-7** pick a Windows account (or create one) and store its password so
