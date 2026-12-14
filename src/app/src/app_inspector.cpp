@@ -149,7 +149,7 @@ void App::DrawLiveView(int idx)
 
     if (kinds & KindBit(DeviceKind::Mouse)) {
         const double now = ImGui::GetTime();
-        const float w = ImGui::GetContentRegionAvail().x, h = fs * 6.0f;
+        const float w = ImGui::GetContentRegionAvail().x, h = std::max(fs * 14.0f, w * 0.62f);
         const ImVec2 a = ImGui::GetCursorScreenPos(), c(a.x + w * 0.5f, a.y + h * 0.5f);
         dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), Col(kWell), fs * 0.35f);
         unsigned buttons = 0;
@@ -162,34 +162,39 @@ void App::DrawLiveView(int idx)
         }
         dl->PushClipRect(a, ImVec2(a.x + w, a.y + h), true);
         if (path) {
-            // The last two seconds of its path, centred on where it is now, fading out.
-            const float scale = std::min(w, h) / 360.0f;
+            // The last two seconds of its path, centred on where it is now, zoomed so it fits (the
+            // zoom eases, so it does not jump), fading out.
             const auto& tr = path->trail;
             const float ox = tr.back().x, oy = tr.back().y;
+            float extent = 50.0f;
+            for (size_t i = 0; i < tr.size(); ++i)
+                if (now - tr[i].t <= 2.0) extent = std::max(extent, std::max(std::fabs(tr[i].x - ox), std::fabs(tr[i].y - oy)));
+            const float want = std::min(w, h) * 0.45f / extent;
+            mouseZoom_ = mouseZoom_ <= 0 ? want : mouseZoom_ + (want - mouseZoom_) * 0.15f;
             for (size_t i = 1; i < tr.size(); ++i) {
                 const double age = now - tr[i].t;
                 if (age > 2.0) continue;
-                const ImVec2 p0(c.x + (tr[i - 1].x - ox) * scale, c.y + (tr[i - 1].y - oy) * scale);
-                const ImVec2 p1(c.x + (tr[i].x - ox) * scale, c.y + (tr[i].y - oy) * scale);
-                dl->AddLine(p0, p1, Col(accent, (float)(1.0 - age / 2.0)), std::max(1.5f, fs * 0.12f));
+                const ImVec2 p0(c.x + (tr[i - 1].x - ox) * mouseZoom_, c.y + (tr[i - 1].y - oy) * mouseZoom_);
+                const ImVec2 p1(c.x + (tr[i].x - ox) * mouseZoom_, c.y + (tr[i].y - oy) * mouseZoom_);
+                dl->AddLine(p0, p1, Col(accent, (float)(1.0 - age / 2.0)), std::max(1.5f, fs * 0.14f));
             }
-            dl->AddCircleFilled(c, fs * 0.3f, Col(now - tr.back().t < 0.5 ? accent : kDim));
+            dl->AddCircleFilled(c, fs * 0.35f, Col(now - tr.back().t < 0.5 ? accent : kDim));
         }
         dl->PopClipRect();
         ImGui::Dummy(ImVec2(w, h));
-        const char* names[5] = { "Left", "Right", "Middle", "Back", "Forward" };
-        const float bw = (w - fs * 0.4f * 3) / 4;
+        // Buttons: the main three, the side buttons (mouse 4 and 5) and the wheel.
+        struct B { const char* label; int bit; };
+        static const B kButtons[6] = { { "Left", 0 }, { "Middle", 2 }, { "Right", 1 }, { "Back (4)", 3 }, { "Forward (5)", 4 }, { "Wheel", -1 } };
+        const float gap = fs * 0.3f, bw = (w - gap * 2) / 3;
         const ImVec2 p = ImGui::GetCursorScreenPos();
-        const int order[4] = { 0, 2, 1, -1 };
-        for (int i = 0; i < 4; ++i) {
-            const bool on = order[i] >= 0 ? (buttons >> order[i]) & 1 : wheel;
-            const char* label = order[i] >= 0 ? names[order[i]] : "Wheel";
-            const ImVec2 q(p.x + i * (bw + fs * 0.4f), p.y);
+        for (int i = 0; i < 6; ++i) {
+            const bool on = kButtons[i].bit >= 0 ? (buttons >> kButtons[i].bit) & 1 : wheel;
+            const ImVec2 q(p.x + (i % 3) * (bw + gap), p.y + (i / 3) * (fs * 1.4f + gap));
             dl->AddRectFilled(q, ImVec2(q.x + bw, q.y + fs * 1.4f), Col(on ? accent : kKey), fs * 0.25f);
-            const ImVec2 ts = ImGui::CalcTextSize(label);
-            dl->AddText(ImVec2(q.x + (bw - ts.x) * 0.5f, q.y + fs * 0.2f), on ? IM_COL32(10, 10, 12, 255) : Col(kDim), label);
+            const ImVec2 ts = ImGui::CalcTextSize(kButtons[i].label);
+            dl->AddText(ImVec2(q.x + (bw - ts.x) * 0.5f, q.y + fs * 0.2f), on ? IM_COL32(10, 10, 12, 255) : Col(kDim), kButtons[i].label);
         }
-        ImGui::Dummy(ImVec2(w, fs * 1.5f));
+        ImGui::Dummy(ImVec2(w, fs * 2.8f + gap * 2));
         if (!path) noInputNote("Move it");
     }
 
@@ -197,46 +202,81 @@ void App::DrawLiveView(int idx)
         const RawDeviceStats* pad = nullptr;
         for (auto* st : raw)
             if (!st->preparsed.empty()) pad = st;
-        const float w = ImGui::GetContentRegionAvail().x, h = fs * 6.5f;
-        const ImVec2 a = ImGui::GetCursorScreenPos();
-        dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), Col(kWell), fs * 0.35f);
-        auto stick = [&](ImVec2 c, float x, float y, bool has, const char* label) {
-            const float r = fs * 1.4f;
-            dl->AddCircle(c, r, Col(kDim, 0.8f), 24, 1.5f);
-            if (has) dl->AddCircleFilled(ImVec2(c.x + x * r * 0.8f, c.y + y * r * 0.8f), fs * 0.45f,
-                                         Col(std::fabs(x) > 0.2f || std::fabs(y) > 0.2f ? accent : kDim));
-            dl->AddText(ImVec2(c.x - ImGui::CalcTextSize(label).x * 0.5f, c.y + r + fs * 0.15f), Col(kDim), label);
+        // A controller drawn at its own proportions, centred in the panel.
+        const float avail = ImGui::GetContentRegionAvail().x;
+        const float w = std::min(avail, fs * 20.0f), h = w * 0.62f, k = w / 20.0f; // k: one "unit" of the drawing
+        const ImVec2 a(ImGui::GetCursorScreenPos().x + (avail - w) * 0.5f, ImGui::GetCursorScreenPos().y);
+        auto P = [&](float x, float y) { return ImVec2(a.x + x * k, a.y + y * k); };
+        auto held = [&](unsigned b) { return pad && std::find(pad->padButtons.begin(), pad->padButtons.end(), b) != pad->padButtons.end(); };
+        // Axes. Xbox-style (X/Y left, Rx/Ry right, Z = both triggers: left one way, right the other)
+        // or DualShock-style (X/Y left, Z/Rz right, Rx/Ry the triggers).
+        float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
+        if (pad) {
+            lx = pad->axes[0]; ly = pad->axes[1];
+            if (pad->hasAxis[5]) {
+                rx = pad->axes[2]; ry = pad->axes[5];
+                lt = pad->hasAxis[3] ? (pad->axes[3] + 1) * 0.5f : 0;
+                rt = pad->hasAxis[4] ? (pad->axes[4] + 1) * 0.5f : 0;
+            } else {
+                rx = pad->axes[3]; ry = pad->axes[4];
+                lt = std::max(0.0f, pad->axes[2]);
+                rt = std::max(0.0f, -pad->axes[2]);
+            }
+        }
+        // Triggers (fill = how far pressed) and bumpers above the body.
+        auto trigger = [&](float x, float v, const char* label) {
+            const ImVec2 t0 = P(x, 0.2f), t1 = P(x + 3.2f, 2.2f);
+            dl->AddRectFilled(t0, t1, Col(kKey), k * 0.5f);
+            if (v > 0.02f) dl->AddRectFilled(ImVec2(t0.x, t1.y - (t1.y - t0.y) * v), t1, Col(accent), k * 0.5f);
+            const ImVec2 ts = ImGui::CalcTextSize(label);
+            dl->AddText(ImVec2((t0.x + t1.x - ts.x) * 0.5f, (t0.y + t1.y - ts.y) * 0.5f), v > 0.5f ? IM_COL32(10, 10, 12, 255) : Col(kDim), label);
         };
-        const float cy = a.y + fs * 2.4f;
-        stick(ImVec2(a.x + fs * 2.2f, cy), pad ? pad->axes[0] : 0, pad ? pad->axes[1] : 0, pad && pad->hasAxis[0], "Left");
-        const bool rxy = pad && pad->hasAxis[3];
-        stick(ImVec2(a.x + w - fs * 2.2f, cy), pad ? (rxy ? pad->axes[3] : pad->axes[2]) : 0, pad ? (rxy ? pad->axes[4] : pad->axes[5]) : 0,
-              pad && (rxy || pad->hasAxis[2]), "Right");
+        trigger(2.0f, lt, "LT");
+        trigger(14.8f, rt, "RT");
+        dl->AddRectFilled(P(1.6f, 2.6f), P(6.0f, 3.5f), Col(held(5) ? accent : kKey), k * 0.4f);   // LB
+        dl->AddRectFilled(P(14.0f, 2.6f), P(18.4f, 3.5f), Col(held(6) ? accent : kKey), k * 0.4f); // RB
+        // Body.
+        dl->AddRectFilled(P(0.6f, 3.6f), P(19.4f, 10.0f), Col(ImVec4(0.12f, 0.125f, 0.145f, 1)), k * 3.0f);
+        dl->AddCircleFilled(P(4.0f, 10.0f), k * 2.4f, Col(ImVec4(0.12f, 0.125f, 0.145f, 1)));  // grips
+        dl->AddCircleFilled(P(16.0f, 10.0f), k * 2.4f, Col(ImVec4(0.12f, 0.125f, 0.145f, 1)));
+        // Sticks (ring lit when clicked in: buttons 9 and 10).
+        auto stick = [&](ImVec2 c, float x, float y, bool click) {
+            const float r = k * 1.5f;
+            dl->AddCircleFilled(c, r, Col(kKey));
+            dl->AddCircle(c, r, Col(click ? accent : kDim, click ? 1.0f : 0.6f), 24, click ? 2.5f : 1.2f);
+            const bool moved = std::fabs(x) > 0.15f || std::fabs(y) > 0.15f;
+            dl->AddCircleFilled(ImVec2(c.x + x * r * 0.75f, c.y + y * r * 0.75f), k * 0.7f, Col(moved ? accent : ImVec4(0.42f, 0.43f, 0.47f, 1)));
+        };
+        stick(P(4.6f, 5.9f), lx, ly, held(9));
+        stick(P(12.6f, 8.6f), rx, ry, held(10));
         // D-pad from the hat switch.
-        const ImVec2 dc(a.x + w * 0.5f - fs * 2.3f, cy);
         static const int kHatDir[8][2] = { { 0, -1 }, { 1, -1 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, { -1, 1 }, { -1, 0 }, { -1, -1 } };
+        const ImVec2 dc = P(7.4f, 8.6f);
         for (int d = 0; d < 4; ++d) {
             const int dx = d == 1 ? 1 : d == 3 ? -1 : 0, dy = d == 0 ? -1 : d == 2 ? 1 : 0;
             bool on = false;
             if (pad && pad->hat >= 0) on = (dx && kHatDir[pad->hat][0] == dx) || (dy && kHatDir[pad->hat][1] == dy);
-            const ImVec2 q(dc.x + dx * fs * 0.7f, dc.y + dy * fs * 0.7f);
-            dl->AddRectFilled(ImVec2(q.x - fs * 0.32f, q.y - fs * 0.32f), ImVec2(q.x + fs * 0.32f, q.y + fs * 0.32f), Col(on ? accent : kKey), fs * 0.1f);
+            const ImVec2 q(dc.x + dx * k * 0.8f, dc.y + dy * k * 0.8f);
+            dl->AddRectFilled(ImVec2(q.x - k * 0.42f, q.y - k * 0.42f), ImVec2(q.x + k * 0.42f, q.y + k * 0.42f), Col(on ? accent : kKey), k * 0.12f);
         }
-        // Buttons by number (1 = A on an Xbox controller).
-        const float bx = a.x + w * 0.5f + fs * 0.3f;
-        for (int i = 0; i < 12; ++i) {
-            bool on = false;
-            if (pad) on = std::find(pad->padButtons.begin(), pad->padButtons.end(), (unsigned)(i + 1)) != pad->padButtons.end();
-            const ImVec2 q(bx + (i % 4) * fs * 0.95f, cy - fs * 1.0f + (i / 4) * fs * 0.95f);
-            dl->AddCircleFilled(q, fs * 0.36f, Col(on ? accent : kKey));
-            char n[4];
-            snprintf(n, sizeof(n), "%d", i + 1);
-            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.65f);
-            const ImVec2 ts = ImGui::CalcTextSize(n);
-            dl->AddText(ImVec2(q.x - ts.x * 0.5f, q.y - ts.y * 0.5f), on ? IM_COL32(10, 10, 12, 255) : Col(kDim), n);
-            ImGui::PopFont();
+        // Face buttons: A B X Y (buttons 1-4), View and Menu (7, 8).
+        struct F { unsigned b; const char* label; float x, y; };
+        static const F kFace[4] = { { 1, "A", 15.6f, 7.0f }, { 2, "B", 17.0f, 5.6f }, { 3, "X", 14.2f, 5.6f }, { 4, "Y", 15.6f, 4.2f } };
+        for (const F& fb : kFace) {
+            const bool on = held(fb.b);
+            dl->AddCircleFilled(P(fb.x, fb.y), k * 0.62f, Col(on ? accent : kKey));
+            const ImVec2 ts = ImGui::CalcTextSize(fb.label);
+            dl->AddText(ImVec2(P(fb.x, fb.y).x - ts.x * 0.5f, P(fb.x, fb.y).y - ts.y * 0.5f), on ? IM_COL32(10, 10, 12, 255) : Col(kDim), fb.label);
         }
-        ImGui::Dummy(ImVec2(w, h));
+        dl->AddRectFilled(P(8.4f, 5.4f), P(9.3f, 6.0f), Col(held(7) ? accent : kKey), k * 0.25f);   // View
+        dl->AddRectFilled(P(10.7f, 5.4f), P(11.6f, 6.0f), Col(held(8) ? accent : kKey), k * 0.25f);  // Menu
+        ImGui::Dummy(ImVec2(avail, h + k));
+        // Anything else pressed (other buttons than an Xbox controller's).
+        std::string other;
+        if (pad)
+            for (unsigned b : pad->padButtons)
+                if (b > 10) other += (other.empty() ? "" : ", ") + std::to_string(b);
+        if (!other.empty()) ImGui::TextColored(kDim, "Also held: button %s", other.c_str());
         if (const int player = ControllerPlayer(tree_.nodes[idx].instanceId); player > 0)
             ImGui::TextColored(kGood, "Player %d in %s", player, f.owner >= 0 ? seats_[f.owner].name.c_str() : "its seat");
         if (!pad) noInputNote("Press a button on it");

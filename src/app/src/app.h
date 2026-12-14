@@ -91,6 +91,7 @@ private:
     int SeatSessionId(int seat) const;     // Windows session the seat is signed in to, -1 = none
     bool SeatPasswordOk(int seat) const;   // the service holds this seat account's password
     void DrawRoom();
+    void DrawSeatStepper();                                   // top bar: how many seats besides the Desktop
     float DrawRoomScreens(ImVec2 at, float maxW, float maxH); // the monitors and seat screens; returns its height
     void DrawSeatSound(int s);                                // where the seat's sound goes
     void DrawDeviceWindow();                                  // Room page: the selected device, live
@@ -130,6 +131,7 @@ private:
     // ---- the device panel (app_inspector.cpp)
     void DrawDevicePanel(bool details);
     void DrawLiveView(int idx);
+    float mouseZoom_ = 0;                                // the mouse view's zoom (eases to fit the path)
 
     // ---- devices (app_devices.cpp)
     void RefreshDevices();

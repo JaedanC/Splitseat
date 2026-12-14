@@ -51,6 +51,9 @@ void DeviceGlyphHere(DeviceKind k, ImU32 col);
 // sharing mode's icon (nothing for Exclusive). Centred on c, about 'size' across (app_tiles.cpp).
 void IdentityIcon(ImDrawList* dl, bool serial, ImVec2 c, float size, ImU32 col);
 void ModeIcon(ImDrawList* dl, multiseat::SharingMode m, ImVec2 c, float size, ImU32 col);
+// A small icon at the start of a row (one frame tall), then SameLine (app_room.cpp).
+enum class RowIconKind { Sound, Network, Cpu };
+void RowIcon(RowIconKind k, ImU32 col);
 
 inline constexpr uint32_t KindBit(DeviceKind k) { return 1u << (int)k; }
 

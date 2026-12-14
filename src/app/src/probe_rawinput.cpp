@@ -139,11 +139,11 @@ void RawInputMonitor::OnInput(HRAWINPUT h, double now)
         }
         if (b & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) st.wheelTime = now;
         if (!(m.usFlags & MOUSE_MOVE_ABSOLUTE) && (m.lLastX || m.lLastY)) {
-            // The path, kept inside a box so a long move does not run off: it shows the shape.
-            st.px = std::clamp(st.px + (float)m.lLastX, -400.0f, 400.0f);
-            st.py = std::clamp(st.py + (float)m.lLastY, -250.0f, 250.0f);
+            // The path in mouse counts (the inspector zooms to fit its last couple of seconds).
+            st.px += (float)m.lLastX;
+            st.py += (float)m.lLastY;
             st.trail.push_back({ st.px, st.py, now });
-            while (st.trail.size() > 256) st.trail.pop_front();
+            while (st.trail.size() > 2048) st.trail.pop_front();
         }
         break;
     }

@@ -313,24 +313,77 @@ void App::DrawAccountPopups()
 
 void App::DrawSeatSound(int s)
 {
+    // One row: where the seat's sound plays. A seat with seat audio (service/src/seat_audio.h)
+    // has its own sound device, which Splitseat plays on an output of a sound device assigned to
+    // the seat; the Desktop, and a seat with no sound device, play on Windows' default output (one
+    // setting for the whole PC).
     Seat& seat = seats_[s];
-    // Where the seat's sound goes. A seat with seat audio (service/src/seat_audio.h) has its
-    // own sound device, which Multiseat plays on the output assigned to the seat; the Desktop,
-    // and seats without it, play on Windows' default output (one setting for the whole PC).
     if (ImGui::GetTime() >= nextOutputCheck_) {
         nextOutputCheck_ = ImGui::GetTime() + 2.0;
         defaultOutput_ = audio::DefaultOutputName();
     }
     const multiseat::DriverReport::SeatAudioStatus* own = nullptr;
-    if (service_.Connected() && service_.hasDriverReport)
+    bool noSound = false;
+    if (service_.Connected() && service_.hasDriverReport) {
         for (auto& a : service_.driverReport.seatAudio)
             if (a.seat == s && (!own || a.state == "playing")) own = &a; // the lossless channel and the lossy one
-    bool noSound = false;
-    if (service_.Connected() && service_.hasDriverReport)
         for (uint8_t n : service_.driverReport.seatsWithoutSound) noSound |= n == s;
-    if (!own && noSound) {
+    }
+    const bool playing = own && own->state == "playing";
+    RowIcon(RowIconKind::Sound, ImGui::GetColorU32(playing ? kGood : kDim));
+    const std::string windowsDefault = defaultOutput_.empty() ? "no output device" : defaultOutput_;
+
+    // The outputs of the sound devices given to this seat.
+    std::vector<std::pair<std::string, std::string>> outs; // endpoint instance ID, name
+    if (s > 0)
+        for (auto& [id, owner] : assigned_) {
+            if (owner != s) continue;
+            const int idx = tree_.Find(id);
+            if (idx >= 0)
+                for (int e : RenderEndpoints(idx))
+                    if (EffectiveFeed(e).owner == s) outs.push_back({ tree_.nodes[e].instanceId, tree_.nodes[e].name });
+        }
+
+    if (s == 0) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(kDim, "%s", windowsDefault.c_str());
+        ImGui::SetItemTooltip("The Desktop plays on Windows' default output device.");
+    } else if (outs.empty()) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(kDim, "Drag a sound device here");
+        ImGui::SetItemTooltip("Until then %s plays on Windows' default output (%s), which is one setting for the\n"
+                              "whole PC: changing it in any seat changes it for every seat.", seat.name.c_str(), windowsDefault.c_str());
+    } else {
+        std::string chosen;
+        for (auto& [inst, name] : outs)
+            if (EqualsI(inst, seat.audioOutput)) chosen = name;
+        // What it says: the output chosen, else the only one, else the one playing now.
+        std::string label = !chosen.empty() ? chosen : outs.size() == 1 ? outs[0].second
+                          : own && !own->output.empty() ? own->output : outs[0].second;
+        if (!seat.audioOutput.empty() && chosen.empty()) label = "Chosen output unplugged: " + label;
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::BeginCombo("##soundout", label.c_str())) {
+            if (outs.size() > 1 || !seat.audioOutput.empty())
+                if (ImGui::Selectable("Automatic: headphones first, then speakers", seat.audioOutput.empty())) seat.audioOutput.clear();
+            for (auto& [inst, name] : outs)
+                if (ImGui::Selectable(name.c_str(), EqualsI(inst, seat.audioOutput))) seat.audioOutput = ToUpper(inst);
+            ImGui::EndCombo();
+        }
+        if (ImGui::BeginItemTooltip()) {
+            ImGui::TextUnformatted("Which output this seat's sound plays on: one of the sound devices given to it.");
+            if (own) {
+                ImGui::Text("Now: %s%s%s", own->state.c_str(), own->format.empty() ? "" : ", ", own->format.c_str());
+                if (playing) ImGui::Text("Delay now: about %u ms (Options > Seat sound delay: %d ms)", own->queuedMs, audioLatencyMs_);
+                if (own->droppedMs) ImGui::Text("Skipped to stay within the delay: %u ms in total", own->droppedMs);
+            }
+            ImGui::EndTooltip();
+        }
+    }
+
+    // Only when something is wrong.
+    if (!own && noSound && s > 0) {
         const auto& blockers = service_.driverReport.audioBlockers;
-        ImGui::TextColored(kBad, "Sound: not connected%s", blockers.empty() ? "" : " (a service is blocking it)");
+        ImGui::TextColored(kBad, "No sound%s", blockers.empty() ? "" : ": a Windows service is blocking it");
         if (ImGui::BeginItemTooltip()) {
             ImGui::TextUnformatted("This seat is signed in but Windows never opened its sound channel: Remote Desktop's\n"
                                    "redirector (UmRdpService) did not hear that the seat connected.");
@@ -348,53 +401,8 @@ void App::DrawSeatSound(int s)
             }
             ImGui::EndTooltip();
         }
-    } else if (own) {
-        const std::string where = !own->output.empty() ? own->output : own->error.empty() ? "(nothing played yet)" : own->error;
-        ImGui::TextColored(own->error.empty() ? kGood : kWarn, "Sound: %s", where.c_str());
-        if (ImGui::BeginItemTooltip()) {
-            ImGui::TextUnformatted("This seat has its own sound device (its only one, and its default). Splitseat plays it on\n"
-                                   "the output of a sound device assigned to the seat, or on Windows' default output if none is.");
-            std::string assigned;
-            for (auto& o : service_.driverReport.seatOutputs)
-                if (o.seat == s) assigned += (assigned.empty() ? "" : ", ") + o.name;
-            ImGui::Text("Assigned outputs: %s", assigned.empty() ? "none" : assigned.c_str());
-            ImGui::Text("State: %s%s%s", own->state.c_str(), own->format.empty() ? "" : ", ", own->format.c_str());
-            if (own->state == "playing") ImGui::Text("Delay now: about %u ms (setting %d ms)", own->queuedMs, audioLatencyMs_);
-            if (own->droppedMs) ImGui::Text("Skipped to stay within the delay: %u ms in total", own->droppedMs);
-            ImGui::EndTooltip();
-        }
-    } else {
-        ImGui::TextColored(s == 0 ? kDim : kWarn, "Sound: %s", defaultOutput_.empty() ? "(no output device)" : defaultOutput_.c_str());
-        ImGui::SetItemTooltip(s == 0 ? "The Desktop plays on Windows' default output device." :
-                                       "This seat plays on Windows' default output device, which is one setting for the whole PC:\n"
-                                       "changing it in any seat changes it for all of them (seat audio is off or not started).");
-    }
-
-    // Seat audio: which output of the seat's sound devices it plays on.
-    if (s > 0) {
-        std::vector<std::pair<std::string, std::string>> outs; // endpoint instance ID, name
-        for (auto& [id, owner] : assigned_) {
-            if (owner != s) continue;
-            const int idx = tree_.Find(id);
-            if (idx >= 0)
-                for (int e : RenderEndpoints(idx))
-                    if (EffectiveFeed(e).owner == s) outs.push_back({ tree_.nodes[e].instanceId, tree_.nodes[e].name });
-        }
-        std::string current = "Automatic (headphones, then speakers)";
-        for (auto& [inst, name] : outs)
-            if (EqualsI(inst, seat.audioOutput)) current = name;
-        if (!seat.audioOutput.empty() && current.rfind("Automatic", 0) == 0) current = "(chosen output is not connected)";
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::BeginCombo("##soundout", current.c_str())) {
-            if (ImGui::Selectable("Automatic (headphones, then speakers)", seat.audioOutput.empty())) seat.audioOutput.clear();
-            if (outs.empty()) ImGui::TextColored(kDim, "Assign a sound device to this seat to choose one of its outputs.");
-            for (auto& [inst, name] : outs)
-                if (ImGui::Selectable(name.c_str(), EqualsI(inst, seat.audioOutput))) seat.audioOutput = ToUpper(inst);
-            ImGui::EndCombo();
-        }
-        ImGui::SetItemTooltip("Which output this seat's sound plays on: one of the sound devices assigned to it.\n"
-                              "Automatic: headphones first, then speakers, then the others (a monitor's HDMI or\n"
-                              "DisplayPort audio, digital outputs). If the chosen one is unplugged, Automatic applies.");
+    } else if (own && !own->error.empty()) {
+        ImGui::TextColored(kWarn, "Sound: %s", own->error.c_str());
     }
 }
 

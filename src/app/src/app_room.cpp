@@ -187,6 +187,44 @@ ImGuiID PageDockId(int page)
 
 void ui::DeviceGlyph(ImDrawList* dl, DeviceKind k, ImVec2 c, float size, ImU32 col) { GlyphImpl(dl, k, c, size, col); }
 
+void ui::RowIcon(RowIconKind k, ImU32 col)
+{
+    const float h = ImGui::GetFrameHeight(), fs = ImGui::GetFontSize();
+    const ImVec2 p = ImGui::GetCursorScreenPos(), c(p.x + h * 0.5f, p.y + h * 0.5f);
+    const float s = h * 0.34f, t = std::max(1.2f, fs * 0.1f);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    switch (k) {
+    case RowIconKind::Sound: { // a speaker with two waves
+        const ImVec2 body[4] = { ImVec2(c.x - s, c.y - s * 0.35f), ImVec2(c.x - s * 0.45f, c.y - s * 0.35f),
+                                 ImVec2(c.x - s * 0.45f, c.y + s * 0.35f), ImVec2(c.x - s, c.y + s * 0.35f) };
+        dl->AddConvexPolyFilled(body, 4, col);
+        dl->AddTriangleFilled(ImVec2(c.x - s * 0.5f, c.y - s * 0.35f), ImVec2(c.x + s * 0.1f, c.y - s * 0.9f), ImVec2(c.x + s * 0.1f, c.y + s * 0.9f), col);
+        dl->AddTriangleFilled(ImVec2(c.x - s * 0.5f, c.y - s * 0.35f), ImVec2(c.x + s * 0.1f, c.y + s * 0.9f), ImVec2(c.x - s * 0.5f, c.y + s * 0.35f), col);
+        dl->PathArcTo(ImVec2(c.x + s * 0.1f, c.y), s * 0.5f, -0.9f, 0.9f, 8); dl->PathStroke(col, 0, t);
+        dl->PathArcTo(ImVec2(c.x + s * 0.1f, c.y), s * 0.95f, -0.9f, 0.9f, 10); dl->PathStroke(col, 0, t);
+        break;
+    }
+    case RowIconKind::Network: // a globe
+        dl->AddCircle(c, s, col, 20, t);
+        dl->AddEllipse(c, ImVec2(s * 0.45f, s), col, 0, 16, t);
+        dl->AddLine(ImVec2(c.x - s, c.y), ImVec2(c.x + s, c.y), col, t);
+        break;
+    case RowIconKind::Cpu: // a chip with pins
+        dl->AddRect(ImVec2(c.x - s * 0.65f, c.y - s * 0.65f), ImVec2(c.x + s * 0.65f, c.y + s * 0.65f), col, s * 0.15f, 0, t);
+        dl->AddRectFilled(ImVec2(c.x - s * 0.25f, c.y - s * 0.25f), ImVec2(c.x + s * 0.25f, c.y + s * 0.25f), col);
+        for (int i = -1; i <= 1; ++i) {
+            const float o = i * s * 0.35f;
+            dl->AddLine(ImVec2(c.x + o, c.y - s * 0.65f), ImVec2(c.x + o, c.y - s), col, t);
+            dl->AddLine(ImVec2(c.x + o, c.y + s * 0.65f), ImVec2(c.x + o, c.y + s), col, t);
+            dl->AddLine(ImVec2(c.x - s * 0.65f, c.y + o), ImVec2(c.x - s, c.y + o), col, t);
+            dl->AddLine(ImVec2(c.x + s * 0.65f, c.y + o), ImVec2(c.x + s, c.y + o), col, t);
+        }
+        break;
+    }
+    ImGui::Dummy(ImVec2(h, h));
+    ImGui::SameLine(0, fs * 0.3f);
+}
+
 void ui::DeviceGlyphHere(DeviceKind k, ImU32 col)
 {
     const float h = ImGui::GetTextLineHeight();
@@ -253,6 +291,8 @@ void App::DrawShell()
     ImGui::PopStyleColor();
     ImGui::SetCursorPosY((barH - fs * 2.6f) * 0.5f);
     DrawPowerSwitch();
+    ImGui::SameLine(0, fs * 0.6f);
+    DrawSeatStepper();
     if (IsOn()) {
         ImGui::SameLine(0, fs * 0.6f);
         DrawScreensSwitch();
@@ -617,16 +657,6 @@ void App::DrawSeatColumn(int s, float width, const std::vector<RoomTile>& tiles)
     }
 
     // ---- its devices
-    int keyboards = 0, mice = 0;
-    for (const RoomTile& t : tiles) {
-        if (t.idx < 0) continue;
-        const Feed f = EffectiveFeed(t.idx);
-        if (!f.Feeds(s) || !functions_.count(t.idx)) continue;
-        keyboards += (functions_.at(t.idx) & KindBit(DeviceKind::Keyboard)) != 0;
-        mice += (functions_.at(t.idx) & KindBit(DeviceKind::Mouse)) != 0;
-    }
-    if (s > 0 && seat.enabled && (!keyboards || !mice))
-        ImGui::TextColored(kWarn, "%s", !keyboards && !mice ? "Needs a keyboard and a mouse" : !keyboards ? "Needs a keyboard" : "Needs a mouse");
     ImGui::Spacing();
     int shown = 0;
     for (const RoomTile& t : tiles) {
@@ -650,20 +680,31 @@ void App::DrawSeatColumn(int s, float width, const std::vector<RoomTile>& tiles)
     }
     ImGui::SetItemTooltip("Then press a key or click on the device you want for %s.", seat.name.c_str());
 
-    // ---- sound, network, CPU
+    // ---- where its sound goes, its network address, its CPU cores: a row each
     ImGui::Spacing();
-    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-    if (ImGui::TreeNode("more", "Sound, network and more")) {
-        if (const int sess = SeatSessionId(s); sess >= 0) {
-            const SessionInfo* si = nullptr;
-            for (auto& x : sessions_) if ((int)x.id == sess) si = &x;
-            ImGui::TextColored(kDim, "Session %d%s%s", sess, si ? ", " : "", si ? si->state.c_str() : "");
-        }
-        DrawSeatSound(s);
-        DrawSeatAddress(seat, s, true);
-        const int cpuCount = (int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-        if (ImGui::TreeNode("cpu", "CPU cores (%s)", seat.affinity ? "some" : "all")) {
-            for (int c = 0; c < std::min(cpuCount, 64); ++c) {
+    ImGui::Separator();
+    ImGui::Spacing();
+    DrawSeatSound(s);
+    DrawSeatAddress(seat, s, true);
+    {
+        const int cpuCount = std::min((int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), 64);
+        int used = 0;
+        for (int c = 0; c < cpuCount; ++c) used += seat.affinity == 0 || (seat.affinity >> c) & 1;
+        RowIcon(RowIconKind::Cpu, ImGui::GetColorU32(kDim));
+        char label[48];
+        if (seat.affinity == 0) snprintf(label, sizeof(label), "All %d CPU cores", cpuCount);
+        else snprintf(label, sizeof(label), "%d of %d CPU cores", used, cpuCount);
+        // Looks like the rows above (a quiet field, not a call to action).
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered));
+        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+        if (ImGui::Button(label, ImVec2(-FLT_MIN, 0))) ImGui::OpenPopup("cores");
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(2);
+        ImGui::SetItemTooltip("Which CPU cores %s's programs may run on. All: Windows decides.", seat.name.c_str());
+        if (ImGui::BeginPopup("cores")) {
+            ImGui::TextColored(kDim, "CPU cores %s may use", seat.name.c_str());
+            for (int c = 0; c < cpuCount; ++c) {
                 if (c % 8) ImGui::SameLine();
                 bool on = seat.affinity == 0 || (seat.affinity >> c) & 1;
                 char lbl[8];
@@ -675,9 +716,9 @@ void App::DrawSeatColumn(int s, float width, const std::vector<RoomTile>& tiles)
                     seat.affinity = (m == all) ? 0 : m;
                 }
             }
-            ImGui::TreePop();
+            if (ImGui::SmallButton("All")) seat.affinity = 0;
+            ImGui::EndPopup();
         }
-        ImGui::TreePop();
     }
     ImGui::PopTextWrapPos();
     ImGui::EndChild();
@@ -701,36 +742,7 @@ void App::DrawRoom()
     const float picW = std::min(W * 0.4f, fs * 22), picH = fs * 7.0f;
     const float leftW = W - picW - fs;
     ImGui::BeginGroup();
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, kPanel);
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, fs * 0.5f);
-    ImGui::BeginChild("count", ImVec2(0, 0), ImGuiChildFlags_AutoResizeX | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(kDim, "Seats");
-    ImGui::SameLine();
-    const float bh = ImGui::GetFrameHeight() * 1.15f;
-    ImGui::BeginDisabled(seatCount_ <= 1);
-    if (ImGui::Button("-", ImVec2(bh, bh))) --seatCount_;
-    ImGui::EndDisabled();
-    ImGui::SetItemTooltip("One seat fewer (its settings are kept)");
-    ImGui::SameLine();
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
-    ImGui::Text("%d", seatCount_ - 1);
-    ImGui::PopFont();
-    ImGui::SetItemTooltip("Seats besides the Desktop (this PC's own desktop, always there). Each seat is a session\n"
-                          "of its own with its own Windows account, shown on the monitors. Up to %d.", multiseat::kMaxSeats - 1);
-    ImGui::SameLine();
-    ImGui::BeginDisabled(seatCount_ >= multiseat::kMaxSeats);
-    if (ImGui::Button("+", ImVec2(bh, bh))) ++seatCount_;
-    ImGui::EndDisabled();
-    ImGui::SetItemTooltip("One seat more");
-    ImGui::EndChild();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
-    ImGui::SameLine(0, fs);
-    ImGui::BeginGroup();
-    ImGui::Dummy(ImVec2(0, fs * 0.2f));
     DrawSeatStatusLine();
-    ImGui::EndGroup();
     ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + leftW);
     ImGui::TextColored(kDim, "Drag a device onto a seat to give it to that seat, or into Not assigned below to free it. "
                              "Click a device to see it work. Drag a seat's name onto a monitor to show it there.");
@@ -809,4 +821,42 @@ void App::DrawRoom()
     DrawAccountPopups();
     DrawNewAddressPopup();
     ImGui::End();
+}
+
+void App::DrawSeatStepper()
+{
+    const float fs = ImGui::GetFontSize(), h = fs * 2.6f;
+    const ImVec2 a = ImGui::GetCursorScreenPos();
+    const float bw = fs * 1.9f, numW = fs * 1.8f, labelW = ImGui::CalcTextSize("Seats").x;
+    const float w = fs * 0.8f + labelW + fs * 0.6f + bw + numW + bw + fs * 0.5f;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), Col(kPanel), fs * 0.4f);
+    dl->AddRect(a, ImVec2(a.x + w, a.y + h), Col(kDim, 0.5f), fs * 0.4f);
+    dl->AddText(ImVec2(a.x + fs * 0.8f, a.y + (h - fs) * 0.5f), Col(kDim), "Seats");
+    float x = a.x + fs * 0.8f + labelW + fs * 0.6f;
+    const float by = a.y + (h - bw) * 0.5f;
+    ImGui::SetCursorScreenPos(ImVec2(x, by));
+    ImGui::BeginDisabled(seatCount_ <= 1);
+    if (ImGui::Button("-##seats", ImVec2(bw, bw))) --seatCount_;
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("One seat fewer (its settings are kept)");
+    x += bw;
+    char n[8];
+    snprintf(n, sizeof(n), "%d", seatCount_ - 1);
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.35f);
+    const ImVec2 ts = ImGui::CalcTextSize(n);
+    dl->AddText(ImVec2(x + (numW - ts.x) * 0.5f, a.y + (h - ts.y) * 0.5f), IM_COL32_WHITE, n);
+    ImGui::PopFont();
+    ImGui::SetCursorScreenPos(ImVec2(x, by));
+    ImGui::InvisibleButton("##count", ImVec2(numW, bw));
+    ImGui::SetItemTooltip("Seats besides the Desktop (this PC's own desktop, always there). Each seat is a session\n"
+                          "of its own with its own Windows account, shown on the monitors. Up to %d.", multiseat::kMaxSeats - 1);
+    x += numW;
+    ImGui::SetCursorScreenPos(ImVec2(x, by));
+    ImGui::BeginDisabled(seatCount_ >= multiseat::kMaxSeats);
+    if (ImGui::Button("+##seats", ImVec2(bw, bw))) ++seatCount_;
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("One seat more");
+    ImGui::SetCursorScreenPos(a);
+    ImGui::Dummy(ImVec2(w, h));
 }

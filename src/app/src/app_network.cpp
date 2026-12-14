@@ -99,9 +99,12 @@ void App::DrawSeatAddress(Seat& seat, int s, bool compact)
     case NetMode::Dhcp:   label = "Own adapter: " + (seat.dhcpAdapter.empty() ? defaultVnic : seat.dhcpAdapter); break;
     }
     if (compact) {
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Network");
-        ImGui::SameLine();
+        // A globe: green while the seat's sockets are on its own address.
+        ImVec4 c = kDim;
+        if (service_.Connected() && service_.hasDriverReport && seat.netMode != NetMode::Shared)
+            for (auto& e : service_.driverReport.seatNet)
+                if (e.seat == s) c = e.state == DriverReport::NetActive ? kGood : e.state == DriverReport::NetError ? kBad : kWarn;
+        RowIcon(RowIconKind::Network, ImGui::GetColorU32(c));
     }
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo("##net", label.c_str(), ImGuiComboFlags_HeightLarge)) {
