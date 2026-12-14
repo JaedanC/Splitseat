@@ -563,9 +563,11 @@ void App::DrawRoom()
     const float tilesLeft = origin.x + (width - (tileW * seatCount_ + tileGap * (seatCount_ - 1))) * 0.5f;
     std::vector<ImVec2> tileMin(seatCount_);
     int hoveredSeat = -1;
+    // The dragged device, copied now: once a tile below accepts the drop, ImGui clears the
+    // payload's data for the rest of the frame (Data is null on the frame the drop is delivered).
     const ImGuiPayload* dragging = ImGui::GetDragDropPayload();
-    // (Data is null on the frame the drop is delivered.)
     const bool draggingDevice = dragging && dragging->IsDataType(kDevicePayload) && dragging->Data && dragging->DataSize > 0;
+    const std::string draggedId = draggingDevice ? std::string((const char*)dragging->Data) : std::string();
     for (int s = 0; s < seatCount_; ++s) {
         tileMin[s] = ImVec2(tilesLeft + s * (tileW + tileGap), y);
         ImGui::SetCursorScreenPos(tileMin[s]);
@@ -655,7 +657,7 @@ void App::DrawRoom()
     auto inGroup = [](const Group& g, DeviceKind k) { return k == g.kinds[0] || k == g.kinds[1] || k == g.kinds[2]; };
 
     // While dragging an assigned device: a strip under the tiles to unassign it.
-    if (draggingDevice && assigned_.count(std::string((const char*)dragging->Data))) {
+    if (draggingDevice && assigned_.count(draggedId)) {
         const ImVec2 a(origin.x + LabelWidth(fs), y + tileH + fs * 0.6f), b(origin.x + width, y + tileH + fs * 2.4f);
         ImGui::SetCursorScreenPos(a);
         ImGui::InvisibleButton("unassign", ImVec2(b.x - a.x, b.y - a.y));
