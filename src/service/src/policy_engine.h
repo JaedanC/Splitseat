@@ -61,6 +61,9 @@ public:
     void SetSeatStarter(std::function<void(int seat)> starter) { seatStarter_ = std::move(starter); }
     // The starter was refused because another seat is signing in: try again within seconds.
     void RetrySeatSoon(int seat) { if (seat >= 0 && seat < 32) retrySoon_ |= 1u << seat; }
+    // As of the last evaluation, the seat could sign in: enabled, with an account, its virtual
+    // keyboard and mouse present and settled (a seat that signs in without them has no input).
+    bool SeatReady(int seat) const { return seat > 0 && seat < 32 && (seatReady_ & (1u << seat)); }
 
     static constexpr ULONG kSeatDeviceIndexBase = 91; // seat 1 -> KBD91 / MOU91
 
@@ -98,6 +101,7 @@ private:
     std::function<void(int)> seatStarter_;
     ULONGLONG lastStartAttempt_[multiseat::kMaxSeats] = {}; // engine thread
     std::atomic<uint32_t> retrySoon_{ 0 };                  // seats to retry after a busy refusal
+    std::atomic<uint32_t> seatReady_{ 0 };                  // SeatReady
     std::map<std::string, int> padSession_; // engine thread: controller (HID instance) -> session its player light was cleared for
     std::map<std::string, std::set<std::string>> padAttach_; // engine thread: assigned device -> its wireless controllers' parent IDs
     std::set<std::string> poweredOff_;      // engine thread: wireless controllers switched off this On (once each)

@@ -890,6 +890,13 @@ void PolicyEngine::ApplyOnce()
     // "busy" refusal), and only once the seat's virtual keyboard and mouse are present and
     // settled: Windows asks for them while the seat signs in, and a seat that signs in without
     // them has no input.
+    {
+        uint32_t ready = 0;
+        for (int s = 1; s < kMaxSeats; ++s)
+            if (extraSeat(s) && !cfg.seats[s].account.empty() && !changedDevices[s] && seatCollection[s][0] >= 0 && seatCollection[s][1] >= 0)
+                ready |= 1u << s;
+        seatReady_ = ready;
+    }
     if (seatStarter_)
         for (int s = 1; s < kMaxSeats; ++s) {
             const bool soon = s < 32 && (retrySoon_ & (1u << s));
@@ -1119,10 +1126,19 @@ void PolicyEngine::ApplyOnce()
     // The KVM cycle: each to its own seat, then all to each seat that can take input (a session
     // whose input Multiseat set up, PrepareSeatInput, and both virtual devices), then all to the
     // Desktop.
+    // A seat nobody is signed in to yet counts too while its sign-in screen (the provider's session,
+    // fed by the seat's devices) is up: no stored password, a failed sign-in, or one under way.
+    // Then the KVM shortcut can bring every keyboard to it to type the password.
     std::vector<int> focusSeats = { kFocusAssigned };
-    for (int s = 1; s < kMaxSeats; ++s)
-        if (seatEnabled(s) && seatSession[s] > 0 && inputSession_[s] == seatSession[s] && seatCollection[s][0] >= 0 && seatCollection[s][1] >= 0)
-            focusSeats.push_back(s);
+    for (int s = 1; s < kMaxSeats; ++s) {
+        if (!seatEnabled(s) || seatCollection[s][0] < 0 || seatCollection[s][1] < 0) continue;
+        const bool signedIn = seatSession[s] > 0 && inputSession_[s] == seatSession[s];
+        const bool signInScreen = seatSession[s] < 0 && inputSession_[s] > 0 &&
+                                  std::any_of(sessions.begin(), sessions.end(), [&](const SessionInfo& si) {
+                                      return (int)si.id == inputSession_[s] && si.state != "Disconnected";
+                                  });
+        if (signedIn || signInScreen) focusSeats.push_back(s);
+    }
     focusSeats.push_back(kFocusAllDesktop);
     std::unique_lock<std::mutex> focusLock(focusMu_);
     bool focusChanged = focusSeats != focusSeats_;

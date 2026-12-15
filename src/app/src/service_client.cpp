@@ -183,6 +183,13 @@ bool ServiceClient::SendActive(bool on)
     return ch_->Write(w.data());
 }
 
+bool ServiceClient::SendSignOutSeats()
+{
+    if (!ch_) return false;
+    Writer w(MsgType::SignOutSeats);
+    return ch_->Write(w.data());
+}
+
 bool ServiceClient::SendViewsHidden(int hidden)
 {
     if (!ch_) return false;

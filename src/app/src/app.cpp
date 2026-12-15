@@ -77,6 +77,7 @@ void App::Frame()
     case kPageScreens: DrawDisplays(); break;
     case kPageNetwork: DrawNetwork(); break;
     case kPageApps: DrawApplications(); break;
+    case kPageAbout: DrawAbout(); break;
     default:
         DrawDeviceTree();
         DrawInspector();
@@ -143,7 +144,6 @@ void App::DrawMenuBar()
                               "can never cover it. Off: it stacks like any other window.");
         if (ImGui::MenuItem("Identify monitors")) IdentifyMonitors();
         if (ImGui::MenuItem("Reset layout")) resetLayout_ = true;
-        ImGui::MenuItem("ImGui demo", nullptr, &showDemo_);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Options")) {
@@ -153,6 +153,22 @@ void App::DrawMenuBar()
         ImGui::SetItemTooltip("The most sound Splitseat keeps queued for a seat's output; anything later is skipped, so the\n"
                               "seat's sound stays this close to live. Windows sends a seat's sound in blocks of about 186 ms,\n"
                               "so below about 200 ms it turns choppy. Lower = less lag (games), higher = smoother.");
+        if (ImGui::MenuItem("Show missing devices when loading a config", nullptr, &showLoadReport_)) ImGui::MarkIniSettingsDirty();
+        ImGui::SetItemTooltip("After opening a config: which assigned devices are not plugged in (and any re-matched by port).");
+        ImGui::Separator();
+        ImGui::MenuItem("Sign seats in together", nullptr, &signInTogether_);
+        ImGui::SetItemTooltip("Windows only lets a seat sign in while nobody else is active, so the Desktop is\n"
+                              "disconnected for a moment (a blink) while each seat signs in.\n"
+                              "On: every seat signs in during one blink. Off: one blink per seat.");
+        ImGui::MenuItem("Keep seats signed in when stopped", nullptr, &keepSignedIn_);
+        ImGui::SetItemTooltip("Turning Splitseat off disconnects the seat sessions instead of signing them out.\n"
+                              "The next start only reconnects them, with no blink, and seats come back as they were.\n"
+                              "While off, they keep running (and using memory), and games left running in them\n"
+                              "may still read controllers. Restarting Windows signs them out.");
+        const bool off = service_.Connected() && service_.active == 0;
+        if (ImGui::MenuItem("Sign seats out now", nullptr, false, off)) service_.SendSignOutSeats();
+        ImGui::SetItemTooltip(off ? "Signs every seat session out (closing whatever runs in them)."
+                                  : "Turn Splitseat off first.");
         ImGui::Separator();
         if (ImGui::MenuItem("Clear all assignments")) { assigned_.clear(); records_.clear(); }
         ImGui::EndMenu();
@@ -384,6 +400,11 @@ void App::DrawSeatSound(int s)
     if (!own && noSound && s > 0) {
         const auto& blockers = service_.driverReport.audioBlockers;
         ImGui::TextColored(kBad, "No sound%s", blockers.empty() ? "" : ": a Windows service is blocking it");
+        const bool clicked = ImGui::IsItemClicked();
+        if (!blockers.empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Fix...") || clicked) page_ = kPageApps;
+        }
         if (ImGui::BeginItemTooltip()) {
             ImGui::TextUnformatted("This seat is signed in but Windows never opened its sound channel: Remote Desktop's\n"
                                    "redirector (UmRdpService) did not hear that the seat connected.");
@@ -392,10 +413,7 @@ void App::DrawSeatSound(int s)
                 ImGui::TextUnformatted("These services accept Windows' session notifications but do not answer, which holds\n"
                                        "the notifications up for the redirector:");
                 for (auto& b : blockers) ImGui::BulletText("%s", b.c_str());
-                ImGui::TextUnformatted("Fix: end or restart it (as administrator), then turn Splitseat off and on. For example:\n"
-                                       "  Stop-Process -Id ((((sc.exe queryex FvSvc) | Select-String 'PID') -split ':')[1].Trim()) -Force\n"
-                                       "If it keeps coming back, disable it (NVIDIA FrameView SDK service: part of the NVIDIA\n"
-                                       "App's performance overlay).");
+                ImGui::TextUnformatted("Fix: the Apps page has the commands to stop and disable it (click).");
             } else {
                 ImGui::TextColored(kDim, "Looking for a service that blocks it...");
             }

@@ -257,6 +257,12 @@ private:
     void ApplyLayout(const DisplayLayout& layout);
     void PlaceView(View& v);
     void RestackAndShow();
+    // The taskbar (also topmost) comes forward whenever the Desktop uses it: put every seat
+    // screen it overlaps back above it. Checked a few times a second and on every foreground change.
+    void KeepAboveTaskbar();
+    ULONGLONG nextTaskbarCheck_ = 0;
+    bool foregroundChanged_ = false;
+    static void CALLBACK OnForeground(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD);
     bool EnsureSwapChain(View& v);
     void Render(View& v);
     void RenderSeat(int seat);
@@ -558,6 +564,39 @@ void Compositor::RestackAndShow()
     }
 }
 
+void CALLBACK Compositor::OnForeground(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD)
+{
+    if (g_comp) g_comp->foregroundChanged_ = true;
+}
+
+void Compositor::KeepAboveTaskbar()
+{
+    if (hidden_) return;
+    std::vector<HWND> bars;
+    EnumWindows([](HWND h, LPARAM p) -> BOOL {
+        wchar_t cls[32];
+        if (IsWindowVisible(h) && GetClassNameW(h, cls, 32) && (!wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd")))
+            ((std::vector<HWND>*)p)->push_back(h);
+        return TRUE;
+    }, (LPARAM)&bars);
+    for (auto& v : views_) {
+        if (!v->hwnd || !v->shown || v->cfg.IsWindow() || v->state == ViewState::NoMonitor || !IsWindowVisible(v->hwnd)) continue;
+        RECT vr;
+        GetWindowRect(v->hwnd, &vr);
+        for (HWND bar : bars) {
+            RECT br, both;
+            if (!GetWindowRect(bar, &br) || !IntersectRect(&both, &vr, &br)) continue;
+            bool barAbove = false; // is the taskbar higher in the z-order than the view?
+            for (HWND h = GetWindow(v->hwnd, GW_HWNDPREV); h; h = GetWindow(h, GW_HWNDPREV))
+                if (h == bar) { barAbove = true; break; }
+            if (!barAbove) continue;
+            // Just above the taskbar: whatever is above it (notices, the editor) stays above the view.
+            HWND above = GetWindow(bar, GW_HWNDPREV);
+            SetWindowPos(v->hwnd, above ? above : HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+}
+
 void Compositor::RefreshSources()
 {
     bool used[kMaxSeats * kMaxSeatMonitors] = {};
@@ -843,8 +882,15 @@ void Compositor::SendStatus()
 void Compositor::Run()
 {
     ULONGLONG nextRefresh = 0, nextStatus = 0;
+    const HWINEVENTHOOK fgHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, &Compositor::OnForeground, 0, 0,
+                                                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     for (;;) {
         const ULONGLONG now = GetTickCount64();
+        if (foregroundChanged_ || now >= nextTaskbarCheck_) {
+            foregroundChanged_ = false;
+            nextTaskbarCheck_ = now + 250;
+            KeepAboveTaskbar();
+        }
         if (now >= nextRefresh) {
             nextRefresh = now + 1500;
             RefreshSources();
@@ -872,7 +918,7 @@ void Compositor::Run()
         }
         MSG m;
         while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
-            if (m.message == WM_QUIT) { SetEvent(stop_); { std::lock_guard<std::mutex> lock(clientMu_); if (client_) client_->Close(); } pipeThread_.join(); return; }
+            if (m.message == WM_QUIT) { if (fgHook) UnhookWinEvent(fgHook); SetEvent(stop_); { std::lock_guard<std::mutex> lock(clientMu_); if (client_) client_->Close(); } pipeThread_.join(); return; }
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }

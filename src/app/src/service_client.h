@@ -39,6 +39,7 @@ public:
     bool SendActive(bool on);    // Multiseat on/off
     bool SendFocus(int seat);    // KVM: this PC's keyboard and mouse to 'seat' (0 = the Desktop, -1 = next)
     bool SendViewsHidden(int hidden); // 0, 1, -1 = toggle
+    bool SendSignOutSeats();     // only while Splitseat is off
     // Seat accounts. The password is only passed on (never kept); "" = forget.
     bool SendSeatPassword(int seat, const std::string& account, const std::string& password);
     bool SendCreateAccount(int seat, const std::string& account, const std::string& password);

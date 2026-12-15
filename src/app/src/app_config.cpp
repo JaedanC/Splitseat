@@ -75,12 +75,16 @@ void App::RegisterSettingsHandler()
         else if (strncmp(line, "LastConfig=", 11) == 0) app->lastConfigPref_ = line + 11;
         else if (strncmp(line, "Page=", 5) == 0) app->page_ = std::clamp(atoi(line + 5), 0, (int)kPageCount - 1);
         else if (strncmp(line, "KeepAbove=", 10) == 0) app->keepAbove_ = atoi(line + 10) != 0;
+        else if (strncmp(line, "LoadReport=", 11) == 0) app->showLoadReport_ = atoi(line + 11) != 0;
+        else if (strncmp(line, "MainAdapter=", 12) == 0) app->mainAdapterPref_ = line + 12;
     };
     h.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuffer* buf) {
         App* app = (App*)handler->UserData;
         buf->appendf("[%s][Prefs]\n", handler->TypeName);
         buf->appendf("AutoLoad=%d\n", app->autoLoad_ ? 1 : 0);
         buf->appendf("KeepAbove=%d\n", app->keepAbove_ ? 1 : 0);
+        buf->appendf("LoadReport=%d\n", app->showLoadReport_ ? 1 : 0);
+        buf->appendf("MainAdapter=%s\n", app->mainAdapterPref_.c_str());
         buf->appendf("LastConfig=%s\n\n", app->configPath_.c_str());
     };
     ImGui::AddSettingsHandler(&h);
@@ -120,6 +124,8 @@ multiseat::Config App::ToConfig() const
     c.hotkeyNext = hotkeyNext_;
     c.steamPerSeat = steamPerSeat_;
     c.audioLatencyMs = audioLatencyMs_;
+    c.signInTogether = signInTogether_;
+    c.keepSignedIn = keepSignedIn_;
     return c;
 }
 
@@ -149,6 +155,8 @@ void App::FromConfig(const multiseat::Config& c)
     hotkeyNext_ = c.hotkeyNext;
     steamPerSeat_ = c.steamPerSeat;
     audioLatencyMs_ = c.audioLatencyMs;
+    signInTogether_ = c.signInTogether;
+    keepSignedIn_ = c.keepSignedIn;
     selectedView_ = -1;
     LayoutChanged();
 }
@@ -216,7 +224,7 @@ bool App::LoadConfig(const std::string& path)
     }
     for (auto& [id, seat] : assigned_) RememberDevice(id);
 
-    openReport_ = !report_.offline.empty() || !report_.remapped.empty();
+    openReport_ = showLoadReport_ && (!report_.offline.empty() || !report_.remapped.empty());
     ImGui::MarkIniSettingsDirty();
     UpdateTitle();
     return true;
@@ -264,6 +272,8 @@ void App::NewConfig()
     hotkeyNext_ = multiseat::kDefaultHotkeyNext;
     steamPerSeat_ = true;
     audioLatencyMs_ = 250;
+    signInTogether_ = true;
+    keepSignedIn_ = false;
     assigned_.clear();
     policy_.clear();
     records_.clear();
@@ -340,6 +350,14 @@ void App::DrawConfigReport()
         }
     }
     ImGui::Spacing();
+    if (report_.error.empty()) {
+        bool dontShow = !showLoadReport_;
+        if (ImGui::Checkbox("Don't show this when loading a config", &dontShow)) {
+            showLoadReport_ = !dontShow;
+            ImGui::MarkIniSettingsDirty();
+        }
+        ImGui::SetItemTooltip("Options > Show missing devices when loading a config turns it back on.");
+    }
     if (ImGui::Button("OK", ImVec2(ImGui::GetFontSize() * 6, 0))) ImGui::CloseCurrentPopup();
     if (report_.error.empty() && !report_.offline.empty()) {
         ImGui::SameLine();

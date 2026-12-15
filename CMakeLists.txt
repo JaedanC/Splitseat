@@ -48,6 +48,7 @@ add_subdirectory(src/service)       # MultiseatService.exe (session 0, owns the 
 add_subdirectory(src/agent)         # MultiseatAgent.exe (one per seat session)
 add_subdirectory(src/app)           # MultiseatFrontend.exe: the Splitseat app
 add_subdirectory(src/compositor)    # MultiseatCompositor.exe (seat screens on the console's monitors)
+add_subdirectory(src/credprov)      # MultiseatCredProv.dll (unlocks a seat session the service has put back)
 add_subdirectory(src/provider)      # MultiseatProtocol.dll (seat session provider, loaded by Remote Desktop Services)
 add_subdirectory(src/tools/vinput)  # MultiseatVInputCtl.exe (dev: virtual keyboard/mouse control)
 add_subdirectory(src/tools/access)  # MultiseatAccessCtl.exe (dev: device-access filter control)

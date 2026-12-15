@@ -32,6 +32,43 @@ std::string App::ServiceStatusText() const
     return s;
 }
 
+// The service binary next to this program (the build folder, or the install itself) against the
+// one Windows runs: different files = an app newer (or older) than the installed service.
+std::string App::ServiceMismatch()
+{
+    wchar_t self[MAX_PATH];
+    if (!GetModuleFileNameW(nullptr, self, MAX_PATH)) return "";
+    std::wstring sibling = self;
+    sibling = sibling.substr(0, sibling.find_last_of(L"\\/") + 1) + L"MultiseatService.exe";
+    std::wstring installed;
+    if (SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)) {
+        if (SC_HANDLE svc = OpenServiceW(scm, multiseat::kServiceName, SERVICE_QUERY_CONFIG)) {
+            DWORD need = 0;
+            QueryServiceConfigW(svc, nullptr, 0, &need);
+            std::vector<BYTE> buf(need + 16);
+            auto* qc = (QUERY_SERVICE_CONFIGW*)buf.data();
+            if (QueryServiceConfigW(svc, qc, (DWORD)buf.size(), &need) && qc->lpBinaryPathName) {
+                installed = qc->lpBinaryPathName;
+                if (!installed.empty() && installed[0] == L'"') installed = installed.substr(1, installed.find(L'"', 1) - 1);
+                else installed = installed.substr(0, installed.find(L".exe") == std::wstring::npos ? installed.size() : installed.find(L".exe") + 4);
+            }
+            CloseServiceHandle(svc);
+        }
+        CloseServiceHandle(scm);
+    }
+    if (installed.empty() || _wcsicmp(installed.c_str(), sibling.c_str()) == 0) return "";
+    WIN32_FILE_ATTRIBUTE_DATA a{}, b{};
+    if (!GetFileAttributesExW(sibling.c_str(), GetFileExInfoStandard, &a) || !GetFileAttributesExW(installed.c_str(), GetFileExInfoStandard, &b)) return "";
+    const ULONGLONG ta = ((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime;
+    const ULONGLONG tb = ((ULONGLONG)b.ftLastWriteTime.dwHighDateTime << 32) | b.ftLastWriteTime.dwLowDateTime;
+    const bool sameSize = a.nFileSizeLow == b.nFileSizeLow && a.nFileSizeHigh == b.nFileSizeHigh;
+    const ULONGLONG diff = ta > tb ? ta - tb : tb - ta;
+    if (sameSize && diff < 20000000ull) return ""; // within 2 s: a copy of the same build
+    return std::string("This app is from ") + Utf8(sibling.substr(0, sibling.find_last_of(L'\\'))) + ",\nbut Windows runs the service from " +
+           Utf8(installed) + (ta > tb ? ", which is older" : ", which is a different build") +
+           ".\nSettings the installed service does not know do nothing. To update it:\n  python scripts/setup.py install";
+}
+
 bool App::ServiceInSync() const
 {
     return service_.hasConfig && service_.configText == SerializeConfig();

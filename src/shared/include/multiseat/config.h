@@ -78,6 +78,13 @@ struct Config {
     // Seat audio: the seat sound delay, the most sound queued for a seat's output (60..1000 ms).
     // Windows sends a seat's sound in ~186 ms blocks, so below ~200 ms it gets choppy.
     int audioLatencyMs = 250;
+    // Seat sign-ins. Client Windows refuses a new sign-in while another session is active, so the
+    // Desktop is disconnected for a moment while a seat signs in.
+    // signInTogether: sign every seat in while the Desktop is away once (one blink, not one per seat).
+    // keepSignedIn: turning Splitseat off disconnects the seat sessions instead of signing them
+    // out; the next start only reconnects them, which needs no blink.
+    bool signInTogether = true;
+    bool keepSignedIn = false;
 
     Config() { Reset(); }
     void Reset();                                 // default seats, no devices

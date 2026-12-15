@@ -83,7 +83,8 @@ private:
     std::vector<multiseat::SeatMonitorSpec> SeatSpecs(int seat) const;
     void UpdateSimulatedMonitors();          // restart test patterns when a seat's monitors change
     // ---- shell and Room page (app_room.cpp)
-    enum Page { kPageRoom, kPageScreens, kPageNetwork, kPageApps, kPageAdvanced, kPageCount };
+    enum Page { kPageRoom, kPageScreens, kPageNetwork, kPageApps, kPageAdvanced, kPageAbout, kPageCount };
+    void DrawAbout(); // app_about.cpp
     int page_ = kPageRoom;
     void DrawShell();                      // top bar, sidebar, the pages' dockspaces
     void BuildPageLayout(int page, ImGuiID id, ImVec2 size);
@@ -171,7 +172,20 @@ private:
     // ---- network (app_network.cpp)
     void DrawNetwork();
     // A seat's network address picker (seat card: compact; Network tab: with its options).
-    void DrawSeatAddress(Seat& seat, int s, bool compact);
+    void DrawSeatAddress(Seat& seat, int s);       // the Room page's row: one combo with every choice
+    void DrawAddressMenuItems(Seat& seat, int s);  // the addresses a seat can take, and New address
+    void DrawAdapterPicker(Seat& seat);            // own adapter: which vEthernet
+    void OpenNewAddress(int s);
+    ImVec4 NetColor(int s) const;                  // green: on its own address now; amber waiting; red error
+    const NetAdapter* MainAdapter() const;         // the adapter with the router
+    std::string SeatAddressText(int s) const;      // the address a seat is seen with
+    float DrawNetworkPicture(float width);         // router - this PC - the seats
+    void DrawNetSeatColumn(int s, float width);
+    void DrawNetworkDetails();                     // the right panel: switch, adapters, sockets
+    void DrawSoundBlockers();                      // Apps page: services that keep seats' sound from starting
+    std::string ServiceMismatch();                 // "" or why the installed service is not this build's
+    std::string serviceMismatch_;
+    double nextServiceCheck_ = 0;
     void DrawSeatAddressStatus(int s);   // live state from the service
     void DrawNewAddressPopup();
     void SuggestAddress();               // a free-looking address on newAddrAdapter_'s network
@@ -194,6 +208,10 @@ private:
     void CloseLocalSteam(); // this desktop's Steam: steam.exe -shutdown
     bool steamPerSeat_ = true;
     int audioLatencyMs_ = 250;            // seat sound delay (config audio_latency_ms)
+    bool signInTogether_ = true;          // config sign_in_together
+    bool showLoadReport_ = true;          // ini LoadReport: the "Configuration" popup after loading
+    std::string mainAdapterPref_;         // ini MainAdapter: the Network page's "This PC" adapter ("" = automatic)
+    bool keepSignedIn_ = false;           // config keep_signed_in
 
     // ---- virtual keyboards and mice (app_vinput.cpp)
     void DrawVirtualInput();

@@ -1,0 +1,4 @@
+LIBRARY MultiseatCredProv
+EXPORTS
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE

@@ -550,7 +550,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
             std::lock_guard<std::mutex> lock(mu_);
             mine = startingSeat_ == seat;
         }
-        if (mine) ReattachConsole(what);
+        if (mine) ReattachConsole(what, kind == SeatSessionEventKind::LoggedOn);
         if (engine_) engine_->Wake(); // re-evaluate now (routes, policies)
         return true;
     }
@@ -633,6 +633,36 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
     case MsgType::GetSeatAccounts:
         SendTo(c, SeatAccountsMessage());
         return true;
+    case MsgType::SeatUnlock: {
+        const uint32_t session = r.u32();
+        if (!r.good()) return false;
+        SendTo(c, SeatUnlockReply(c, session));
+        return true;
+    }
+    case MsgType::SignOutSeats: {
+        if (!CallerIsAdmin(c) && c->session != WTSGetActiveConsoleSessionId()) {
+            SendTo(c, ErrorMessage("only an administrator or the console user may sign seats out"));
+            return true;
+        }
+        ++threads_;
+        std::thread([this, c] { // waits for the sessions to end
+            std::string error;
+            {
+                std::lock_guard<std::mutex> lock(activeMu_);
+                if (active_) error = "turn Splitseat off first";
+                else SignOutSeats(true);
+            }
+            if (error.empty()) {
+                Writer w(MsgType::Ack);
+                w.str("Seats signed out.");
+                SendTo(c, w.data());
+            } else {
+                SendTo(c, ErrorMessage(error));
+            }
+            --threads_;
+        }).detach();
+        return true;
+    }
     case MsgType::StartSeat: {
         const int seat = r.u8();
         if (!r.good()) return false;
@@ -930,7 +960,7 @@ void Server::SetActive(bool on, const char* why)
         Log("Splitseat turned ON (%s)", why);
     } else {
         active_ = false;
-        SignOutSeats();  // first: their sessions release the seat devices
+        SignOutSeats(false); // first: their sessions release the seat devices (unless kept, disconnected)
         engine_->Stop(); // then routes and policies cleared, seat virtual devices removed
         Log("Splitseat turned OFF (%s)", why);
     }
@@ -938,7 +968,9 @@ void Server::SetActive(bool on, const char* why)
 }
 
 // Sign out every seat's session (not the console's, even if a seat uses the console account).
-void Server::SignOutSeats()
+// With "keep seats signed in" (and !force), disconnect them instead: they keep running, and the
+// next start reconnects them without a sign-in, so the Desktop does not blink.
+void Server::SignOutSeats(bool force)
 {
     Config cfg;
     {
@@ -947,6 +979,19 @@ void Server::SignOutSeats()
         ParseConfig(configText_, cfg, err);
     }
     const DWORD console = WTSGetActiveConsoleSessionId();
+    if (cfg.keepSignedIn && !force) {
+        for (auto& si : EnumerateSessions()) {
+            if (si.id == 0 || si.id == console || si.user.empty() || si.state == "Disconnected") continue;
+            for (int s = 1; s < cfg.seatCount; ++s) {
+                const std::string& account = cfg.seats[s].account;
+                if (account.empty() || !(EqualsI(si.user, account) || EndsWithI(si.user, "\\" + account))) continue;
+                const BOOL ok = WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, si.id, TRUE);
+                Log("%s: session %lu (%s) kept signed in, disconnected%s", SeatLabel(s).c_str(), (unsigned long)si.id, si.user.c_str(), ok ? "" : " failed");
+                break;
+            }
+        }
+        return;
+    }
     std::vector<uint32_t> pending;
     for (auto& si : EnumerateSessions()) {
         if (si.id == 0 || si.id == console || si.user.empty()) continue;
@@ -992,7 +1037,7 @@ bool Server::CallerIsAdmin(const ClientPtr& c)
     return member != FALSE;
 }
 
-bool Server::StartSeatSession(int seat, std::string& error, bool restore)
+bool Server::StartSeatSession(int seat, std::string& error, bool restore, bool together)
 {
     Config cfg;
     {
@@ -1025,7 +1070,8 @@ bool Server::StartSeatSession(int seat, std::string& error, bool restore)
     }
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (startingSeat_ >= 0 || (restoring_ && !restore)) { seatcred::Wipe(password); error = kSeatBusy; return false; }
+        const bool mineToTake = together && startingSeat_ == kSigningInTogether;
+        if ((startingSeat_ >= 0 && !mineToTake) || (restoring_ && !restore)) { seatcred::Wipe(password); error = kSeatBusy; return false; }
         startingSeat_ = seat;
         reconnectSeat_ = existing ? seat : -1;
         reconnectFrom_ = existing;
@@ -1035,7 +1081,14 @@ bool Server::StartSeatSession(int seat, std::string& error, bool restore)
     // question). The provider raises a connection without credentials; once termsrv reports that
     // connection's (LogonUI) session, ReconnectSeatTo moves the old session onto it.
     if (existing) {
+        // (Tried 2026-12-15: the same connection WITH the seat's credentials gets client Windows'
+        // "another user is signed in" question too. Hence the move, then UnlockSeat.)
         seatcred::Wipe(password);
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            unlockUntil_[seat] = GetTickCount64() + 120000; // it comes back locked: the credential provider unlocks it
+            unlockSession_[seat] = existing;
+        }
         Writer w(MsgType::StartSeatSession);
         w.u8((uint8_t)seat);
         w.str("");
@@ -1085,7 +1138,8 @@ bool Server::StartSeatSession(int seat, std::string& error, bool restore)
     }
     {
         std::lock_guard<std::mutex> lock(mu_);
-        pendingSeats_ = others;
+        for (int s : others) // in a "sign in together" round, added to the seats already waiting
+            if (std::find(pendingSeats_.begin(), pendingSeats_.end(), s) == pendingSeats_.end()) pendingSeats_.push_back(s);
     }
     const DWORD console = WTSGetActiveConsoleSessionId();
     const std::string consoleUser = SessionUser(console);
@@ -1124,6 +1178,94 @@ bool Server::StartSeatSession(int seat, std::string& error, bool restore)
         --threads_;
     }).detach();
     return true;
+}
+
+void Server::ContinueSignIns()
+{
+    // The next enabled seat with a stored password and no session. Waits up to 10 s for one whose
+    // virtual keyboard and mouse are still being set up.
+    for (int i = 0; i < 40; ++i) {
+        if (WaitForSingleObject(stop_, 250) == WAIT_OBJECT_0 || !active_ || !engine_) break;
+        Config cfg;
+        uint32_t tried;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            std::string perr;
+            ParseConfig(configText_, cfg, perr);
+            tried = togetherTried_;
+        }
+        int next = -1;
+        bool waiting = false;
+        for (int s = 1; s < cfg.seatCount && next < 0; ++s) {
+            if (!cfg.seats[s].enabled || cfg.seats[s].account.empty() || (tried & (1u << s)) || !seatcred::Has(s) || SeatSession(s)) continue;
+            if (engine_->SeatReady(s)) next = s;
+            else waiting = true;
+        }
+        if (next < 0) {
+            if (waiting) continue;
+            break;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            togetherTried_ |= 1u << next;
+        }
+        Log("%s: signing in while the console is still away (sign seats in together)", SeatLabel(next).c_str());
+        std::string e;
+        if (StartSeatSession(next, e, false, true)) return; // its sign-in ends in ReattachConsole again
+        Log("%s session not started: %s", SeatLabel(next).c_str(), e.c_str());
+    }
+    ReattachConsole("seats signed in together");
+}
+
+// The credential provider in a session's lock screen asks whether to unlock it (credprov/). Only
+// LogonUI itself, in that session, gets an answer; it gets the seat's password only for a seat the
+// service is putting back right now (StartSeatSession), once that session is active again.
+std::string Server::SeatUnlockReply(const ClientPtr& c, DWORD session)
+{
+    Writer w(MsgType::SeatUnlockReply);
+    auto answer = [&](int state) { w.u8((uint8_t)state); w.str(""); w.str(""); w.str(""); return w.data(); };
+    if (c->session != session) return answer(0);
+    wchar_t image[MAX_PATH] = {}, expected[MAX_PATH] = {};
+    DWORD len = MAX_PATH;
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, c->pid);
+    const bool named = proc && QueryFullProcessImageNameW(proc, 0, image, &len);
+    if (proc) CloseHandle(proc);
+    GetSystemDirectoryW(expected, MAX_PATH);
+    wcscat_s(expected, L"\\LogonUI.exe");
+    if (!named || _wcsicmp(image, expected) != 0) {
+        Log("Seat unlock request from pid %lu refused: not LogonUI", c->pid);
+        return answer(0);
+    }
+    int seat = -1;
+    for (int s = 1; s < kMaxSeats && seat < 0; ++s)
+        if (SeatSession(s) == session) seat = s;
+    if (seat < 0) return answer(0); // the Desktop, or nobody's seat
+    std::string state;
+    SeatSession(seat, &state);
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (unlockSession_[seat] != session || GetTickCount64() > unlockUntil_[seat] || state != "Active") return answer(1);
+        unlockUntil_[seat] = 0;
+    }
+    Config cfg;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        std::string perr;
+        ParseConfig(configText_, cfg, perr);
+    }
+    std::wstring password, storedFor;
+    if (!seatcred::Load(seat, password, &storedFor)) return answer(1);
+    const std::string& account = cfg.seats[seat].account;
+    const size_t slash = account.find('\\');
+    w.u8(2);
+    w.str(slash == std::string::npos ? account : account.substr(slash + 1));
+    w.str(slash == std::string::npos ? "." : account.substr(0, slash));
+    std::string utf8 = Utf8(password);
+    seatcred::Wipe(password);
+    w.str(utf8);
+    SecureZeroMemory(utf8.data(), utf8.size());
+    Log("%s: unlocking its session %lu after putting it back", SeatLabel(seat).c_str(), (unsigned long)session);
+    return w.data();
 }
 
 DWORD Server::SeatSession(int seat, std::string* state)
@@ -1189,8 +1331,25 @@ void Server::RestoreSeats(std::vector<int> seats)
     }).detach();
 }
 
-void Server::ReattachConsole(const char* why)
+void Server::ReattachConsole(const char* why, bool signedIn)
 {
+    // "Sign seats in together": the console is away already, so sign the other waiting seats in
+    // now rather than putting it back and taking it away again for each of them.
+    if (signedIn && active_) {
+        Config cfg;
+        std::lock_guard<std::mutex> lock(mu_);
+        std::string perr;
+        ParseConfig(configText_, cfg, perr);
+        if (cfg.signInTogether && pendingConsole_ >= 0) {
+            if (startingSeat_ > 0 && startingSeat_ < 32) togetherTried_ |= 1u << startingSeat_;
+            startingSeat_ = kSigningInTogether; // nobody else starts a seat meanwhile
+            reconnectSeat_ = -1;
+            reconnectFrom_ = 0;
+            ++threads_;
+            std::thread([this] { ContinueSignIns(); --threads_; }).detach();
+            return;
+        }
+    }
     int session;
     std::vector<int> seats;
     {
@@ -1200,6 +1359,7 @@ void Server::ReattachConsole(const char* why)
         startingSeat_ = -1;
         reconnectSeat_ = -1;
         reconnectFrom_ = 0;
+        togetherTried_ = 0;
         seats.swap(pendingSeats_);
     }
     if (!seats.empty()) RestoreSeats(seats);

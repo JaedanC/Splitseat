@@ -536,28 +536,54 @@ void App::DrawSeatDropTargets()
 {
     if (!ImGui::Begin("Drop onto a seat")) { ImGui::End(); return; }
     const float fs = ImGui::GetFontSize();
-    ImGui::TextColored(kDim, "Drag any device or hub from the tree onto a seat.");
+    ImGui::TextColored(kDim, "Drag any device or hub from the tree, or a tile, onto a seat.");
     std::vector<int> counts(seatCount_ + 1, 0);
     for (const auto& [id, seat] : assigned_)
         if (seat >= 0 && seat < seatCount_) ++counts[seat];
+    const std::vector<RoomTile> tiles = CollectRoomTiles();
+    const ImGuiPayload* dragging = ImGui::GetDragDropPayload();
+    const bool draggingDevice = dragging && dragging->IsDataType(kDevicePayload);
+    const float gap = fs * 0.6f;
     for (int s = -1; s < seatCount_; ++s) {
         const ImVec4 c = s >= 0 ? seats_[s].color : kDim;
-        const ImVec2 a = ImGui::GetCursorScreenPos();
-        const float w = ImGui::GetContentRegionAvail().x, h = fs * 2.4f;
         ImGui::PushID(s);
-        ImGui::InvisibleButton("drop", ImVec2(w, h));
-        const bool over = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && ImGui::GetDragDropPayload();
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(c.x, c.y, c.z, s >= 0 ? 1.0f : 0.5f));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, s >= 0 ? ImVec4(0.13f, 0.14f, 0.17f, 1) : ImVec4(0.10f, 0.105f, 0.12f, 1));
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, fs * 0.4f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.5f);
+        ImGui::BeginChild("drop", ImVec2(ImGui::GetContentRegionAvail().x, 0),
+                          ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor(2);
+        {
+            const ImVec2 a = ImGui::GetCursorScreenPos();
+            const float w = ImGui::GetContentRegionAvail().x, h = fs * 1.4f;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(ImVec2(a.x, a.y + h * 0.5f - fs * 0.3f), ImVec2(a.x + fs * 0.6f, a.y + h * 0.5f + fs * 0.3f), Col(c), fs * 0.12f);
+            dl->AddText(ImVec2(a.x + fs * 1.0f, a.y + (h - fs) * 0.5f), IM_COL32_WHITE, s >= 0 ? seats_[s].name.c_str() : "Not assigned");
+            char right[48];
+            if (s >= 0) snprintf(right, sizeof(right), "%d assigned", counts[s]);
+            else snprintf(right, sizeof(right), "every seat can use these");
+            dl->AddText(ImVec2(a.x + w - ImGui::CalcTextSize(right).x, a.y + (h - fs) * 0.5f), Col(kDim), right);
+            ImGui::Dummy(ImVec2(w, h));
+        }
+        const float tw = ImGui::GetContentRegionAvail().x;
+        const int perLine = std::max(1, (int)((tw + gap) / (fs * 13 + gap)));
+        const float tileW = (tw - gap * (perLine - 1)) / perLine;
+        int n = 0;
+        for (const RoomTile& t : tiles) {
+            if (t.seat != s) continue;
+            if (n++ % perLine) ImGui::SameLine(0, gap); // a row is as tall as its tallest tile
+            ImGui::BeginGroup();
+            DrawDeviceTile(t, tileW);
+            ImGui::EndGroup();
+        }
+        if (!n) ImGui::TextColored(kDim, draggingDevice ? "Drop it here." : "Nothing yet.");
+        ImGui::EndChild();
+        if (draggingDevice && ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()))
+            ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), Col(c), fs * 0.4f, 0, 3.0f);
         DeviceDropTarget(s);
         ImGui::PopID();
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->AddRectFilled(a, ImVec2(a.x + w, a.y + h), Col(over ? ImVec4(c.x * 0.35f, c.y * 0.35f, c.z * 0.35f, 1) : ImVec4(0.13f, 0.14f, 0.17f, 1)), fs * 0.4f);
-        dl->AddRect(a, ImVec2(a.x + w, a.y + h), Col(c, s >= 0 ? 1.0f : 0.5f), fs * 0.4f, 0, over ? 2.5f : 1.5f);
-        dl->AddRectFilled(ImVec2(a.x + fs * 0.6f, a.y + h * 0.5f - fs * 0.3f), ImVec2(a.x + fs * 1.2f, a.y + h * 0.5f + fs * 0.3f), Col(c), fs * 0.12f);
-        dl->AddText(ImVec2(a.x + fs * 1.6f, a.y + (h - fs) * 0.5f), IM_COL32_WHITE, s >= 0 ? seats_[s].name.c_str() : "Not assigned");
-        char right[48];
-        if (s >= 0) snprintf(right, sizeof(right), "%d assigned", counts[s]);
-        else snprintf(right, sizeof(right), "every seat can use it");
-        dl->AddText(ImVec2(a.x + w - ImGui::CalcTextSize(right).x - fs * 0.6f, a.y + (h - fs) * 0.5f), Col(kDim), right);
     }
     ImGui::End();
 }

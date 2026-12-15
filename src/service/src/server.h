@@ -54,9 +54,14 @@ private:
     //    a connection without credentials and the old session is moved onto it
     //    (WTSConnectSession, as the console is), see ReconnectSeatTo.
     // restore: a seat RestoreSeats puts back (allowed while the others are being restored).
-    bool StartSeatSession(int seat, std::string& error, bool restore = false);
+    // together: the next seat of a "sign seats in together" round (ContinueSignIns).
+    bool StartSeatSession(int seat, std::string& error, bool restore = false, bool together = false);
     static constexpr const char* kSeatBusy = "another seat is signing in";
-    void ReattachConsole(const char* why);
+    // A seat sign-in ended (signedIn: successfully). Puts the console and the disconnected seats
+    // back, unless "sign seats in together" signs the next seat in first.
+    void ReattachConsole(const char* why, bool signedIn = false);
+    void ContinueSignIns(); // signs in the seats still waiting while the console is away, then reattaches it
+    static constexpr int kSigningInTogether = 1000; // startingSeat_ while ContinueSignIns looks for the next seat
     void ReconnectSeatTo(int seat, DWORD oldSession, DWORD tempSession);
     // After a sign-in: the seats disconnected for it, one at a time.
     void RestoreSeats(std::vector<int> seats);
@@ -64,7 +69,8 @@ private:
     // Multiseat on/off. Off (the state after every start): drivers in pass-through, seat
     // sessions signed out, no seat sign-ins. On: the policy engine runs, seats start.
     void SetActive(bool on, const char* why);
-    void SignOutSeats();
+    // Off: sign the seat sessions out, or with keep_signed_in (and !force) only disconnect them.
+    void SignOutSeats(bool force = true);
     std::string ActiveMessage() const;
     std::string FocusMessage() const;
     std::string SeatAccountsMessage();
@@ -86,6 +92,12 @@ private:
     int pendingConsole_ = -1;              // console session disconnected for a seat sign-in (startMu_... see cpp)
     int startingSeat_ = -1;
     std::vector<int> pendingSeats_;        // seats whose sessions were disconnected for the current sign-in
+    uint32_t togetherTried_ = 0;           // seats already tried in this "sign in together" round
+    // A seat being put back (reconnected) comes back to its lock screen: the credential provider in
+    // that session (credprov/) may unlock it until then (GetTickCount64), once it is active again.
+    ULONGLONG unlockUntil_[multiseat::kMaxSeats] = {};
+    DWORD unlockSession_[multiseat::kMaxSeats] = {};
+    std::string SeatUnlockReply(const ClientPtr& c, DWORD session);
     int reconnectSeat_ = -1;               // seat being put back onto a credential-less connection
     DWORD reconnectFrom_ = 0;              // ...its (disconnected) session
     std::atomic<bool> restoring_{ false }; // RestoreSeats is putting seats back: no new sign-ins

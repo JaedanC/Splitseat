@@ -54,6 +54,10 @@ WINSTATION = TS + r"\WinStations\Multiseat"
 RDP_TCP = TS + r"\WinStations\RDP-Tcp"
 PROVIDER_CLSID = "{2D3F3AB7-54D6-4DE8-AD1B-A10A5D0753BA}"
 PROVIDER_KEY = r"Registry::HKEY_CLASSES_ROOT\CLSID" + "\\" + PROVIDER_CLSID
+# The credential provider that unlocks a seat session the service has just put back (src/credprov).
+CREDPROV_CLSID = "{D46EDE29-B0E3-4325-A4C8-AF512BDA797A}"
+CREDPROV_KEY = r"Registry::HKEY_CLASSES_ROOT\CLSID" + "\\" + CREDPROV_CLSID
+CREDPROV_LIST = r"HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers" + "\\" + CREDPROV_CLSID
 CLASS_KEYS = {
     "Keyboard": r"HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4D36E96B-E325-11CE-BFC1-08002BE10318}",
     "Mouse": r"HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4D36E96F-E325-11CE-BFC1-08002BE10318}",
@@ -705,6 +709,8 @@ def first_install(args, pkg: Path) -> None:
     ps("Start-Service TermService")
     add_journal({"kind": "restart-termservice"})
     ensure_listener()
+    step("Seat unlock (credential provider)")
+    register_credprov()
 
     step("Splitseat service")
     add_journal({"kind": "service"})
@@ -716,6 +722,19 @@ def first_install(args, pkg: Path) -> None:
     good("Splitseat is installed. It is Off: nothing changes until you switch it On in the Splitseat app.")
     say("Next: open Splitseat (Start menu), pick each seat's account and password on its card, place its screen in Displays.")
     say(f"Emergency removal without a keyboard: {RECOVERY} (from the Windows Recovery Environment).")
+
+
+def register_credprov() -> None:
+    """LogonUI loads it in every session; it only acts on a seat the service is putting back."""
+    if not (INSTALL_DIR / "MultiseatCredProv.dll").exists():
+        return
+    for key in (CREDPROV_KEY, CREDPROV_LIST):
+        if not reg_exists(key):
+            add_journal({"kind": "reg-key", "path": key})
+    reg_set(CREDPROV_KEY, "", "Splitseat seat unlock", winreg.REG_SZ)
+    reg_set(CREDPROV_KEY + r"\InprocServer32", "", str(INSTALL_DIR / "MultiseatCredProv.dll"), winreg.REG_SZ)
+    reg_set(CREDPROV_KEY + r"\InprocServer32", "ThreadingModel", "Apartment", winreg.REG_SZ)
+    reg_set(CREDPROV_LIST, "", "Splitseat seat unlock", winreg.REG_SZ)
 
 
 def start_menu_link() -> None:
@@ -745,6 +764,7 @@ def update(args, pkg: Path) -> None:
     finally:
         ps("Start-Service TermService", check=False)
     ensure_listener()
+    register_credprov()
     start_menu_link()
     # The service keeps its name; what Services shows follows the app's name.
     run(["sc.exe", "config", "MultiseatService", "DisplayName=", "Splitseat Service"], check=False)
@@ -930,6 +950,8 @@ def cmd_uninstall(args) -> int:
         reg_delete_key(WINSTATION)
         good("Splitseat listener removed")
     reg_delete_key(PROVIDER_KEY)
+    reg_delete_key(CREDPROV_LIST)
+    reg_delete_key(CREDPROV_KEY)
 
     # The journal in reverse: registry values, certificates, accounts, files, test signing.
     testsigning = None

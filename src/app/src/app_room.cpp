@@ -124,6 +124,11 @@ void PageGlyph(ImDrawList* dl, int page, ImVec2 c, float size, ImU32 col)
             dl->AddRect(ImVec2(x, y), ImVec2(x + s * 0.75f, y + s * 0.75f), col, s * 0.15f, 0, t);
         }
         break;
+    case 5: // About: an "i" in a circle
+        dl->AddCircle(c, s * 0.85f, col, 20, t);
+        dl->AddCircleFilled(ImVec2(c.x, c.y - s * 0.4f), t * 0.9f, col);
+        dl->AddLine(ImVec2(c.x, c.y - s * 0.12f), ImVec2(c.x, c.y + s * 0.5f), col, t * 1.2f);
+        break;
     default: // Advanced: a wrench-ish set of sliders
         for (int i = 0; i < 3; ++i) {
             const float y = c.y - s * 0.6f + i * s * 0.6f, k = c.x - s * 0.5f + ((i * 7) % 3) * s * 0.5f;
@@ -167,19 +172,21 @@ void Logo(ImDrawList* dl, ImVec2 p, float size)
     box(18, 53, 28, 4, 2, edge);
 }
 
-const char* const kPageNames[] = { "Room", "Screens", "Network", "Apps", "Advanced" };
+const char* const kPageNames[] = { "Room", "Screens", "Network", "Apps", "Advanced", "About" };
 const char* const kPageHints[] = {
     "The seats, their screens and every keyboard, mouse, controller and headset: who gets what.",
     "Where each seat's screen goes on the monitors, its resolution and refresh rate.",
     "Each seat's network connection.",
     "Programs that need help to run once per seat, such as Steam.",
     "Everything else, for power users: the full device tree, sessions, drivers, the input monitor...",
+    "Splitseat's version, its GitHub page and which build of each part is installed.",
 };
 
 ImGuiID PageDockId(int page)
 {
     char name[32];
-    snprintf(name, sizeof(name), "SplitseatPage%d", page); // (renamed with the Room's new layout: built afresh once)
+    // Renamed when a page's layout changes, so it is built afresh once (the Room's; then the Network page's).
+    snprintf(name, sizeof(name), page == 2 ? "SplitseatPage%d.2" : "SplitseatPage%d", page);
     return ImHashStr(name);
 }
 
@@ -250,8 +257,15 @@ void App::BuildPageLayout(int page, ImGuiID id, ImVec2 size)
         break;
     }
     case kPageScreens: ImGui::DockBuilderDockWindow("Displays", id); break;
-    case kPageNetwork: ImGui::DockBuilderDockWindow("Network", id); break;
+    case kPageNetwork: {
+        ImGuiID main, details;
+        ImGui::DockBuilderSplitNode(id, ImGuiDir_Right, 0.28f, &details, &main);
+        ImGui::DockBuilderDockWindow("Network", main);
+        ImGui::DockBuilderDockWindow("Network details", details);
+        break;
+    }
     case kPageApps: ImGui::DockBuilderDockWindow("Applications", id); break;
+    case kPageAbout: ImGui::DockBuilderDockWindow("About", id); break;
     default: {
         ImGuiID left, rest, right, center, bottom, leftBottom;
         ImGui::DockBuilderSplitNode(id, ImGuiDir_Left, 0.40f, &left, &rest);
@@ -377,6 +391,16 @@ void App::DrawShell()
     ImGui::SetItemTooltip("%s\nFile > Save (Ctrl+S) keeps the seats, accounts and device assignments.",
                           configPath_.empty() ? "Not saved yet" : configPath_.c_str());
     ImGui::TextColored(dirty_ ? kWarn : kDim, "%s", dirty_ ? "Unsaved changes" : "Saved");
+    // A service from another build (an app run from the build folder before installing it): new
+    // settings would silently do nothing.
+    if (ImGui::GetTime() >= nextServiceCheck_) { nextServiceCheck_ = ImGui::GetTime() + 10.0; serviceMismatch_ = ServiceMismatch(); }
+    if (!serviceMismatch_.empty()) {
+        ImGui::SetCursorPosY(ImGui::GetWindowHeight() - fs * 3.2f - ImGui::GetTextLineHeightWithSpacing() * 3.2f);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(kWarn, "The installed service is not this build: run setup.py install");
+        ImGui::PopTextWrapPos();
+        ImGui::SetItemTooltip("%s", serviceMismatch_.c_str());
+    }
     ImGui::End();
 
     // ---- the pages: the current one shown, the others kept alive (hidden, still docked)
@@ -685,7 +709,7 @@ void App::DrawSeatColumn(int s, float width, const std::vector<RoomTile>& tiles)
     ImGui::Separator();
     ImGui::Spacing();
     DrawSeatSound(s);
-    DrawSeatAddress(seat, s, true);
+    DrawSeatAddress(seat, s);
     {
         const int cpuCount = std::min((int)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), 64);
         int used = 0;

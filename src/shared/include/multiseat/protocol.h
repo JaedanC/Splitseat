@@ -100,6 +100,12 @@ enum class MsgType : uint16_t {
     // administrator signed in at the console).                                    -> Ack or Error
     CreateSeatAccount = 36,
     GetSeatAccounts = 37, // (empty)                                                 -> SeatAccounts
+    // Sign every seat session out now (only while Splitseat is off; with "keep seats signed in"
+    // they stay, disconnected). Administrators, or anyone in the console session.  -> Ack or Error
+    SignOutSeats = 43,
+    // The credential provider in a session's LogonUI (lock screen): u32 session. The service
+    // checks that the caller is LogonUI in that session, and answers SeatUnlockReply.
+    SeatUnlock = 44,
 
     // service -> client
     Welcome = 100,    // u32 protocolVersion, str serviceBuild, u8 consoleMode, u32 serviceSession, str configPath
@@ -126,6 +132,10 @@ enum class MsgType : uint16_t {
     // it was stored for, "" = unknown (stored by an older build)), str why the service cannot
     // manage seat accounts ("" = it can: it runs as SYSTEM or elevated)
     SeatAccounts = 171,
+    // To SeatUnlock: u8 state (0 = not a seat session, or nothing to do: stop asking; 1 = a seat
+    // the service may be putting back: ask again; 2 = unlock now), str user, str domain, str
+    // password (only with 2).
+    SeatUnlockReply = 173,
 
     // Compositor control pipe (CompositorPipeName(): frontend <-> MultiseatCompositor in the
     // same session; not the service pipe).
