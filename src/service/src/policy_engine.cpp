@@ -361,6 +361,10 @@ void PolicyEngine::Start(const Config& config, uint64_t revision)
     }
     poweredOff_.clear(); // the engine thread is not running yet
     padAttach_.clear();
+    // A fresh start signs seats in at once: attempts from before (e.g. while the last Stop was
+    // signing them out) must not hold them back for a minute.
+    for (auto& t : lastStartAttempt_) t = 0;
+    retrySoon_ = 0;
     padSession_.clear();
     TakeHotkeys(config);
     steam_->SetEnabled(config.steamPerSeat);

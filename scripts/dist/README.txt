@@ -1,7 +1,7 @@
-MULTISEAT - several people playing on one PC
+SPLITSEAT - several people playing on one PC
 =============================================
 
-Splitseat turns one Windows PC into 2-4 "seats". Each friend gets their own Windows session
+Splitseat turns one Windows PC into up to 8 "seats". Each friend gets their own Windows session
 with their own screen (a monitor, or half of one), their own keyboard and mouse or controller,
 and their own sound, all running at once on the same PC. The person at the PC keeps the normal
 desktop (the "Desktop").

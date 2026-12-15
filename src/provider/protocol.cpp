@@ -821,6 +821,22 @@ public:
     STDMETHODIMP OnDriverLoad(ULONG session, HANDLE_PTR driver) override
     {
         Log("#%lu OnDriverLoad(session %lu, handle %p)", n_, session, (void*)driver);
+        // Windows 10 hands over an open handle to the session's display driver instead of its
+        // device path (the overload below, Windows 11). Send it the same connect, so the seat gets
+        // its monitor without waiting for the compositor's layout (IOCTL_MSSD_SET_MONITORS).
+        if (driver && (HANDLE)driver != INVALID_HANDLE_VALUE) {
+            MSSD_CONNECT req = {};
+            req.Size = sizeof(req);
+            req.Width = RegDword(L"SpikeSeatWidth", 1920);
+            req.Height = RegDword(L"SpikeSeatHeight", 1080);
+            req.RefreshHz = 60;
+            req.WidthMm = 527;
+            req.HeightMm = 296;
+            DWORD got = 0;
+            const BOOL ok = DeviceIoControl((HANDLE)driver, IOCTL_MSSD_CONNECT, &req, sizeof(req), nullptr, 0, &got, nullptr);
+            Log("#%lu   seat display (handle): connect %lux%lu -> %s (error %lu)", n_, req.Width, req.Height, ok ? "ok" : "failed",
+                ok ? 0 : GetLastError());
+        }
         return S_OK;
     }
     STDMETHODIMP OnDriverLoad(ULONG session, LPCWSTR deviceInstance) override
