@@ -1180,10 +1180,27 @@ bool SeatCompartment::EnsureNatNetwork(std::string& err)
     return true;
 }
 
-// The HNS network with this name (HNS lists every Hyper-V switch as a network of its name).
+// The HNS network of a Hyper-V switch with this name. HNS lists switches it did not create (made
+// with New-VMSwitch) only through its v1 interface (GET /networks, as Name and/or SwitchName);
+// HcnEnumerateNetworks (v2) leaves them out (user's PC). The ID works with the v2 calls.
 static bool FindHnsNetwork(const std::string& name, GUID& found)
 {
     const Hcn& h = Api();
+    PWSTR resp = nullptr;
+    if (SUCCEEDED(h.HnsCall(L"GET", L"/networks", L"", &resp)) && resp) {
+        const std::string j = Utf8(resp);
+        CoTaskMemFree(resp);
+        // Each network object: find "Name":"<name>" or "SwitchName":"<name>", then the nearest "ID" of that object.
+        for (const std::string key : { "\"Name\":\"" + JsonEscape(name) + "\"", "\"SwitchName\":\"" + JsonEscape(name) + "\"" }) {
+            const size_t at = j.find(key);
+            if (at == std::string::npos) continue;
+            const size_t start = j.rfind("{\"ActivityId\"", at) != std::string::npos ? j.rfind("{\"ActivityId\"", at) : j.rfind('{', at);
+            const size_t idAt = j.find("\"ID\":\"", start);
+            if (idAt == std::string::npos) continue;
+            if (ParseGuid(j.substr(idAt + 6, 36), found)) return true;
+        }
+    } else if (resp) CoTaskMemFree(resp);
+    // HNS's own networks are listed by v2 too.
     PWSTR list = nullptr, rec = nullptr;
     if (FAILED(h.EnumNetworks(L"", &list, &rec)) || !list) {
         if (rec) CoTaskMemFree(rec);

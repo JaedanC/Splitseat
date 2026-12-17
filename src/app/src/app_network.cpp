@@ -414,9 +414,15 @@ std::string App::SeatAddressText(int s) const
     case NetMode::Own: {
         if (!ownNetwork_) return "own network (switched off)";
         if (service_.Connected() && service_.hasDriverReport)
-            for (auto& e : service_.driverReport.seatNet)
-                if (e.seat == s && !e.address.empty()) return e.address.substr(0, e.address.find('/'));
-        return "from the router";
+            for (auto& e : service_.driverReport.seatNet) {
+                if (e.seat != s) continue;
+                if (!e.address.empty()) return e.address.substr(0, e.address.find('/'));
+                // Not on its own network (an error, or Splitseat is off): it uses this PC's address.
+                if (e.state == DriverReport::NetError || !IsOn())
+                    return (main ? main->ipv4[MainIndex(*main)] : std::string("this PC's")) + " (shared for now)";
+            }
+        if (!IsOn()) return (main ? main->ipv4[MainIndex(*main)] : std::string("this PC's")) + " (shared while off)";
+        return ownNetworkNat_ ? "from Splitseat's NAT" : "from the router";
     }
     }
     return "";
