@@ -62,6 +62,7 @@ private:
     static bool CheckOwnNetworkSupportCached();
     void Worker();
     void Reconcile();
+    void RepairCompartments();
     void SaveState();
     bool EnsureNetwork(const std::string& adapter, std::string& err);
     void DeleteNetwork();
@@ -80,7 +81,8 @@ private:
     // Wanted (from Apply), under mu_.
     std::array<bool, multiseat::kMaxSeats> want_{};
     std::array<int32_t, multiseat::kMaxSeats> session_{};
-    std::array<bool, multiseat::kMaxSeats> kept_{}; // kept on its network while off (kept signed in)
+    std::array<bool, multiseat::kMaxSeats> kept_{};
+    std::array<uint32_t, multiseat::kMaxSeats> repairs_{}; // compartments Windows deleted and we restored (worker) // kept on its network while off (kept signed in)
     std::array<std::string, multiseat::kMaxSeats> seatName_;
     std::string adapter_;
     std::string pcName_;

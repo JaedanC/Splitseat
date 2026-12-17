@@ -554,6 +554,66 @@ std::string HostName(const std::string& pc, const std::string& seatName)
 
 ULONG DefaultCompartment() { return GetDefaultCompartmentId(); }
 
+// ---------------------------------------------------------------- Windows deletes seat compartments
+// Root cause (kernel debugger, VM, 2026-12-18): a packaged desktop app (MSIX "Desktop AppX"
+// container, e.g. Windows Terminal hosting a console program) started in a seat's session runs in
+// the seat's compartment. When the app ends, daxexec's container cleanup
+// (container!container::NetworkProvider::Cleanup) does
+//     c = GetJobCompartmentId(job); if (c != 1) { SetJobCompartmentId(job, 0); DeleteCompartment(c); }
+// assuming any compartment but 1 is the container's own. The seat's compartment is deleted:
+// its loopback goes (127.0.0.1 fails), its adapter stays. Re-registering it with the same GUID
+// and ID (IPHLPAPI CreateCompartment, undocumented; entry laid out as container.dll fills it)
+// brings the loopback back for the session and its running programs, so the worker watches
+// each seat's compartment and repairs it.
+#pragma pack(push, 1)
+struct CompartmentEntry {
+    GUID guid;              // +0x00
+    ULONG id;               // +0x10 (in: the ID to use; out: the ID given)
+    WCHAR description[257]; // +0x14
+    BYTE pad[0x218 - 0x14 - 257 * 2];
+    ULONG flags;            // +0x218 (container.dll sets bit 0)
+};
+#pragma pack(pop)
+static_assert(sizeof(CompartmentEntry) == 0x21C, "IPHLPAPI compartment entry layout");
+
+// The compartment still has its loopback interface (= Windows has not deleted it).
+bool CompartmentIntact(ULONG compartment)
+{
+    const ULONG before = GetCurrentThreadCompartmentId();
+    if (SetCurrentThreadCompartmentId(compartment) != NO_ERROR) return false;
+    bool loopback = false;
+    ULONG size = 16 * 1024;
+    std::vector<char> buf(size);
+    auto* a = (IP_ADAPTER_ADDRESSES*)buf.data();
+    if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, nullptr, a, &size) == NO_ERROR)
+        for (; a; a = a->Next) loopback |= a->IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+    else
+        loopback = true; // cannot tell: leave it alone
+    SetCurrentThreadCompartmentId(before);
+    return loopback;
+}
+
+// Re-register a deleted compartment under its old GUID and ID. Returns the Win32 result.
+DWORD RecreateCompartment(const GUID& guid, ULONG id)
+{
+    using InitFn = VOID(WINAPI*)(CompartmentEntry*);
+    using CreateFn = DWORD(WINAPI*)(CompartmentEntry*);
+    static HMODULE m = LoadLibraryExW(L"iphlpapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    static auto init = m ? (InitFn)GetProcAddress(m, "InitializeCompartmentEntry") : nullptr;
+    static auto create = m ? (CreateFn)GetProcAddress(m, "CreateCompartment") : nullptr;
+    if (!init || !create) return ERROR_PROC_NOT_FOUND;
+    CompartmentEntry e;
+    memset(&e, 0, sizeof(e));
+    init(&e);
+    e.guid = guid;
+    e.id = id;
+    wcscpy_s(e.description, L"Splitseat seat network");
+    e.flags |= 1;
+    const DWORD r = create(&e);
+    if (r == NO_ERROR && e.id != id) return ERROR_INVALID_DATA; // got another ID: the seat's session would not use it
+    return r;
+}
+
 bool SessionExists(DWORD session)
 {
     WTS_SESSION_INFOW* list = nullptr;
@@ -669,7 +729,10 @@ void SeatCompartment::Worker()
     for (;;) {
         {
             std::unique_lock<std::mutex> lock(mu_);
-            cv_.wait_for(lock, std::chrono::seconds(5), [this] { return dirty_ || quit_; });
+            bool anyReady = false;
+            for (auto& s : seats_) anyReady |= s && s->ready;
+            // Every second while seats have compartments: Windows may delete one (RepairCompartments).
+            cv_.wait_for(lock, std::chrono::seconds(anyReady ? 1 : 5), [this] { return dirty_ || quit_; });
             if (quit_) break;
             dirty_ = false;
         }
@@ -685,6 +748,7 @@ void SeatCompartment::Worker()
             }
         }
         Reconcile();
+        RepairCompartments();
         std::lock_guard<std::mutex> lock(mu_);
         if (stopping_) {
             bool anyKept = false, any = false;
@@ -697,6 +761,27 @@ void SeatCompartment::Worker()
         }
     }
     CoUninitialize();
+}
+
+// A seat's compartment that Windows deleted (see CompartmentIntact): registered again, same ID.
+void SeatCompartment::RepairCompartments()
+{
+    for (int s = 1; s < kMaxSeats; ++s) {
+        GUID guid;
+        ULONG id;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            SeatSlot* slot = seats_[s].get();
+            if (!slot || !slot->ready || !slot->compartment) continue;
+            guid = slot->ns; // HNS: the namespace ID is the compartment's GUID
+            id = slot->compartment;
+        }
+        if (CompartmentIntact(id)) continue;
+        const DWORD r = RecreateCompartment(guid, id);
+        ++repairs_[s];
+        Log("Own network: Windows deleted %s's network compartment %lu (a packaged app closed in the seat; Windows assumes "
+            "the compartment was the app's): %s (%lu)", SeatLabel(s).c_str(), id, r == NO_ERROR ? "restored" : "could not restore", r);
+    }
 }
 
 void SeatCompartment::Reconcile()
