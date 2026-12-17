@@ -136,8 +136,9 @@ struct Gpu {
         smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         smp.MaxLOD = D3D11_FLOAT32_MAX;
         device->CreateSamplerState(&smp, &sampler);
-        // At most one queued frame per device: lowest latency (we present the newest frame
-        // as soon as it exists, so a deeper queue would only add delay).
+        // At most one queued frame: lowest latency (we present the newest frame as soon as it
+        // exists, so a deeper queue would only add delay). Views' swap chains have their own
+        // limit of one each (View::latencyWait); this device-wide one is the fallback.
         ComPtr<IDXGIDevice1> dxgiDevice;
         if (SUCCEEDED(device.As(&dxgiDevice))) dxgiDevice->SetMaximumFrameLatency(1);
         Log("GPU '%s'", Utf8(ad.Description).c_str());
@@ -230,6 +231,10 @@ struct View {
     std::shared_ptr<Gpu> gpu;
     uint32_t gpuGen = 0;
     ComPtr<IDXGISwapChain1> swapChain;
+    // Signalled while this swap chain can queue a frame (its own frame latency of 1). Per swap
+    // chain, not per device: with the device's limit, views on one GPU shared a single queued
+    // frame, so the second view of a mirrored seat lost most of its presents.
+    HANDLE latencyWait = nullptr;
     ComPtr<ID3D11RenderTargetView> rtv;
     bool resize = false;
     bool moving = false; // the user is dragging a framed window
@@ -239,8 +244,16 @@ struct View {
     double latSum = 0, latMax = 0;
     float fps = 0, latAvgReported = 0, latMaxReported = 0;
 
+    void DropSwapChain()
+    {
+        rtv.Reset();
+        swapChain.Reset();
+        if (latencyWait) { CloseHandle(latencyWait); latencyWait = nullptr; }
+    }
+
     ~View()
     {
+        DropSwapChain();
         if (!hwnd) return;
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         DestroyWindow(hwnd);
@@ -631,12 +644,12 @@ bool Compositor::EnsureSwapChain(View& v)
             GetClientRect(v.hwnd, &rc);
             v.rtv.Reset();
             v.gpu->context->OMSetRenderTargets(0, nullptr, nullptr);
-            if (FAILED(v.swapChain->ResizeBuffers(0, (UINT)std::max(1L, rc.right), (UINT)std::max(1L, rc.bottom), DXGI_FORMAT_UNKNOWN, 0)))
+            if (FAILED(v.swapChain->ResizeBuffers(0, (UINT)std::max(1L, rc.right), (UINT)std::max(1L, rc.bottom), DXGI_FORMAT_UNKNOWN,
+                                                  v.latencyWait ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT : 0)))
                 return false;
         }
     } else {
-        v.rtv.Reset();
-        v.swapChain.Reset();
+        v.DropSwapChain();
         v.gpu = want;
         v.gpuGen = wantGen;
         v.resize = false;
@@ -650,7 +663,14 @@ bool Compositor::EnsureSwapChain(View& v)
         sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         sd.BufferCount = 2;
         sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        if (FAILED(v.gpu->factory->CreateSwapChainForHwnd(v.gpu->device.Get(), v.hwnd, &sd, nullptr, nullptr, &v.swapChain))) return false;
+        sd.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        if (FAILED(v.gpu->factory->CreateSwapChainForHwnd(v.gpu->device.Get(), v.hwnd, &sd, nullptr, nullptr, &v.swapChain))) {
+            sd.Flags = 0; // without the waitable object: the device's frame latency applies
+            if (FAILED(v.gpu->factory->CreateSwapChainForHwnd(v.gpu->device.Get(), v.hwnd, &sd, nullptr, nullptr, &v.swapChain))) return false;
+        } else {
+            ComPtr<IDXGISwapChain2> sc2;
+            if (SUCCEEDED(v.swapChain.As(&sc2)) && SUCCEEDED(sc2->SetMaximumFrameLatency(1))) v.latencyWait = sc2->GetFrameLatencyWaitableObject();
+        }
         v.gpu->factory->MakeWindowAssociation(v.hwnd, DXGI_MWA_NO_ALT_ENTER);
     }
     if (!v.rtv) {
@@ -665,6 +685,9 @@ void Compositor::Render(View& v)
 {
     if (!v.hwnd || !v.shown || v.state == ViewState::NoMonitor) return;
     if (!EnsureSwapChain(v)) return;
+    // Never block: if this view's monitor has not taken its last frame yet, skip this one (so
+    // one monitor never delays the others and the newest frame always wins).
+    if (v.latencyWait && WaitForSingleObject(v.latencyWait, 0) != WAIT_OBJECT_0) { ++v.skipped; return; }
     Gpu& g = *v.gpu;
     DXGI_SWAP_CHAIN_DESC1 sd;
     v.swapChain->GetDesc1(&sd);
@@ -717,9 +740,9 @@ void Compositor::Render(View& v)
             }
         }
     }
-    // Never block: if this view's queue is full (its monitor has not taken the last frame
-    // yet) skip it, so one monitor never delays the others and the newest frame always wins.
-    const HRESULT pr = v.swapChain->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+    // With the waitable object the queue has room (checked above), so a plain present cannot
+    // stall, and the wait's count is always used. Without it: skip if the queue is full.
+    const HRESULT pr = v.swapChain->Present(0, v.latencyWait ? 0 : DXGI_PRESENT_DO_NOT_WAIT);
     if (pr == DXGI_ERROR_WAS_STILL_DRAWING) { ++v.skipped; return; }
     if (drew && published) {
         LARGE_INTEGER now;
@@ -949,6 +972,27 @@ LRESULT CALLBACK Compositor::ViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SIZE:
         if (v) { v->resize = true; g_comp->Render(*v); }
         return 0;
+    case WM_SIZING:
+        // A framed window with a fixed resolution and "keep aspect": its client area keeps the
+        // resolution's aspect ratio while its frame is dragged (the opposite edge stays put).
+        if (v && v->cfg.IsWindow() && v->cfg.KeepsAspect()) {
+            RECT* r = (RECT*)lp;
+            RECT frame = { 0, 0, 0, 0 };
+            AdjustWindowRectEx(&frame, (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), FALSE, (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+            const long fw = frame.right - frame.left, fh = frame.bottom - frame.top;
+            const double a = (double)v->cfg.resW / v->cfg.resH;
+            long cw = std::max(1L, (r->right - r->left) - fw), ch = std::max(1L, (r->bottom - r->top) - fh);
+            if (wp == WMSZ_LEFT || wp == WMSZ_RIGHT) ch = lround(cw / a);
+            else if (wp == WMSZ_TOP || wp == WMSZ_BOTTOM) cw = lround(ch * a);
+            else if (cw / a > ch) ch = lround(cw / a); // corner: the side that moved further wins
+            else cw = lround(ch * a);
+            if (wp == WMSZ_LEFT || wp == WMSZ_TOPLEFT || wp == WMSZ_BOTTOMLEFT) r->left = r->right - (cw + fw);
+            else r->right = r->left + cw + fw;
+            if (wp == WMSZ_TOP || wp == WMSZ_TOPLEFT || wp == WMSZ_TOPRIGHT) r->top = r->bottom - (ch + fh);
+            else r->bottom = r->top + ch + fh;
+            return TRUE;
+        }
+        break;
     case WM_ENTERSIZEMOVE: if (v) v->moving = true; return 0;
     case WM_EXITSIZEMOVE:
         if (v) {

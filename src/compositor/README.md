@@ -13,7 +13,10 @@ views, back to front. A view shows one seat:
 - or in a normal framed window (test mode; moving it is reported back to the frontend).
 
 Each view has a fit mode (letterbox, stretch, fill) and an optional KVM group (views in a
-group share a place; only the group's active view is shown).
+group share a place; only the group's active view is shown). A view with a fixed resolution
+can keep that resolution's aspect ratio (`DisplayView::keepAspect`): the frontend's editor
+keeps it while the view is resized (Shift does the same for any view), and a framed window
+keeps it while its frame is dragged (`WM_SIZING`).
 
 ## Running: Splitseat on/off
 

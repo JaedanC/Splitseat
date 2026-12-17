@@ -28,7 +28,7 @@ bool SameView(const DisplayView& a, const DisplayView& b)
     return a.seat == b.seat && a.monitor == b.monitor && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.winX == b.winX &&
            a.winY == b.winY && a.winW == b.winW && a.winH == b.winH && a.fit == b.fit && a.kvmGroup == b.kvmGroup &&
            a.seatMonitor == b.seatMonitor && a.native == b.native && a.resW == b.resW && a.resH == b.resH &&
-           a.focusOnly == b.focusOnly && a.hz == b.hz;
+           a.focusOnly == b.focusOnly && a.hz == b.hz && a.keepAspect == b.keepAspect;
 }
 
 } // namespace
@@ -44,6 +44,7 @@ bool DisplayLayout::operator==(const DisplayLayout& o) const
 // view=<seat1> | <monitor or "window"> | x y w h | winX winY winW winH | fit | kvm | seat monitor | native or WxH
 //      | "focus" (shown only while the seat has the keyboard and mouse) or "always"
 //      | refresh rate in Hz, or "monitor" (the physical monitor's)
+//      | "keep-aspect" (resizing keeps the fixed resolution's aspect ratio) or "free"
 std::string SerializeDisplayLayout(const DisplayLayout& l)
 {
     std::ostringstream o;
@@ -58,6 +59,7 @@ std::string SerializeDisplayLayout(const DisplayLayout& l)
         o << " | ";
         if (v.hz > 0) o << v.hz;
         else o << "monitor";
+        o << " | " << (v.keepAspect ? "keep-aspect" : "free");
         o << "\n";
     }
     for (auto& [group, view] : l.kvmActive) o << "kvm=" << group << " " << view << "\n";
@@ -95,6 +97,7 @@ void ParseDisplayLine(const std::string& key, const std::string& value, DisplayL
     if (f.size() > 8) v.focusOnly = f[8] == "focus";
     if (f.size() > 9 && f[9] != "monitor") v.hz = std::clamp(atoi(f[9].c_str()), 0, kMaxSeatHz);
     if (v.hz && v.hz < kMinSeatHz) v.hz = kMinSeatHz;
+    if (f.size() > 10) v.keepAspect = f[10] == "keep-aspect";
     v.w = std::clamp(v.w, 0.01f, 1.0f);
     v.h = std::clamp(v.h, 0.01f, 1.0f);
     v.winW = std::max(v.winW, 64);

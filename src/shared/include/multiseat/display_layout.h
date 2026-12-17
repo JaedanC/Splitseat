@@ -51,6 +51,11 @@ struct DisplayView {
     // for a seat that takes over a whole monitor it shares with the Desktop. Off (the default,
     // also for new views) = always shown.
     bool focusOnly = false;
+    // A fixed resolution's view keeps that resolution's aspect ratio when it is resized (in the
+    // editor, and the framed window's own frame), so the seat's screen fills it exactly. Ignored
+    // for a native resolution, which follows the view's shape.
+    bool keepAspect = false;
+    bool KeepsAspect() const { return keepAspect && !native && resW > 0 && resH > 0; }
     bool IsWindow() const { return monitor.empty(); }
 };
 

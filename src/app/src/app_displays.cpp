@@ -266,6 +266,80 @@ static bool ViewDesktopRect(const DisplayView& v, const std::vector<MonitorInfo>
     return true;
 }
 
+// The compositor's framed window border, which a framed view's size includes (see ViewPixels).
+static void WindowFrame(float& fw, float& fh)
+{
+    RECT frame = { 0, 0, 0, 0 };
+    AdjustWindowRectEx(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    fw = (float)(frame.right - frame.left);
+    fh = (float)(frame.bottom - frame.top);
+}
+
+// Give r, just resized by dragging 'handle' (1 left, 2 right, 4 top, 8 bottom edge), the aspect
+// ratio a (width / height). A corner follows whichever side moved further and keeps the opposite
+// corner in place; a side sets the other dimension, centred. Shrinks to stay inside bounds.
+static FRect KeepAspect(const FRect& r, int handle, float a, const FRect* bounds)
+{
+    const bool hx = (handle & 3) != 0, hy = (handle & 12) != 0;
+    float w = r.w(), h = r.h();
+    if (hx && hy) { if (w / a > h) h = w / a; else w = h * a; }
+    else if (hx) h = w / a;
+    else if (hy) w = h * a;
+    else return r;
+    const float ax = (handle & 1) ? r.x1 : (handle & 2) ? r.x0 : (r.x0 + r.x1) / 2;
+    const float ay = (handle & 4) ? r.y1 : (handle & 8) ? r.y0 : (r.y0 + r.y1) / 2;
+    if (bounds) {
+        const float maxW = (handle & 1) ? ax - bounds->x0 : (handle & 2) ? bounds->x1 - ax : 2 * std::min(ax - bounds->x0, bounds->x1 - ax);
+        const float maxH = (handle & 4) ? ay - bounds->y0 : (handle & 8) ? bounds->y1 - ay : 2 * std::min(ay - bounds->y0, bounds->y1 - ay);
+        const float s = std::min({ 1.0f, maxW / w, maxH / h });
+        if (s > 0) { w *= s; h *= s; }
+    }
+    FRect o;
+    o.x0 = (handle & 1) ? ax - w : (handle & 2) ? ax : ax - w / 2;
+    o.y0 = (handle & 4) ? ay - h : (handle & 8) ? ay : ay - h / 2;
+    o.x1 = o.x0 + w;
+    o.y1 = o.y0 + h;
+    return o;
+}
+
+// Shrink a fixed-resolution view around its centre to that resolution's aspect ratio, in whole
+// pixels, so the seat's screen fills it with no bars (letterbox) or cropping (fill).
+static void ShrinkToAspect(DisplayView& v, const std::vector<MonitorInfo>& mons)
+{
+    if (v.native || v.resW <= 0 || v.resH <= 0) return;
+    const float a = (float)v.resW / v.resH;
+    if (v.IsWindow()) {
+        float fw, fh;
+        WindowFrame(fw, fh);
+        const float cw = v.winW - fw, ch = v.winH - fh;
+        if (cw <= 0 || ch <= 0) return;
+        const float nw = cw / ch > a ? roundf(ch * a) : cw, nh = cw / ch > a ? ch : roundf(cw / a);
+        v.winX += (int)lroundf((cw - nw) / 2);
+        v.winY += (int)lroundf((ch - nh) / 2);
+        v.winW = (int)(nw + fw);
+        v.winH = (int)(nh + fh);
+        return;
+    }
+    const MonitorInfo* m = FindMonitor(mons, v.monitor);
+    if (!m) return;
+    const float mw = (float)(m->rect.right - m->rect.left), mh = (float)(m->rect.bottom - m->rect.top);
+    const float pw = v.w * mw, ph = v.h * mh;
+    if (pw <= 0 || ph <= 0) return;
+    const float nw = pw / ph > a ? roundf(ph * a) : roundf(pw), nh = pw / ph > a ? roundf(ph) : roundf(pw / a);
+    const float x = roundf(v.x * mw + (pw - nw) / 2), y = roundf(v.y * mh + (ph - nh) / 2);
+    v.x = x / mw;
+    v.y = y / mh;
+    v.w = nw / mw;
+    v.h = nh / mh;
+}
+
+// Turning "keep aspect" on, or choosing another resolution while it is on, reshapes the view.
+static void SetKeepAspect(DisplayView& v, bool on, const std::vector<MonitorInfo>& mons)
+{
+    v.keepAspect = on;
+    if (v.KeepsAspect()) ShrinkToAspect(v, mons);
+}
+
 void FixKvmAfterRemove(DisplayLayout& l, int removed)
 {
     for (auto it = l.kvmActive.begin(); it != l.kvmActive.end();) {
@@ -977,6 +1051,14 @@ void App::DrawDisplays()
         int fit = (int)v.fit;
         ImGui::SetNextItemWidth(-90);
         if (ImGui::Combo("Fit", &fit, kFitNames, 3)) { v.fit = (ViewFit)fit; changed = true; }
+        if (!v.native) {
+            bool keep = v.keepAspect;
+            char keepLabel[64];
+            snprintf(keepLabel, sizeof(keepLabel), "Keep %dx%d's aspect ratio", v.resW, v.resH);
+            if (ImGui::Checkbox(keepLabel, &keep)) { SetKeepAspect(v, keep, monitors_); changed = true; }
+            ImGui::SetItemTooltip("Shrinks the view to the seat screen's shape and keeps it while you resize,\n"
+                                  "so it is filled exactly. Hold Shift while resizing any view for the same.");
+        }
         {
             const int count = multiseat::SeatMonitorCount(layout_, v.seat);
             char curMon[48];
@@ -1011,7 +1093,7 @@ void App::DrawDisplays()
                 for (const auto& r : kRes) {
                     char label[32];
                     snprintf(label, sizeof(label), "%d x %d", r[0], r[1]);
-                    if (ImGui::Selectable(label, !v.native && v.resW == r[0] && v.resH == r[1])) { v.native = false; v.resW = r[0]; v.resH = r[1]; changed = true; }
+                    if (ImGui::Selectable(label, !v.native && v.resW == r[0] && v.resH == r[1])) { v.native = false; v.resW = r[0]; v.resH = r[1]; SetKeepAspect(v, v.keepAspect, monitors_); changed = true; }
                 }
                 ImGui::EndCombo();
             }
@@ -1207,7 +1289,8 @@ void App::DrawDisplayToolbar()
     ImGui::SetItemTooltip("Show what each seat is showing inside its view in the editor.");
     ImGui::SameLine();
     ImGui::Checkbox("Snap", &snap_);
-    ImGui::SetItemTooltip("Edges snap to the monitor's edges, middle and thirds while dragging. Hold Alt to drag freely.");
+    ImGui::SetItemTooltip("Edges snap to the monitor's edges, middle and thirds while dragging. Hold Alt to drag freely.\n"
+                          "Hold Shift while resizing to keep the view's aspect ratio (a fixed resolution's, if it has one).");
     ImGui::SameLine();
     if (ImGui::Button("Clear layout") && !layout_.views.empty()) { layout_ = DisplayLayout{}; selectedView_ = -1; LayoutChanged(); }
 
@@ -1411,7 +1494,20 @@ void App::DrawDisplayCanvas()
                 if (drag_.handle & 4) r.y0 = std::min(r.y0 + d.y, r.y1 - 36);
                 if (drag_.handle & 8) r.y1 = std::max(r.y1 + d.y, r.y0 + 36);
             }
+            // Resizing keeps an aspect ratio: always for a "keep aspect" view (its resolution's),
+            // and while Shift is held (a fixed resolution's, else the view's shape when the drag began).
+            float aspect = 0;
+            float fw = 0, fh = 0;
+            if (v.IsWindow()) WindowFrame(fw, fh);
+            if (drag_.handle && (v.KeepsAspect() || ImGui::GetIO().KeyShift)) {
+                if (!v.native && v.resW > 0 && v.resH > 0) aspect = (float)v.resW / v.resH;
+                else if (start.w() - fw > 0 && start.h() - fh > 0) aspect = (start.w() - fw) / (start.h() - fh);
+            }
             if (v.IsWindow()) {
+                if (aspect > 0) { // on the client area, inside the frame
+                    FRect c = KeepAspect({ r.x0, r.y0, r.x1 - fw, r.y1 - fh }, drag_.handle, aspect, nullptr);
+                    r = { roundf(c.x0), roundf(c.y0), roundf(c.x0) + roundf(c.w()) + fw, roundf(c.y0) + roundf(c.h()) + fh };
+                }
                 v.winX = (int)lroundf(r.x0); v.winY = (int)lroundf(r.y0); v.winW = (int)lroundf(r.w()); v.winH = (int)lroundf(r.h());
             } else {
                 // The monitor under the view's centre owns it (moving across monitors).
@@ -1447,6 +1543,10 @@ void App::DrawDisplayCanvas()
                             if (drag_.handle & 8) y1 = snapTo(y1, ys);
                             w = x1 - x0; h = y1 - y0;
                         }
+                    }
+                    if (aspect > 0) { // after snapping: the dragged edge may snap, the other side follows; whole pixels
+                        const FRect k = KeepAspect({ x0, y0, x0 + w, y0 + h }, drag_.handle, aspect, &mr);
+                        x0 = roundf(k.x0); y0 = roundf(k.y0); w = roundf(k.w()); h = roundf(k.h());
                     }
                     v.monitor = MonitorId(*m);
                     v.x = std::clamp((x0 - mr.x0) / mr.w(), 0.0f, 1.0f);
@@ -1555,7 +1655,7 @@ void App::DrawViewMenu(int i)
         for (const auto& r : kRes) {
             char label[32];
             snprintf(label, sizeof(label), "%d x %d (scaled to fit)", r[0], r[1]);
-            if (ImGui::MenuItem(label, nullptr, !v.native && v.resW == r[0] && v.resH == r[1])) { v.native = false; v.resW = r[0]; v.resH = r[1]; changed = true; }
+            if (ImGui::MenuItem(label, nullptr, !v.native && v.resW == r[0] && v.resH == r[1])) { v.native = false; v.resW = r[0]; v.resH = r[1]; SetKeepAspect(v, v.keepAspect, monitors_); changed = true; }
         }
         ImGui::EndMenu();
     }
@@ -1563,6 +1663,15 @@ void App::DrawViewMenu(int i)
         static const char* k[] = { "Letterbox (keep aspect, bars)", "Stretch", "Fill (keep aspect, crop)" };
         for (int f = 0; f < 3; ++f)
             if (ImGui::MenuItem(k[f], nullptr, (int)v.fit == f)) { v.fit = (ViewFit)f; changed = true; }
+        ImGui::Separator();
+        char keep[96] = "Keep the resolution's aspect ratio";
+        if (!v.native) snprintf(keep, sizeof(keep), "Keep %dx%d's aspect ratio", v.resW, v.resH);
+        ImGui::BeginDisabled(v.native);
+        if (ImGui::MenuItem(keep, nullptr, v.keepAspect && !v.native)) { SetKeepAspect(v, !v.keepAspect, monitors_); changed = true; }
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip(v.native ? "Only for a fixed resolution (see Resolution): a native one already matches the view."
+                                       : "Shrinks the view to the seat screen's shape and keeps it while you resize,\n"
+                                         "so it is filled exactly. Hold Shift while resizing any view for the same.");
         ImGui::EndMenu();
     }
     if (!v.IsWindow()) {
