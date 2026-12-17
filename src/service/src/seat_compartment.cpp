@@ -5,6 +5,7 @@
 #include <iphlpapi.h>
 #include <netioapi.h>
 #include <objbase.h>
+#include <wtsapi32.h>
 
 #include "seat_compartment.h"
 
@@ -12,6 +13,7 @@
 #include <multiseat/strings.h>
 
 #include <algorithm>
+#include <set>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -226,6 +228,10 @@ struct SeatCompartment::SeatSlot {
     bool hasNs = false, hasEp = false;
     uint32_t compartment = 0;
     int32_t attachedSession = -1; // under SeatCompartment::mu_ (AttachBeforeSignIn sets it too)
+    // Every session ever put in this compartment (also the short-lived ones of a sign-in): Windows
+    // keeps a session ID's compartment after the session ends, and IDs are reused, so each one is
+    // put back when the compartment goes. Under SeatCompartment::mu_.
+    std::set<uint32_t> sessions;
     bool ready = false;           // compartment and adapter in place (sessions may join)
     std::array<uint8_t, 6> mac{};
     std::string hostName;
@@ -548,6 +554,18 @@ std::string HostName(const std::string& pc, const std::string& seatName)
 
 ULONG DefaultCompartment() { return GetDefaultCompartmentId(); }
 
+bool SessionExists(DWORD session)
+{
+    WTS_SESSION_INFOW* list = nullptr;
+    DWORD n = 0;
+    bool found = false;
+    if (WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &list, &n)) {
+        for (DWORD i = 0; i < n; ++i) found |= list[i].SessionId == session;
+        WTSFreeMemory(list);
+    }
+    return found;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------- the class
@@ -560,7 +578,7 @@ SeatCompartment::SeatCompartment()
 
 SeatCompartment::~SeatCompartment()
 {
-    Stop();
+    Stop(false); // the service ends: everything down, kept seats too
     {
         std::lock_guard<std::mutex> lock(mu_);
         quit_ = true;
@@ -585,6 +603,7 @@ void SeatCompartment::Apply(const Config& cfg, DriverReport& rep)
         changed = want != want_ || session != session_ || adapter_ != cfg.ownNetworkAdapter;
         dirty_ |= changed;
         want_ = want;
+        kept_.fill(false); // on again: the config decides
         session_ = session;
         adapter_ = cfg.ownNetworkAdapter;
         for (int s = 0; s < kMaxSeats; ++s) seatName_[s] = cfg.seats[s].name.empty() ? SeatLabel(s) : cfg.seats[s].name;
@@ -622,11 +641,18 @@ bool SeatCompartment::CheckOwnNetworkSupportCached()
     return ok;
 }
 
-void SeatCompartment::Stop()
+void SeatCompartment::Stop(bool keepSignedInSeats)
 {
     {
         std::lock_guard<std::mutex> lock(mu_);
-        want_.fill(false);
+        for (int s = 0; s < kMaxSeats; ++s) {
+            // Kept signed in (only disconnected): its programs keep running, so its network stays
+            // until its session ends (the worker watches) or the next On decides.
+            const SeatSlot* slot = seats_[s].get();
+            kept_[s] = keepSignedInSeats && slot && slot->ready && slot->attachedSession > 0 && SessionExists((DWORD)slot->attachedSession);
+            want_[s] = kept_[s];
+            if (kept_[s]) Log("Own network: %s stays on its own network while Splitseat is off (kept signed in)", SeatLabel(s).c_str());
+        }
         session_.fill(-1);
         dirty_ = true;
         stopping_ = true;
@@ -647,11 +673,26 @@ void SeatCompartment::Worker()
             if (quit_) break;
             dirty_ = false;
         }
+        // A seat kept on its network while off (kept signed in) whose session has ended: down.
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            for (int s = 0; s < kMaxSeats; ++s) {
+                const SeatSlot* slot = seats_[s].get();
+                if (kept_[s] && (!slot || slot->attachedSession <= 0 || !SessionExists((DWORD)slot->attachedSession))) {
+                    kept_[s] = want_[s] = false;
+                    Log("Own network: %s's kept session has ended", SeatLabel(s).c_str());
+                }
+            }
+        }
         Reconcile();
         std::lock_guard<std::mutex> lock(mu_);
         if (stopping_) {
-            bool any = haveNetwork_;
-            for (auto& s : seats_) any |= s != nullptr;
+            bool anyKept = false, any = false;
+            for (int s = 0; s < kMaxSeats; ++s) {
+                anyKept |= kept_[s];
+                any |= seats_[s] != nullptr && !kept_[s];
+            }
+            if (!anyKept) any |= haveNetwork_;
             if (!any) { stopping_ = false; cv_.notify_all(); }
         }
     }
@@ -755,8 +796,21 @@ bool SeatCompartment::AttachLocked(int seat, SeatSlot& slot, uint32_t session, c
         return false;
     }
     slot.attachedSession = (int32_t)session;
+    slot.sessions.insert(session);
     Log("Own network: %s session %u in compartment %u (%s)", SeatLabel(seat).c_str(), session, slot.compartment, when);
     return true;
+}
+
+// A session of a seat that is not on Own network (or whose Own network is off): if its ID still
+// points at a compartment from earlier (IDs are reused, Windows keeps the setting), back to the
+// default one, so its programs get this PC's network.
+void SeatCompartment::EnsureDefaultCompartment(int seat, uint32_t session)
+{
+    const ULONG c = GetSessionCompartmentId(session), def = DefaultCompartment();
+    if (c == def || c == 0) return;
+    const DWORD r = SetSessionCompartmentId(session, def);
+    Log("Own network: %s session %u was set to compartment %lu (an earlier session with that ID): back to the PC's network (%lu)",
+        SeatLabel(seat).c_str(), session, c, r);
 }
 
 bool SeatCompartment::AttachBeforeSignIn(int seat, uint32_t session, DWORD timeoutMs)
@@ -945,15 +999,15 @@ void SeatCompartment::TearDownSeat(int seat, SeatSlot& slot)
     }
     // The session back in the default compartment (if it still exists). Programs it started while
     // in the seat's compartment keep that one; it goes away below, so they lose the network.
-    int32_t attached;
+    std::set<uint32_t> sessions;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        attached = slot.attachedSession;
+        sessions.swap(slot.sessions);
         slot.attachedSession = -1;
         slot.ready = false;
     }
-    if (attached > 0 && GetSessionCompartmentId((ULONG)attached) == slot.compartment)
-        SetSessionCompartmentId((ULONG)attached, DefaultCompartment());
+    for (uint32_t id : sessions)
+        if (GetSessionCompartmentId(id) == slot.compartment) SetSessionCompartmentId(id, DefaultCompartment());
     PWSTR rec = nullptr;
     if (slot.hasEp) {
         const HRESULT hr = h.DeleteEndpoint(slot.ep, &rec);
@@ -980,7 +1034,7 @@ void SeatCompartment::SaveState()
         if (!s) continue;
         if (s->hasEp) o << "endpoint " << GuidText(s->ep) << "\n";
         if (s->hasNs) o << "namespace " << GuidText(s->ns) << "\n";
-        if (s->attachedSession > 0) o << "session " << s->attachedSession << " " << s->compartment << "\n";
+        for (uint32_t id : s->sessions) o << "session " << id << " " << s->compartment << "\n";
     }
     const std::string text = o.str();
     if (text.empty()) DeleteFileW(Wide(StatePath()).c_str());

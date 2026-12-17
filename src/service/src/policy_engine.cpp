@@ -401,7 +401,12 @@ void PolicyEngine::Stop()
     thread_.join();
     steam_->SetEnabled(false); // Steam's event as Steam made it
     net_->Stop();              // seat addresses: rules, and the addresses Splitseat added
-    own_->Stop();              // Own network seats: leases released, compartments and adapters gone
+    bool keep;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        keep = config_.keepSignedIn;
+    }
+    own_->Stop(keep);          // Own network seats: leases released, compartments and adapters gone (kept signed-in seats stay)
     if (hotkeyThread_.joinable()) hotkeyThread_.join();
     bool focusChanged;
     {
@@ -594,6 +599,7 @@ void PolicyEngine::PrepareSeatNetwork(int seat, uint32_t session)
               config_.seats[seat].netMode == NetMode::Own && !config_.ownNetworkAdapter.empty();
     }
     if (own && own_ && thread_.joinable() && CheckOwnNetworkSupport().available) own_->AttachBeforeSignIn(seat, session, 20000);
+    else SeatCompartment::EnsureDefaultCompartment(seat, session);
 }
 
 SeatInputResult PolicyEngine::PrepareSeatInput(int seat, uint32_t session, DWORD targetPid)

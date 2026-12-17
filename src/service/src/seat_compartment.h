@@ -41,12 +41,17 @@ public:
     // Engine thread, every pass while on: what is wanted, and each Own seat's state into rep
     // (rep.seats must hold the seats' sessions already).
     void Apply(const multiseat::Config& cfg, multiseat::DriverReport& rep);
-    void Stop(); // everything undone (waits for the worker)
+    // Splitseat off: everything undone (waits for the worker), except, with keepSignedInSeats,
+    // the seats whose sessions stay (disconnected): their programs keep their network.
+    void Stop(bool keepSignedInSeats);
     // A seat's new session, before anyone signs in to it (the provider's seat input request):
     // into the seat's compartment, so every program of the sign-in uses the seat's network.
     // Waits up to timeoutMs for the compartment (Splitseat may have just been turned on).
     // Only for seats set to Own (the caller checks); false = not in time / failed.
     bool AttachBeforeSignIn(int seat, uint32_t session, DWORD timeoutMs);
+    // Any other seat's new session: back in the default compartment if its (reused) session ID
+    // still points at an old one.
+    static void EnsureDefaultCompartment(int seat, uint32_t session);
     // At service start: undo what a run that ended without Stop (a crash) left.
     static void CleanupAfterCrash();
 
@@ -75,6 +80,7 @@ private:
     // Wanted (from Apply), under mu_.
     std::array<bool, multiseat::kMaxSeats> want_{};
     std::array<int32_t, multiseat::kMaxSeats> session_{};
+    std::array<bool, multiseat::kMaxSeats> kept_{}; // kept on its network while off (kept signed in)
     std::array<std::string, multiseat::kMaxSeats> seatName_;
     std::string adapter_;
     std::string pcName_;
