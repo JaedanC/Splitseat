@@ -219,7 +219,8 @@ void SeatNetwork::Apply(const Config& cfg, DriverReport& rep)
 
     for (int s = 0; s < cfg.seatCount && s < kMaxSeats; ++s) {
         const SeatConfig& sc = cfg.seats[s];
-        if (!sc.enabled || sc.netMode == NetMode::Shared) continue;
+        // Own network seats are not this class's (no WFP rules): see SeatCompartment.
+        if (!sc.enabled || sc.netMode == NetMode::Shared || sc.netMode == NetMode::Own) continue;
         DriverReport::SeatNet n;
         n.seat = (uint8_t)s;
         auto fail = [&](uint8_t state, const std::string& why) { n.state = state; n.detail = why; };

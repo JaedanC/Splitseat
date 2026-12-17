@@ -42,6 +42,13 @@ bool AddressCapable(const NetAdapter& a) { return a.up && !a.defaultSwitch && Ma
 
 const char* kSharedLabel = "Shared: this PC's address";
 
+const char* kOwnNetworkTip =
+    "The seat gets a network of its own, like a separate PC: its own adapter on the LAN with its own\n"
+    "address from the router, its own localhost (127.0.0.1) and its own ports, so two seats can both\n"
+    "host on the same port and a game can join its own server through localhost.\n"
+    "Needs wired Ethernet and the Windows feature \"Containers\". The first time a game hosts, Windows\n"
+    "asks to allow it through the firewall: approve it (Public networks) with an administrator's login.";
+
 const ImVec4 kPanel = { 0.13f, 0.14f, 0.17f, 1 };
 ImU32 Col(const ImVec4& c, float alpha = 1.0f) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, c.w * alpha)); }
 
@@ -173,6 +180,7 @@ void App::DrawSeatAddress(Seat& seat, int s)
     case NetMode::Shared: label = kSharedLabel; break;
     case NetMode::Static: label = seat.staticIp.empty() ? "Own address (choose one)" : "Own address " + seat.staticIp; break;
     case NetMode::Dhcp:   label = "Own adapter: " + (seat.dhcpAdapter.empty() ? defaultVnic : seat.dhcpAdapter); break;
+    case NetMode::Own:    label = "Own network"; break;
     }
     // A globe: green while the seat's sockets are on its own address.
     RowIcon(RowIconKind::Network, ImGui::GetColorU32(NetColor(s)));
@@ -188,6 +196,13 @@ void App::DrawSeatAddress(Seat& seat, int s)
         ImGui::SetItemTooltip("The seat gets a virtual network adapter with its own MAC, so the router sees it as\n"
                               "a device of its own and gives it an address. Needs Hyper-V and wired Ethernet:\n"
                               "see Virtual switch on the Network page.");
+        if (ownNetwork_ && s > 0) {
+            ImGui::SeparatorText("Own network");
+            ImGui::BeginDisabled(!OwnNetworkUsable());
+            if (ImGui::Selectable("Own network (own address, own localhost)", seat.netMode == NetMode::Own)) seat.netMode = NetMode::Own;
+            ImGui::EndDisabled();
+            ImGui::SetItemTooltip("%s", kOwnNetworkTip);
+        }
         ImGui::EndCombo();
     }
     if (seat.netMode == NetMode::Dhcp) DrawAdapterPicker(seat);
@@ -198,7 +213,7 @@ void App::DrawSeatAddress(Seat& seat, int s)
 // Green while the seat's sockets are on its own address, amber while waiting, red on an error.
 ImVec4 App::NetColor(int s) const
 {
-    if (seats_[s].netMode == NetMode::Shared || !service_.Connected() || !service_.hasDriverReport) return kDim;
+    if (seats_[s].netMode == NetMode::Shared || seats_[s].netMode == NetMode::Own || !service_.Connected() || !service_.hasDriverReport) return kDim;
     for (auto& e : service_.driverReport.seatNet)
         if (e.seat == s) return e.state == DriverReport::NetActive ? kGood : e.state == DriverReport::NetError ? kBad : kWarn;
     return kDim;
@@ -394,6 +409,7 @@ std::string App::SeatAddressText(int s) const
             if (a.name == vnic && MainIndex(a) >= 0) return a.ipv4[MainIndex(a)];
         return "from the router";
     }
+    case NetMode::Own: return ownNetwork_ ? "own network (not built yet)" : "own network (switched off)";
     }
     return "";
 }
@@ -508,7 +524,8 @@ void App::DrawNetSeatColumn(int s, float width)
         ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.2f);
         dl->AddText(ImVec2(p.x + fs * 1.1f, p.y + (h - ImGui::GetFontSize()) * 0.5f), IM_COL32_WHITE, seat.name.c_str());
         ImGui::PopFont();
-        const char* kind = seat.netMode == NetMode::Shared ? "shared" : seat.netMode == NetMode::Static ? "own address" : "own adapter";
+        const char* kind = seat.netMode == NetMode::Shared ? "shared" : seat.netMode == NetMode::Static ? "own address"
+                         : seat.netMode == NetMode::Own ? "own network" : "own adapter";
         dl->AddText(ImVec2(p.x + inner - ImGui::CalcTextSize(kind).x, p.y + (h - fs) * 0.5f), Col(NetColor(s)), kind);
         ImGui::Dummy(ImVec2(inner, h));
     }
@@ -531,9 +548,26 @@ void App::DrawNetSeatColumn(int s, float width)
             "The seat gets a virtual network adapter with its own MAC, so the router gives it an address\n"
             "of its own. Needs Hyper-V and wired Ethernet (Virtual switch, on the right).",
         };
-        const float bw = (inner - 4.0f) / 3.0f;
-        for (int i = 0; i < 3; ++i) {
+        // Own network: a fourth choice, only while it is switched on (Network details) and not for
+        // the Desktop, which stays in this PC's own network stack.
+        const bool four = ownNetwork_ && s > 0;
+        const int count = four ? 4 : 3;
+        const float bw = (inner - 2.0f * (count - 1)) / count;
+        for (int i = 0; i < count; ++i) {
             if (i) ImGui::SameLine(0, 2.0f);
+            if (i == 3) {
+                const bool on = seat.netMode == NetMode::Own;
+                const ImVec4 c = seat.color;
+                ImGui::BeginDisabled(!OwnNetworkUsable() && !on);
+                ImGui::PushStyleColor(ImGuiCol_Button, on ? ImVec4(c.x * 0.45f, c.y * 0.45f, c.z * 0.45f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, on ? ImVec4(c.x * 0.55f, c.y * 0.55f, c.z * 0.55f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_FrameBgHovered));
+                ImGui::PushStyleColor(ImGuiCol_Text, on ? ImVec4(1, 1, 1, 1) : ImVec4(0.75f, 0.76f, 0.78f, 1));
+                if (ImGui::Button("Own network", ImVec2(bw, fs * 1.9f)) && !on) seat.netMode = NetMode::Own;
+                ImGui::PopStyleColor(3);
+                ImGui::EndDisabled();
+                ImGui::SetItemTooltip("%s", OwnNetworkUsable() ? kOwnNetworkTip : ownNetSupport_.reason.c_str());
+                break;
+            }
             const bool on = seat.netMode == modes[i];
             const ImVec4 c = seat.color;
             ImGui::PushStyleColor(ImGuiCol_Button, on ? ImVec4(c.x * 0.45f, c.y * 0.45f, c.z * 0.45f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
@@ -560,10 +594,13 @@ void App::DrawNetSeatColumn(int s, float width)
             DrawAddressMenuItems(seat, s);
             ImGui::EndCombo();
         }
+    } else if (seat.netMode == NetMode::Own) {
+        ImGui::TextColored(kWarn, ownNetwork_ ? "Own network is not built into this version yet: the seat uses this PC's address (Shared) for now."
+                                              : "Own network is switched off (Network details): the seat uses this PC's address (Shared).");
     } else {
         DrawAdapterPicker(seat);
     }
-    if (seat.netMode != NetMode::Shared) {
+    if (seat.netMode == NetMode::Static || seat.netMode == NetMode::Dhcp) {
         DrawSeatAddressStatus(s);
         ImGui::Checkbox("Dual-stack servers too", &seat.dualStack);
         ImGui::SetItemTooltip("Servers that listen on IPv6 and IPv4 at once (Java, so Minecraft; .NET \"DualMode\";\n"
@@ -652,6 +689,62 @@ void App::DrawNetwork()
     ImGui::End();
 }
 
+// Own network can be chosen: switched on and supported by this PC.
+bool App::OwnNetworkUsable()
+{
+    if (!ownNetChecked_) { ownNetSupport_ = multiseat::CheckOwnNetworkSupport(); ownNetChecked_ = true; }
+    return ownNetwork_ && ownNetSupport_.available;
+}
+
+// Network details: the Own network switch, whether this PC supports it, and the adapter seats are
+// bridged onto. Off by default; off changes nothing about the other modes.
+void App::DrawOwnNetworkSettings()
+{
+    if (!ownNetChecked_) { ownNetSupport_ = multiseat::CheckOwnNetworkSupport(); ownNetChecked_ = true; }
+    bool anyOwn = false;
+    for (int s = 1; s < seatCount_; ++s) anyOwn |= seats_[s].netMode == NetMode::Own;
+    if (!ImGui::CollapsingHeader("Own network (preview)", ownNetwork_ || anyOwn ? ImGuiTreeNodeFlags_DefaultOpen : 0)) return;
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(kDim, "A seat with its own network is like a separate PC: its own adapter and address from the router, "
+                             "its own localhost and its own ports. Seats on Shared, Own address or Own adapter are not affected.");
+    StatusLine(ownNetSupport_.available, "This PC", "supports it", "not supported");
+    if (!ownNetSupport_.available) {
+        ImGui::TextColored(kWarn, "%s", ownNetSupport_.reason.c_str());
+        if (ImGui::TextLink("Turn Windows features on or off")) ShellExecuteW(nullptr, L"open", L"optionalfeatures.exe", nullptr, nullptr, SW_SHOWNORMAL);
+        ImGui::SetItemTooltip("Tick \"Containers\" there (needs admin and a restart).");
+        ImGui::SameLine();
+        if (ImGui::TextLink("Check again")) ownNetChecked_ = false;
+    }
+    // Turning it on needs support; turning it off is always possible.
+    ImGui::BeginDisabled(!ownNetSupport_.available && !ownNetwork_);
+    ImGui::Checkbox("Offer Own network for seats", &ownNetwork_);
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Off: no seat uses it (a seat set to Own network acts as Shared) and Splitseat makes no network\n"
+                          "compartments at all.");
+    if (ownNetwork_) {
+        // The wired adapter seats are bridged onto. Wi-Fi is listed but cannot be chosen: a Wi-Fi
+        // client may only use its own MAC, so the router would not see the seats.
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        const std::string cur = ownNetworkAdapter_.empty() ? "Choose the wired adapter seats join the LAN through" : "Through: " + ownNetworkAdapter_;
+        if (ImGui::BeginCombo("##ownnetadapter", cur.c_str())) {
+            for (auto& a : adapters_) {
+                if (a.defaultSwitch || !(a.ethernet || a.wifi || a.hyperVNic)) continue;
+                const bool usable = !a.wifi;
+                const std::string l = a.name + (a.wifi ? "   (Wi-Fi: not possible)" : "") + (a.up ? "" : "   (disconnected)");
+                ImGui::BeginDisabled(!usable);
+                if (ImGui::Selectable(l.c_str(), ownNetworkAdapter_ == a.name)) ownNetworkAdapter_ = a.name;
+                ImGui::EndDisabled();
+                ImGui::SetItemTooltip("%s", a.description.c_str());
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::TextColored(kDim, "Needs wired Ethernet: on Wi-Fi the router does not see the seats as devices of their own.");
+    }
+    if (anyOwn && !OwnNetworkUsable())
+        ImGui::TextColored(kWarn, "Seats set to Own network use this PC's address (Shared) while it is off or unsupported.");
+    ImGui::PopTextWrapPos();
+}
+
 // The right panel: what to expect, the virtual switch, the adapters and every listening socket.
 void App::DrawNetworkDetails()
 {
@@ -694,6 +787,8 @@ void App::DrawNetworkDetails()
         bullet("IPv6 connections keep this PC's IPv6 address.");
         ImGui::PopTextWrapPos();
     }
+
+    DrawOwnNetworkSettings();
 
     // ------------------------------------------------------------ virtual switch
     bool anyDhcp = false;

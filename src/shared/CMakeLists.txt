@@ -8,6 +8,7 @@ add_library(multiseat_core STATIC
   src/hotkey.cpp
   src/log.cpp
   src/net_redirect.cpp
+  src/own_network.cpp
   src/pipe.cpp
   src/snapshot.cpp
   src/strings.cpp

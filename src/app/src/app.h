@@ -182,6 +182,8 @@ private:
     float DrawNetworkPicture(float width);         // router - this PC - the seats
     void DrawNetSeatColumn(int s, float width);
     void DrawNetworkDetails();                     // the right panel: switch, adapters, sockets
+    void DrawOwnNetworkSettings();                 // Network details: the Own network switch and adapter
+    bool OwnNetworkUsable();                       // switched on and supported (checks once)
     void DrawSoundBlockers();                      // Apps page: services that keep seats' sound from starting
     std::string ServiceMismatch();                 // "" or why the installed service is not this build's
     std::string serviceMismatch_;
@@ -212,6 +214,10 @@ private:
     bool showLoadReport_ = true;          // ini LoadReport: the "Configuration" popup after loading
     std::string mainAdapterPref_;         // ini MainAdapter: the Network page's "This PC" adapter ("" = automatic)
     bool keepSignedIn_ = false;           // config keep_signed_in
+    bool ownNetwork_ = false;             // config own_network: NetMode::Own offered and used
+    std::string ownNetworkAdapter_;       // config own_network_adapter: wired adapter seats are bridged onto
+    multiseat::OwnNetworkSupport ownNetSupport_; // checked when the Network page opens (CheckOwnNetworkSupport)
+    bool ownNetChecked_ = false;
 
     // ---- virtual keyboards and mice (app_vinput.cpp)
     void DrawVirtualInput();

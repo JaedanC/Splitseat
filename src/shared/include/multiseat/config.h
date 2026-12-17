@@ -19,7 +19,21 @@ enum class NetMode : uint8_t {
     Shared, // the PC's normal address; servers on the same port clash between seats
     Dhcp,   // own vNIC (own MAC) gets its own lease from the router
     Static, // an address of this PC (added to staticAdapter while on, if it is not there yet)
+    // Own network: the seat's session gets a network stack of its own (a Windows network
+    // compartment, as containers use) with its own adapter bridged onto the LAN, its own address
+    // from the router, its own 127.0.0.1 and its own ports. Only while Config::ownNetwork is on
+    // and the PC supports it (OwnNetworkSupport); otherwise the seat behaves as Shared.
+    // Appended last: older Splitseat versions read "network=own" as Shared.
+    Own,
 };
+
+// Own network support on this PC: the Host Network Service (Windows feature "Containers") and the
+// HNS calls Splitseat uses. Cheap (no service call); for the UI and the service.
+struct OwnNetworkSupport {
+    bool available = false;
+    std::string reason; // why not, for the UI ("" when available)
+};
+OwnNetworkSupport CheckOwnNetworkSupport();
 
 // Seat index 0 is the Desktop: this PC's own desktop (the console session, whoever is signed
 // in here; the admin, and a player too if they like). It has no account and Multiseat never
@@ -85,6 +99,10 @@ struct Config {
     // out; the next start only reconnects them, which needs no blink.
     bool signInTogether = true;
     bool keepSignedIn = false;
+    // Own network (NetMode::Own): the master switch, off by default. Off = no seat uses it (seats
+    // set to Own act as Shared) and Splitseat makes no network compartments at all.
+    bool ownNetwork = false;
+    std::string ownNetworkAdapter; // the wired adapter seats are bridged onto (friendly name)
 
     Config() { Reset(); }
     void Reset();                                 // default seats, no devices

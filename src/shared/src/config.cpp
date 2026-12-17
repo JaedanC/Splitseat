@@ -43,10 +43,22 @@ void Config::Reset()
     audioLatencyMs = 250;
     signInTogether = true;
     keepSignedIn = false;
+    ownNetwork = false;
+    ownNetworkAdapter.clear();
     assigned.clear();
     policy.clear();
     records.clear();
     display = DisplayLayout{};
+}
+
+static const char* NetModeToken(NetMode m)
+{
+    switch (m) {
+    case NetMode::Dhcp: return "dhcp";
+    case NetMode::Static: return "static";
+    case NetMode::Own: return "own";
+    default: return "shared";
+    }
 }
 
 std::string SerializeConfig(const Config& c)
@@ -61,6 +73,8 @@ std::string SerializeConfig(const Config& c)
     o << "audio_latency_ms=" << c.audioLatencyMs << "\n";
     o << "sign_in_together=" << (c.signInTogether ? 1 : 0) << "\n";
     o << "keep_signed_in=" << (c.keepSignedIn ? 1 : 0) << "\n";
+    o << "own_network=" << (c.ownNetwork ? 1 : 0) << "\n";
+    if (!c.ownNetworkAdapter.empty()) o << "own_network_adapter=" << c.ownNetworkAdapter << "\n";
 
     for (int s = 0; s < kMaxSeats; ++s) {
         const SeatConfig& seat = c.seats[s];
@@ -68,7 +82,7 @@ std::string SerializeConfig(const Config& c)
         o << "name=" << seat.name << "\n";
         o << "account=" << seat.account << "\n";
         o << "enabled=" << (seat.enabled ? 1 : 0) << "\n";
-        o << "network=" << (seat.netMode == NetMode::Dhcp ? "dhcp" : seat.netMode == NetMode::Static ? "static" : "shared") << "\n";
+        o << "network=" << NetModeToken(seat.netMode) << "\n";
         if (!seat.staticIp.empty()) o << "static_ip=" << seat.staticIp << "\n";
         if (!seat.audioOutput.empty()) o << "audio_output=" << seat.audioOutput << "\n";
         if (!seat.dhcpAdapter.empty()) o << "dhcp_adapter=" << seat.dhcpAdapter << "\n";
@@ -147,12 +161,14 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             if (key == "audio_latency_ms") c.audioLatencyMs = std::clamp(atoi(val.c_str()), 60, 1000);
             if (key == "sign_in_together") c.signInTogether = val != "0";
             if (key == "keep_signed_in") c.keepSignedIn = val != "0";
+            if (key == "own_network") c.ownNetwork = val != "0";
+            if (key == "own_network_adapter") c.ownNetworkAdapter = val;
         } else if (section == SeatSec) {
             SeatConfig& s = c.seats[seatIdx];
             if (key == "name") s.name = val;
             else if (key == "account") s.account = val;
             else if (key == "enabled") s.enabled = val != "0";
-            else if (key == "network") s.netMode = val == "dhcp" ? NetMode::Dhcp : val == "static" ? NetMode::Static : NetMode::Shared;
+            else if (key == "network") s.netMode = val == "dhcp" ? NetMode::Dhcp : val == "static" ? NetMode::Static : val == "own" ? NetMode::Own : NetMode::Shared;
             else if (key == "static_ip") s.staticIp = val;
             else if (key == "audio_output") s.audioOutput = ToUpper(val);
             else if (key == "dhcp_adapter") s.dhcpAdapter = val;

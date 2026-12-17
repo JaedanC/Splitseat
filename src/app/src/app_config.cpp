@@ -126,6 +126,8 @@ multiseat::Config App::ToConfig() const
     c.audioLatencyMs = audioLatencyMs_;
     c.signInTogether = signInTogether_;
     c.keepSignedIn = keepSignedIn_;
+    c.ownNetwork = ownNetwork_;
+    c.ownNetworkAdapter = ownNetworkAdapter_;
     return c;
 }
 
@@ -157,6 +159,8 @@ void App::FromConfig(const multiseat::Config& c)
     audioLatencyMs_ = c.audioLatencyMs;
     signInTogether_ = c.signInTogether;
     keepSignedIn_ = c.keepSignedIn;
+    ownNetwork_ = c.ownNetwork;
+    ownNetworkAdapter_ = c.ownNetworkAdapter;
     selectedView_ = -1;
     LayoutChanged();
 }
@@ -274,6 +278,8 @@ void App::NewConfig()
     audioLatencyMs_ = 250;
     signInTogether_ = true;
     keepSignedIn_ = false;
+    ownNetwork_ = false;
+    ownNetworkAdapter_.clear();
     assigned_.clear();
     policy_.clear();
     records_.clear();
