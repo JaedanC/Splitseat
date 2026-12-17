@@ -599,6 +599,51 @@ std::string HostName(const std::string& pc, const std::string& seatName)
 
 ULONG DefaultCompartment() { return GetDefaultCompartmentId(); }
 
+// Runs a PowerShell command without a window (as the service: SYSTEM). Exit code; its output.
+DWORD RunPowerShell(const std::string& command, DWORD timeoutMs, std::string& out)
+{
+    out.clear();
+    SECURITY_ATTRIBUTES sa{ sizeof(sa), nullptr, TRUE };
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) return GetLastError();
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, MAX_PATH);
+    std::wstring cmd = L"\"" + std::wstring(sys) + L"\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" +
+                       Wide(command) + L"\"";
+    STARTUPINFOW si{ sizeof(si) };
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    PROCESS_INFORMATION pi{};
+    const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    CloseHandle(wr);
+    if (!ok) { const DWORD e = GetLastError(); CloseHandle(rd); return e; }
+    char chunk[512];
+    DWORD got = 0;
+    while (ReadFile(rd, chunk, sizeof(chunk), &got, nullptr) && got) out.append(chunk, got);
+    CloseHandle(rd);
+    if (WaitForSingleObject(pi.hProcess, timeoutMs) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    while (!out.empty() && (out.back() == '\r' || out.back() == '\n' || out.back() == ' ')) out.pop_back();
+    return code;
+}
+
+// 'text' inside a PowerShell single-quoted string (passed inside the -Command's double quotes).
+std::string PsQuote(const std::string& text)
+{
+    std::string o = "'";
+    for (char c : text) {
+        if (c == '\'') o += "''";
+        else if (c == '"') o += "\\\"";
+        else o += c;
+    }
+    return o + "'";
+}
+
 // The adapter with this friendly name is Wi-Fi (802.11).
 bool IsWifiAdapter(const std::string& name)
 {
@@ -1135,9 +1180,87 @@ bool SeatCompartment::EnsureNatNetwork(std::string& err)
     return true;
 }
 
+// The HNS network with this name (HNS lists every Hyper-V switch as a network of its name).
+static bool FindHnsNetwork(const std::string& name, GUID& found)
+{
+    const Hcn& h = Api();
+    PWSTR list = nullptr, rec = nullptr;
+    if (FAILED(h.EnumNetworks(L"", &list, &rec)) || !list) {
+        if (rec) CoTaskMemFree(rec);
+        return false;
+    }
+    const std::string ids = Utf8(list);
+    CoTaskMemFree(list);
+    for (size_t p = ids.find('"'); p != std::string::npos; p = ids.find('"', p + 1)) {
+        const size_t q = ids.find('"', p + 1);
+        if (q == std::string::npos) break;
+        GUID id;
+        Handle net = nullptr;
+        if (ParseGuid(ids.substr(p + 1, q - p - 1), id) && SUCCEEDED(h.OpenNetwork(id, &net, &rec))) {
+            PWSTR props = nullptr;
+            bool match = false;
+            if (SUCCEEDED(h.QueryNetwork(net, L"", &props, &rec)) && props) {
+                match = JsonString(Utf8(props), "Name") == name;
+                CoTaskMemFree(props);
+            }
+            h.CloseNetwork(net);
+            if (match) { found = id; return true; }
+        }
+        p = q;
+    }
+    return false;
+}
+
+// Bridging onto Wi-Fi (wifi_bridge): HNS refuses to bind a Wi-Fi adapter to a switch of its own
+// ("failed to bind external adapter to vswitch", 0x80070057, the user's PC), but Hyper-V's own
+// external switch accepts Wi-Fi (it rewrites the seats' MACs), and HNS lists that switch as a
+// Transparent network of the same name. Endpoints on it work (user's PC, UniFi over Wi-Fi: the
+// seat's adapter got 192.168.0.175 from the router through our DHCP). Needs the Hyper-V role.
+bool SeatCompartment::EnsureHyperVSwitch(const std::string& adapter, std::string& err)
+{
+    const std::string name = "Splitseat LAN (" + adapter + ")";
+    GUID id;
+    if (FindHnsNetwork(name, id)) {
+        network_ = id;
+        haveNetwork_ = true;
+        networkOurs_ = false;
+        vmSwitch_ = name;
+        networkAdapter_ = adapter;
+        Log("Own network: reusing the Hyper-V switch '%s'", name.c_str());
+        return true;
+    }
+    std::string out;
+    Log("Own network: creating the Hyper-V switch '%s' on %s (this PC's connection moves onto it: a short network blip)",
+        name.c_str(), adapter.c_str());
+    const DWORD r = RunPowerShell("New-VMSwitch -Name " + PsQuote(name) + " -NetAdapterName " + PsQuote(adapter) +
+                                      " -AllowManagementOS $true -ErrorAction Stop | Out-Null",
+                                  120000, out);
+    if (r != 0) {
+        err = "could not create the Hyper-V switch on " + adapter + " (needs the Hyper-V role): " + out.substr(0, 300);
+        Log("Own network: %s", err.c_str());
+        return false;
+    }
+    vmSwitch_ = name; // ours from here on, even if HNS does not list it in time (removed at Off)
+    for (int i = 0; i < 40 && !FindHnsNetwork(name, id); ++i) Sleep(500);
+    if (!FindHnsNetwork(name, id)) {
+        err = "the Hyper-V switch on " + adapter + " did not appear as a network";
+        Log("Own network: %s; removing the switch", err.c_str());
+        RunPowerShell("Remove-VMSwitch -Name " + PsQuote(name) + " -Force -ErrorAction SilentlyContinue", 120000, out);
+        vmSwitch_.clear();
+        return false;
+    }
+    network_ = id;
+    haveNetwork_ = true;
+    networkOurs_ = false; // the switch is ours; HNS's network goes with it
+    networkAdapter_ = adapter;
+    Log("Own network: Hyper-V switch '%s' is network %s", name.c_str(), GuidText(id).c_str());
+    return true;
+}
+
 bool SeatCompartment::EnsureNetwork(const std::string& adapter, std::string& err)
 {
     if (adapter == kNatKey) return EnsureNatNetwork(err);
+    if (IsWifiAdapter(adapter)) return EnsureHyperVSwitch(adapter, err);
     const Hcn& h = Api();
     // An existing "Splitseat LAN" (a crash, or made by hand) on the same adapter is reused.
     PWSTR list = nullptr, rec = nullptr;
@@ -1198,11 +1321,17 @@ bool SeatCompartment::EnsureNetwork(const std::string& adapter, std::string& err
 
 void SeatCompartment::DeleteNetwork()
 {
-    if (!haveNetwork_) return;
+    if (!haveNetwork_ && vmSwitch_.empty()) return;
     if (networkOurs_) {
         PWSTR rec = nullptr;
         const HRESULT hr = Api().DeleteNetwork(network_, &rec);
         Log("Own network: network on %s deleted (%s)", networkAdapter_.c_str(), HcnError(hr, rec).c_str());
+    }
+    if (!vmSwitch_.empty()) { // the Hyper-V switch for Wi-Fi: this PC's connection goes back onto the adapter itself
+        std::string out;
+        const DWORD r = RunPowerShell("Remove-VMSwitch -Name " + PsQuote(vmSwitch_) + " -Force -ErrorAction Stop", 120000, out);
+        Log("Own network: Hyper-V switch '%s' removed (%lu%s%s)", vmSwitch_.c_str(), r, out.empty() ? "" : ": ", out.substr(0, 200).c_str());
+        vmSwitch_.clear();
     }
     haveNetwork_ = false;
     networkOurs_ = false;
@@ -1311,6 +1440,7 @@ void SeatCompartment::SaveState()
     std::lock_guard<std::mutex> lock(mu_); // attachedSession (and seats_) may change on other threads
     std::ostringstream o;
     if (haveNetwork_ && networkOurs_) o << "network " << GuidText(network_) << "\n";
+    if (!vmSwitch_.empty()) o << "vmswitch " << vmSwitch_ << "\n"; // the name to the end of the line
     for (auto& s : seats_) {
         if (!s) continue;
         if (s->hasEp) o << "endpoint " << GuidText(s->ep) << "\n";
@@ -1350,6 +1480,14 @@ void SeatCompartment::CleanupAfterCrash()
             }
         }
     }
+    // Last: a Hyper-V switch Splitseat made for bridging onto Wi-Fi (this PC's connection runs through it).
+    for (auto& l : lines)
+        if (l.rfind("vmswitch ", 0) == 0) {
+            std::string out;
+            const std::string name = l.substr(9);
+            const DWORD r = RunPowerShell("Remove-VMSwitch -Name " + PsQuote(name) + " -Force -ErrorAction Stop", 120000, out);
+            Log("Own network: removed the Hyper-V switch '%s' left from an earlier run (%lu)", name.c_str(), r);
+        }
     DeleteFileW(Wide(StatePath()).c_str());
     CoUninitialize();
 }

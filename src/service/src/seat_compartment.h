@@ -75,6 +75,7 @@ private:
     void SaveState();
     bool EnsureNetwork(const std::string& adapter, std::string& err);
     bool EnsureNatNetwork(std::string& err);
+    bool EnsureHyperVSwitch(const std::string& adapter, std::string& err);
     // The network key (adapter_) of Splitseat's NAT; any other key is a bridged adapter's name.
     static constexpr const char* kNatKey = "*nat*";
     void DeleteNetwork();
@@ -105,6 +106,7 @@ private:
     GUID network_{};
     bool haveNetwork_ = false;
     bool networkOurs_ = false;    // Splitseat created it (deleted at Off)
+    std::string vmSwitch_;        // a Hyper-V switch Splitseat made (Wi-Fi bridging), removed at Off
     std::string networkAdapter_;
     std::string networkError_;    // under mu_ (reported)
     std::string failedKey_;       // the network that failed to come up last (worker), for the back-off
