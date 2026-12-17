@@ -42,6 +42,11 @@ public:
     // (rep.seats must hold the seats' sessions already).
     void Apply(const multiseat::Config& cfg, multiseat::DriverReport& rep);
     void Stop(); // everything undone (waits for the worker)
+    // A seat's new session, before anyone signs in to it (the provider's seat input request):
+    // into the seat's compartment, so every program of the sign-in uses the seat's network.
+    // Waits up to timeoutMs for the compartment (Splitseat may have just been turned on).
+    // Only for seats set to Own (the caller checks); false = not in time / failed.
+    bool AttachBeforeSignIn(int seat, uint32_t session, DWORD timeoutMs);
     // At service start: undo what a run that ended without Stop (a crash) left.
     static void CleanupAfterCrash();
 
@@ -57,6 +62,7 @@ private:
     void DeleteNetwork();
     bool SetUpSeat(int seat, SeatSlot& slot, std::string& err);
     void TearDownSeat(int seat, SeatSlot& slot);
+    bool AttachLocked(int seat, SeatSlot& slot, uint32_t session, const char* when);
 
     std::mutex mu_;
     std::condition_variable cv_;
@@ -64,6 +70,7 @@ private:
     bool quit_ = false;
     bool dirty_ = false;
     bool stopping_ = false;       // Stop waits for the worker to take everything down
+    bool stateDirty_ = false;     // the state file needs writing (a session joined outside the worker)
 
     // Wanted (from Apply), under mu_.
     std::array<bool, multiseat::kMaxSeats> want_{};

@@ -585,6 +585,17 @@ void PolicyEngine::Run()
 // Runs on the caller's thread, not the engine's: termsrv is blocked in the provider's
 // NotifySessionId while this runs, and the engine's pass calls WTS APIs, which wait for
 // termsrv. So: own driver handles, no WTS calls, one request at a time.
+void PolicyEngine::PrepareSeatNetwork(int seat, uint32_t session)
+{
+    bool own = false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        own = seat > 0 && seat < config_.seatCount && seat < kMaxSeats && config_.ownNetwork && config_.seats[seat].enabled &&
+              config_.seats[seat].netMode == NetMode::Own && !config_.ownNetworkAdapter.empty();
+    }
+    if (own && own_ && thread_.joinable() && CheckOwnNetworkSupport().available) own_->AttachBeforeSignIn(seat, session, 20000);
+}
+
 SeatInputResult PolicyEngine::PrepareSeatInput(int seat, uint32_t session, DWORD targetPid)
 {
     std::lock_guard<std::mutex> jobLock(jobMu_);

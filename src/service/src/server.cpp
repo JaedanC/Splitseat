@@ -479,6 +479,8 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         if (c->pid != TermServicePid()) return fail("the requesting process is not termsrv");
         if (!engine_ || !active_) return fail("Splitseat is off");
         Log("Seat input request: %s, session %lu (termsrv pid %lu)", SeatLabel(seat).c_str(), (unsigned long)session, c->pid);
+        // Own network: the session into the seat's network stack before anyone signs in to it.
+        engine_->PrepareSeatNetwork(seat, session);
         const SeatInputResult res = engine_->PrepareSeatInput(seat, session, c->pid);
         if (!res.ok) return fail(res.error);
         w.u8(1); w.u64(res.keyboard); w.u64(res.mouse); w.str("");

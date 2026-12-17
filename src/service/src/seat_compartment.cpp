@@ -225,7 +225,8 @@ struct SeatCompartment::SeatSlot {
     GUID ns{}, ep{};
     bool hasNs = false, hasEp = false;
     uint32_t compartment = 0;
-    int32_t attachedSession = -1;
+    int32_t attachedSession = -1; // under SeatCompartment::mu_ (AttachBeforeSignIn sets it too)
+    bool ready = false;           // compartment and adapter in place (sessions may join)
     std::array<uint8_t, 6> mac{};
     std::string hostName;
     std::thread dhcp;
@@ -713,29 +714,92 @@ void SeatCompartment::Reconcile()
             Log("Own network: %s: %s", SeatLabel(s).c_str(), err.c_str());
             TearDownSeat(s, *slot); // whatever part of it exists
             // Keep the slot (reports the error); retried after the adapter or setting changes.
-            std::lock_guard<std::mutex> lock(mu_);
-            seats_[s] = std::move(slot);
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                seats_[s] = std::move(slot);
+            }
             SaveState();
             continue;
         }
+        slot->ready = true;
         {
             std::lock_guard<std::mutex> lock(mu_);
             seats_[s] = std::move(slot);
         }
+        cv_.notify_all(); // AttachBeforeSignIn may be waiting for it
         SaveState();
     }
-    // Sessions: a seat's session (when it has one) in its compartment.
+    // Sessions: a seat's session (when it has one) in its compartment. Normally done already
+    // before its sign-in (AttachBeforeSignIn); this catches a session that existed before.
+    bool changed = false;
     for (int s = 1; s < kMaxSeats; ++s) {
+        std::lock_guard<std::mutex> lock(mu_);
         SeatSlot* slot = seats_[s].get();
-        if (!slot || !slot->hasNs || session[s] <= 0 || slot->attachedSession == session[s]) continue;
-        const DWORD r = SetSessionCompartmentId((ULONG)session[s], slot->compartment);
-        if (r == NO_ERROR) {
-            slot->attachedSession = session[s];
-            Log("Own network: %s session %d in compartment %u (programs it starts from now use it)", SeatLabel(s).c_str(), session[s], slot->compartment);
-            SaveState();
-        } else {
-            Log("Own network: %s: SetSessionCompartmentId(%d, %u) = %lu", SeatLabel(s).c_str(), session[s], slot->compartment, r);
+        if (!slot || !slot->ready || session[s] <= 0 || slot->attachedSession == session[s]) continue;
+        changed |= AttachLocked(s, *slot, (uint32_t)session[s], "after its sign-in: programs it starts from now use it");
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        changed |= stateDirty_;
+        stateDirty_ = false;
+    }
+    if (changed) SaveState();
+}
+
+// mu_ held. The session into the seat's compartment.
+bool SeatCompartment::AttachLocked(int seat, SeatSlot& slot, uint32_t session, const char* when)
+{
+    const DWORD r = SetSessionCompartmentId(session, slot.compartment);
+    if (r != NO_ERROR) {
+        Log("Own network: %s: SetSessionCompartmentId(%u, %u) = %lu", SeatLabel(seat).c_str(), session, slot.compartment, r);
+        return false;
+    }
+    slot.attachedSession = (int32_t)session;
+    Log("Own network: %s session %u in compartment %u (%s)", SeatLabel(seat).c_str(), session, slot.compartment, when);
+    return true;
+}
+
+bool SeatCompartment::AttachBeforeSignIn(int seat, uint32_t session, DWORD timeoutMs)
+{
+    if (seat < 1 || seat >= kMaxSeats) return false;
+    std::unique_lock<std::mutex> lock(mu_);
+    if (!want_[seat]) { want_[seat] = true; dirty_ = true; cv_.notify_all(); } // before the engine's first pass
+    const bool ok = cv_.wait_for(lock, std::chrono::milliseconds(timeoutMs),
+                                 [&] { return quit_ || (seats_[seat] && seats_[seat]->ready); });
+    if (!ok || quit_) {
+        Log("Own network: %s session %u signs in without its own network (not ready after %lu ms); "
+            "it joins once ready, but programs started before then stay on the PC's network",
+            SeatLabel(seat).c_str(), session, timeoutMs);
+        return false;
+    }
+    SeatSlot& slot = *seats_[seat];
+    // Already in (the worker saw the session first): still wait for the address below.
+    const bool attached = slot.attachedSession == (int32_t)session || AttachLocked(seat, slot, session, "before its sign-in");
+    if (attached && slot.attachedSession == (int32_t)session) stateDirty_ = dirty_ = true; // the worker writes the state file
+    lock.unlock();
+    cv_.notify_all();
+    if (!attached) return false;
+
+    // Hold the sign-in until the seat has its address too, so what starts at logon (Steam...)
+    // starts online. The slot stays (only the worker removes it, after Stop's want_ change).
+    const ULONGLONG until = GetTickCount64() + 15000;
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            SeatSlot* sl = seats_[seat].get();
+            if (!sl || quit_ || stopping_) return true;
+            std::lock_guard<std::mutex> st(sl->mu);
+            if (sl->state == DriverReport::NetActive) {
+                Log("Own network: %s has its address %s; its sign-in goes on", SeatLabel(seat).c_str(), sl->address.c_str());
+                return true;
+            }
         }
+        if (GetTickCount64() >= until) {
+            Log("Own network: %s has no address yet (15 s); its sign-in goes on, programs started now may be offline for a moment",
+                SeatLabel(seat).c_str());
+            return true;
+        }
+        Sleep(200);
     }
 }
 
@@ -881,11 +945,15 @@ void SeatCompartment::TearDownSeat(int seat, SeatSlot& slot)
     }
     // The session back in the default compartment (if it still exists). Programs it started while
     // in the seat's compartment keep that one; it goes away below, so they lose the network.
-    if (slot.attachedSession > 0) {
-        if (GetSessionCompartmentId((ULONG)slot.attachedSession) == slot.compartment)
-            SetSessionCompartmentId((ULONG)slot.attachedSession, DefaultCompartment());
+    int32_t attached;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        attached = slot.attachedSession;
         slot.attachedSession = -1;
+        slot.ready = false;
     }
+    if (attached > 0 && GetSessionCompartmentId((ULONG)attached) == slot.compartment)
+        SetSessionCompartmentId((ULONG)attached, DefaultCompartment());
     PWSTR rec = nullptr;
     if (slot.hasEp) {
         const HRESULT hr = h.DeleteEndpoint(slot.ep, &rec);
@@ -905,6 +973,7 @@ void SeatCompartment::TearDownSeat(int seat, SeatSlot& slot)
 // "session <id> <compartment>". Read back by CleanupAfterCrash.
 void SeatCompartment::SaveState()
 {
+    std::lock_guard<std::mutex> lock(mu_); // attachedSession (and seats_) may change on other threads
     std::ostringstream o;
     if (haveNetwork_ && networkOurs_) o << "network " << GuidText(network_) << "\n";
     for (auto& s : seats_) {

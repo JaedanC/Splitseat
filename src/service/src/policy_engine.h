@@ -56,6 +56,10 @@ public:
     // hands them to the session through the provider's GetInputHandles). Runs on the caller's
     // thread and takes a few seconds.
     SeatInputResult PrepareSeatInput(int seat, uint32_t session, DWORD targetPid);
+    // The same moment (a seat's new session, nobody signed in yet): a seat on Own network gets
+    // its session into its own network stack first, so all of its sign-in uses it. Blocks up to
+    // ~20 s while the seat's network is still being built; no-op for every other seat.
+    void PrepareSeatNetwork(int seat, uint32_t session);
 
     // Called (on the engine thread; must not block) for an enabled seat with an account that
     // nobody is signed in to, at most once a minute per seat. Set before Start.
