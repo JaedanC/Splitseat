@@ -743,10 +743,27 @@ void App::DrawOwnNetworkSettings()
     ImGui::SetItemTooltip("Off: no seat uses it (a seat set to Own network acts as Shared) and Splitseat makes no network\n"
                           "compartments at all.");
     if (ownNetwork_) {
+        // How seats reach the network: bridged onto the LAN (each a device of its own there), or
+        // NAT behind this PC (any connection, Wi-Fi too; not reachable from other PCs).
+        int type = ownNetworkNat_ ? 1 : 0;
+        ImGui::RadioButton("Bridged onto the LAN", &type, 0);
+        ImGui::SetItemTooltip("Each seat is a device of its own on your network: its own address from the router, reachable\n"
+                              "from other PCs (LAN games). Needs wired Ethernet (Wi-Fi: experimental, depends on the router).");
+        ImGui::SameLine();
+        ImGui::RadioButton("NAT behind this PC", &type, 1);
+        ImGui::SetItemTooltip("Each seat gets a private address behind this PC (172.31.250.x), like a VM on Hyper-V's\n"
+                              "Default Switch. Works on any connection, Wi-Fi included. Each seat still has its own\n"
+                              "localhost and its own ports, and the internet; but other PCs cannot reach a seat's server.");
+        ownNetworkNat_ = type == 1;
+    }
+    if (ownNetwork_ && ownNetworkNat_) {
+        ImGui::TextColored(kDim, "Seats are behind this PC on 172.31.250.x: own localhost, own ports and internet; other PCs on "
+                                 "the LAN cannot see their servers.");
+    } else if (ownNetwork_) {
         // The adapter seats are bridged onto: wired, or Wi-Fi when wifi_bridge allows it (Hyper-V
         // rewrites the seats' MACs there; the router may or may not give them their own leases).
         ImGui::SetNextItemWidth(-FLT_MIN);
-        const std::string cur = ownNetworkAdapter_.empty() ? "Choose the wired adapter seats join the LAN through" : "Through: " + ownNetworkAdapter_;
+        const std::string cur = ownNetworkAdapter_.empty() ? wifiBridge_ ? "Choose the adapter seats join the LAN through" : "Choose the wired adapter seats join the LAN through" : "Through: " + ownNetworkAdapter_;
         if (ImGui::BeginCombo("##ownnetadapter", cur.c_str())) {
             for (auto& a : adapters_) {
                 if (a.defaultSwitch || !(a.ethernet || a.wifi || a.hyperVNic)) continue;
@@ -768,6 +785,8 @@ void App::DrawOwnNetworkSettings()
                                       "another seat, the router does not support it. Wired Ethernet is the safe choice.");
         else
             ImGui::TextColored(kDim, "Wired Ethernet is the safe choice: over Wi-Fi it depends on the router.");
+    }
+    if (ownNetwork_) {
         ImGui::Checkbox("Repair seats' localhost at once (Windows notification)", &ownNetworkNotify_);
         ImGui::SetItemTooltip("When a Store / packaged app (Windows Terminal, Notepad...) closes in a seat, Windows wrongly deletes\n"
                               "the seat's network compartment, taking its localhost (127.0.0.1) with it. Splitseat restores it.\n"

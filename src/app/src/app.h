@@ -217,6 +217,7 @@ private:
     bool ownNetwork_ = false;             // config own_network: NetMode::Own offered and used
     std::string ownNetworkAdapter_;       // config own_network_adapter: wired adapter seats are bridged onto
     bool ownNetworkNotify_ = true;        // config own_network_watch: notify (true) or poll
+    bool ownNetworkNat_ = false;          // config own_network_type: nat (true) or bridge
     bool wifiBridge_ = false;             // config wifi_bridge: seats may be bridged onto the LAN over Wi-Fi (experimental)
     void DrawWifiBridgeOption();          // the wifi_bridge checkbox (Own network and Virtual switch sections)
     multiseat::OwnNetworkSupport ownNetSupport_; // checked when the Network page opens (CheckOwnNetworkSupport)

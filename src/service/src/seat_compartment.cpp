@@ -126,6 +126,11 @@ std::string JsonEscape(const std::string& s)
 }
 
 const char* kNetworkName = "Splitseat LAN";
+// Splitseat's NAT (own_network_type=nat): its name, and a private subnet that is unlikely to be in
+// use (Hyper-V's Default Switch and WSL pick from 172.16-31 too, but at random /20s and /28s).
+const char* kNatName = "Splitseat NAT";
+const char* kNatSubnet = "172.31.250.0/24";
+const char* kNatGateway = "172.31.250.1";
 
 std::string StatePath() { return ProgramDataDir() + "\\own_net_state.txt"; }
 
@@ -233,6 +238,7 @@ struct SeatCompartment::SeatSlot {
     // put back when the compartment goes. Under SeatCompartment::mu_.
     std::set<uint32_t> sessions;
     bool ready = false;           // compartment and adapter in place (sessions may join)
+    bool nat = false;             // on Splitseat's NAT: HNS gives the address (NatAddressLoop), not our DHCP
     HANDLE watch = nullptr;       // NotifyIpInterfaceChange in the seat's compartment (own_network_watch=notify; worker)
     std::array<uint8_t, 6> mac{};
     std::string hostName;
@@ -534,6 +540,44 @@ void DhcpLoop(SeatCompartment::SeatSlot* slot, int seat)
     closesocket(sock);
 }
 
+// A seat on Splitseat's NAT: HNS hands the seat's adapter its address itself (its NAT network has
+// DHCP). Wait for it in the seat's compartment and report it; keep reporting until stop.
+void NatAddressLoop(SeatCompartment::SeatSlot* slot, int seat)
+{
+    SeatCompartment::SeatSlot& s = *slot;
+    const std::string who = SeatLabel(seat);
+    if (DWORD e = SetCurrentThreadCompartmentId(s.compartment)) {
+        s.Status(DriverReport::NetError, "could not enter its network (" + std::to_string(e) + ")");
+        return;
+    }
+    s.Status(DriverReport::NetWaiting, "waiting for its address on Splitseat's NAT");
+    std::string last;
+    for (int i = 0; !s.stop; ++i) {
+        std::string addr;
+        ULONG size = 16 * 1024;
+        std::vector<char> buf(size);
+        auto* a = (IP_ADAPTER_ADDRESSES*)buf.data();
+        if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_DNS_SERVER, nullptr, a, &size) == NO_ERROR)
+            for (; a && addr.empty(); a = a->Next) {
+                if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) continue;
+                for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+                    const uint32_t ip = ((sockaddr_in*)u->Address.lpSockaddr)->sin_addr.s_addr;
+                    if ((ntohl(ip) >> 16) == 0xA9FE) continue; // 169.254: not yet
+                    addr = Ip(ip) + "/" + std::to_string(u->OnLinkPrefixLength);
+                    break;
+                }
+            }
+        if (!addr.empty() && addr != last) {
+            s.Status(DriverReport::NetActive, "", addr);
+            Log("Own network: %s has %s on Splitseat's NAT", who.c_str(), addr.c_str());
+            last = addr;
+        } else if (addr.empty() && i == 30) {
+            s.Status(DriverReport::NetError, "no address on Splitseat's NAT yet");
+        }
+        WaitForSingleObject(s.wake, last.empty() ? 500 : 5000);
+    }
+}
+
 std::string ComputerName()
 {
     wchar_t b[MAX_COMPUTERNAME_LENGTH + 1];
@@ -663,7 +707,10 @@ void SeatCompartment::Apply(const Config& cfg, DriverReport& rep)
 {
     // A Wi-Fi adapter only with wifi_bridge on (Hyper-V rewrites the seats' MACs there; it depends on the router).
     const bool wifiBlocked = !AdapterAllowed(cfg);
-    const bool usable = cfg.ownNetwork && CheckOwnNetworkSupportCached() && !wifiBlocked;
+    const bool supported = CheckOwnNetworkSupportCached();
+    const bool usable = cfg.ownNetwork && supported && !wifiBlocked;
+    // Which network the seats join: the bridge on an adapter (its name), or Splitseat's NAT.
+    const std::string key = cfg.ownNetworkNat ? std::string(kNatKey) : cfg.ownNetworkAdapter;
     std::array<bool, kMaxSeats> want{};
     std::array<int32_t, kMaxSeats> session;
     session.fill(-1);
@@ -674,12 +721,12 @@ void SeatCompartment::Apply(const Config& cfg, DriverReport& rep)
     bool changed = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        changed = want != want_ || session != session_ || adapter_ != cfg.ownNetworkAdapter;
+        changed = want != want_ || session != session_ || adapter_ != key;
         dirty_ |= changed;
         want_ = want;
         kept_.fill(false); // on again: the config decides
         session_ = session;
-        adapter_ = cfg.ownNetworkAdapter;
+        adapter_ = key;
         if (notify_ != cfg.ownNetworkNotify) { notify_ = cfg.ownNetworkNotify; watchChanged_ = dirty_ = changed = true; }
         for (int s = 0; s < kMaxSeats; ++s) seatName_[s] = cfg.seats[s].name.empty() ? SeatLabel(s) : cfg.seats[s].name;
     }
@@ -693,11 +740,12 @@ void SeatCompartment::Apply(const Config& cfg, DriverReport& rep)
         if (!sc.enabled || sc.netMode != NetMode::Own) continue;
         DriverReport::SeatNet n;
         n.seat = (uint8_t)s;
-        n.adapter = "Own network" + (cfg.ownNetworkAdapter.empty() ? std::string() : " via " + cfg.ownNetworkAdapter);
+        n.adapter = cfg.ownNetworkNat ? std::string("Own network (NAT behind this PC)")
+                                      : "Own network" + (cfg.ownNetworkAdapter.empty() ? std::string() : " via " + cfg.ownNetworkAdapter);
         if (!cfg.ownNetwork) { n.state = DriverReport::NetError; n.detail = "Own network is switched off: Shared for now"; }
-        else if (!usable) { n.state = DriverReport::NetError; n.detail = "this PC does not support Own network: Shared for now"; }
+        else if (!supported) { n.state = DriverReport::NetError; n.detail = "this PC does not support Own network: Shared for now"; }
         else if (wifiBlocked) { n.state = DriverReport::NetError; n.detail = cfg.ownNetworkAdapter + " is Wi-Fi: turn on bridging over Wi-Fi (experimental) or choose a wired adapter"; }
-        else if (cfg.ownNetworkAdapter.empty()) { n.state = DriverReport::NetError; n.detail = "choose the wired adapter (Network details)"; }
+        else if (key.empty()) { n.state = DriverReport::NetError; n.detail = "choose the adapter seats join the LAN through (Network details > Own network)"; }
         else if (!netErr.empty()) { n.state = DriverReport::NetError; n.detail = netErr; }
         else if (SeatSlot* slot = seats_[s].get()) {
             std::lock_guard<std::mutex> slotLock(slot->mu);
@@ -883,11 +931,20 @@ void SeatCompartment::Reconcile()
 
     std::string err;
     if (!haveNetwork_) {
+        // After a failure, wait before trying again (30 s, doubling up to 5 min); another network
+        // (adapter or type) is tried at once.
+        const ULONGLONG now = GetTickCount64();
+        if (adapter == failedKey_ && now < nextNetworkTry_) return;
         if (!EnsureNetwork(adapter, err)) {
+            networkBackoff_ = adapter == failedKey_ ? std::min<ULONGLONG>(networkBackoff_ * 2, 300000) : 30000;
+            failedKey_ = adapter;
+            nextNetworkTry_ = now + networkBackoff_;
+            Log("Own network: trying again in %llu s", networkBackoff_ / 1000);
             std::lock_guard<std::mutex> lock(mu_);
-            networkError_ = err;
+            networkError_ = err + " (trying again in " + std::to_string(networkBackoff_ / 1000) + " s)";
             return;
         }
+        failedKey_.clear();
         SaveState();
     }
     {
@@ -975,7 +1032,7 @@ void SeatCompartment::EnsureDefaultCompartment(int seat, uint32_t session)
 
 bool SeatCompartment::AdapterAllowed(const Config& cfg)
 {
-    return cfg.wifiBridge || !IsWifiAdapter(cfg.ownNetworkAdapter);
+    return cfg.ownNetworkNat || cfg.wifiBridge || !IsWifiAdapter(cfg.ownNetworkAdapter);
 }
 
 bool SeatCompartment::AttachBeforeSignIn(int seat, uint32_t session, DWORD timeoutMs)
@@ -1022,8 +1079,65 @@ bool SeatCompartment::AttachBeforeSignIn(int seat, uint32_t session, DWORD timeo
     }
 }
 
+// Splitseat's NAT (own_network_type=nat): an HNS NAT network on a private subnet. HNS gives each
+// endpoint an address there (its own DHCP) and NATs it out through whatever this PC is connected
+// by (Wi-Fi included). An existing one (a crash) is reused.
+bool SeatCompartment::EnsureNatNetwork(std::string& err)
+{
+    const Hcn& h = Api();
+    PWSTR list = nullptr, rec = nullptr;
+    if (SUCCEEDED(h.EnumNetworks(L"", &list, &rec)) && list) {
+        const std::string ids = Utf8(list);
+        CoTaskMemFree(list);
+        for (size_t p = ids.find('"'); p != std::string::npos; p = ids.find('"', p + 1)) {
+            const size_t q = ids.find('"', p + 1);
+            if (q == std::string::npos) break;
+            GUID id;
+            Handle net = nullptr;
+            if (ParseGuid(ids.substr(p + 1, q - p - 1), id) && SUCCEEDED(h.OpenNetwork(id, &net, &rec))) {
+                PWSTR props = nullptr;
+                if (SUCCEEDED(h.QueryNetwork(net, L"", &props, &rec)) && props) {
+                    const std::string j = Utf8(props);
+                    CoTaskMemFree(props);
+                    if (JsonString(j, "Name") == kNatName && JsonString(j, "Type") == "NAT") {
+                        h.CloseNetwork(net);
+                        network_ = id;
+                        haveNetwork_ = networkOurs_ = true;
+                        networkAdapter_ = kNatKey;
+                        Log("Own network: reusing Splitseat's NAT");
+                        return true;
+                    }
+                }
+                h.CloseNetwork(net);
+            }
+            p = q;
+        }
+    } else if (rec) CoTaskMemFree(rec);
+
+    GUID id;
+    CoCreateGuid(&id);
+    const std::string settings = std::string("{\"SchemaVersion\":{\"Major\":2,\"Minor\":0},\"Name\":\"") + kNatName +
+                                 "\",\"Type\":\"NAT\",\"Ipams\":[{\"Type\":\"Static\",\"Subnets\":[{\"IpAddressPrefix\":\"" + kNatSubnet +
+                                 "\",\"Routes\":[{\"NextHop\":\"" + kNatGateway + "\",\"DestinationPrefix\":\"0.0.0.0/0\"}]}]}]}";
+    Handle net = nullptr;
+    rec = nullptr;
+    const HRESULT hr = h.CreateNetwork(id, W(settings).c_str(), &net, &rec);
+    if (FAILED(hr)) {
+        err = std::string("could not create Splitseat's NAT (") + kNatSubnet + "): " + HcnError(hr, rec);
+        Log("Own network: %s", err.c_str());
+        return false;
+    }
+    h.CloseNetwork(net);
+    network_ = id;
+    haveNetwork_ = networkOurs_ = true;
+    networkAdapter_ = kNatKey;
+    Log("Own network: Splitseat's NAT %s (%s)", GuidText(id).c_str(), kNatSubnet);
+    return true;
+}
+
 bool SeatCompartment::EnsureNetwork(const std::string& adapter, std::string& err)
 {
+    if (adapter == kNatKey) return EnsureNatNetwork(err);
     const Hcn& h = Api();
     // An existing "Splitseat LAN" (a crash, or made by hand) on the same adapter is reused.
     PWSTR list = nullptr, rec = nullptr;
@@ -1150,7 +1264,8 @@ bool SeatCompartment::SetUpSeat(int seat, SeatSlot& slot, std::string& err)
 
     // ---- its DHCP client
     slot.stop = false;
-    slot.dhcp = std::thread(DhcpLoop, &slot, seat);
+    slot.nat = networkAdapter_ == kNatKey;
+    slot.dhcp = slot.nat ? std::thread(NatAddressLoop, &slot, seat) : std::thread(DhcpLoop, &slot, seat);
     return true;
 }
 

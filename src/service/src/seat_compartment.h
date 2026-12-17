@@ -74,6 +74,9 @@ private:
     static void WINAPI OnInterfaceChange(PVOID context, PMIB_IPINTERFACE_ROW row, MIB_NOTIFICATION_TYPE type);
     void SaveState();
     bool EnsureNetwork(const std::string& adapter, std::string& err);
+    bool EnsureNatNetwork(std::string& err);
+    // The network key (adapter_) of Splitseat's NAT; any other key is a bridged adapter's name.
+    static constexpr const char* kNatKey = "*nat*";
     void DeleteNetwork();
     bool SetUpSeat(int seat, SeatSlot& slot, std::string& err);
     void TearDownSeat(int seat, SeatSlot& slot);
@@ -104,6 +107,8 @@ private:
     bool networkOurs_ = false;    // Splitseat created it (deleted at Off)
     std::string networkAdapter_;
     std::string networkError_;    // under mu_ (reported)
+    std::string failedKey_;       // the network that failed to come up last (worker), for the back-off
+    ULONGLONG nextNetworkTry_ = 0, networkBackoff_ = 0;
 
     // Per seat; created and removed by the worker under mu_ (Apply reads them under mu_).
     std::array<std::unique_ptr<SeatSlot>, multiseat::kMaxSeats> seats_;

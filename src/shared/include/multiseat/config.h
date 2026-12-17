@@ -112,6 +112,10 @@ struct Config {
     // whether the router still gives each seat its own lease depends on the router (UniFi and many
     // others do). Wired Ethernet is the safe choice.
     bool wifiBridge = false;
+    // Own network type. false = bridged onto the LAN through ownNetworkAdapter (each seat a device
+    // of its own on the LAN, address from the router). true = NAT behind this PC (a private network
+    // of Splitseat's; works on any connection, Wi-Fi included, but other PCs cannot reach a seat).
+    bool ownNetworkNat = false;
 
     Config() { Reset(); }
     void Reset();                                 // default seats, no devices

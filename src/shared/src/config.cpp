@@ -47,6 +47,7 @@ void Config::Reset()
     ownNetworkAdapter.clear();
     ownNetworkNotify = true;
     wifiBridge = false;
+    ownNetworkNat = false;
     assigned.clear();
     policy.clear();
     records.clear();
@@ -79,6 +80,7 @@ std::string SerializeConfig(const Config& c)
     if (!c.ownNetworkAdapter.empty()) o << "own_network_adapter=" << c.ownNetworkAdapter << "\n";
     o << "own_network_watch=" << (c.ownNetworkNotify ? "notify" : "poll") << "\n";
     o << "wifi_bridge=" << (c.wifiBridge ? 1 : 0) << "\n";
+    o << "own_network_type=" << (c.ownNetworkNat ? "nat" : "bridge") << "\n";
 
     for (int s = 0; s < kMaxSeats; ++s) {
         const SeatConfig& seat = c.seats[s];
@@ -169,6 +171,7 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             if (key == "own_network_adapter") c.ownNetworkAdapter = val;
             if (key == "own_network_watch") c.ownNetworkNotify = val != "poll";
             if (key == "wifi_bridge") c.wifiBridge = val != "0";
+            if (key == "own_network_type") c.ownNetworkNat = val == "nat";
         } else if (section == SeatSec) {
             SeatConfig& s = c.seats[seatIdx];
             if (key == "name") s.name = val;
