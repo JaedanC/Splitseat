@@ -128,6 +128,7 @@ multiseat::Config App::ToConfig() const
     c.keepSignedIn = keepSignedIn_;
     c.ownNetwork = ownNetwork_;
     c.ownNetworkAdapter = ownNetworkAdapter_;
+    c.ownNetworkNotify = ownNetworkNotify_;
     return c;
 }
 
@@ -161,6 +162,7 @@ void App::FromConfig(const multiseat::Config& c)
     keepSignedIn_ = c.keepSignedIn;
     ownNetwork_ = c.ownNetwork;
     ownNetworkAdapter_ = c.ownNetworkAdapter;
+    ownNetworkNotify_ = c.ownNetworkNotify;
     selectedView_ = -1;
     LayoutChanged();
 }
@@ -280,6 +282,7 @@ void App::NewConfig()
     keepSignedIn_ = false;
     ownNetwork_ = false;
     ownNetworkAdapter_.clear();
+    ownNetworkNotify_ = true;
     assigned_.clear();
     policy_.clear();
     records_.clear();

@@ -103,6 +103,10 @@ struct Config {
     // set to Own act as Shared) and Splitseat makes no network compartments at all.
     bool ownNetwork = false;
     std::string ownNetworkAdapter; // the wired adapter seats are bridged onto (friendly name)
+    // How the service notices that Windows deleted a seat's compartment (a packaged app closed in
+    // the seat, service/src/seat_compartment.cpp): true = Windows' interface-change notification
+    // (within milliseconds; a 10 s check as a backstop), false = a check every second.
+    bool ownNetworkNotify = true;
 
     Config() { Reset(); }
     void Reset();                                 // default seats, no devices

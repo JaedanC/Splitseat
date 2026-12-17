@@ -45,6 +45,7 @@ void Config::Reset()
     keepSignedIn = false;
     ownNetwork = false;
     ownNetworkAdapter.clear();
+    ownNetworkNotify = true;
     assigned.clear();
     policy.clear();
     records.clear();
@@ -75,6 +76,7 @@ std::string SerializeConfig(const Config& c)
     o << "keep_signed_in=" << (c.keepSignedIn ? 1 : 0) << "\n";
     o << "own_network=" << (c.ownNetwork ? 1 : 0) << "\n";
     if (!c.ownNetworkAdapter.empty()) o << "own_network_adapter=" << c.ownNetworkAdapter << "\n";
+    o << "own_network_watch=" << (c.ownNetworkNotify ? "notify" : "poll") << "\n";
 
     for (int s = 0; s < kMaxSeats; ++s) {
         const SeatConfig& seat = c.seats[s];
@@ -163,6 +165,7 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             if (key == "keep_signed_in") c.keepSignedIn = val != "0";
             if (key == "own_network") c.ownNetwork = val != "0";
             if (key == "own_network_adapter") c.ownNetworkAdapter = val;
+            if (key == "own_network_watch") c.ownNetworkNotify = val != "poll";
         } else if (section == SeatSec) {
             SeatConfig& s = c.seats[seatIdx];
             if (key == "name") s.name = val;

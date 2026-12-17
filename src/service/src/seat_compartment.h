@@ -24,7 +24,11 @@
 #include <multiseat/config.h>
 #include <multiseat/driver_report.h>
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#include <iphlpapi.h>
+#include <netioapi.h>
 
 #include <array>
 #include <condition_variable>
@@ -63,6 +67,9 @@ private:
     void Worker();
     void Reconcile();
     void RepairCompartments();
+    void Watch(int seat, SeatSlot& slot);
+    void Unwatch(SeatSlot& slot);
+    static void WINAPI OnInterfaceChange(PVOID context, PMIB_IPINTERFACE_ROW row, MIB_NOTIFICATION_TYPE type);
     void SaveState();
     bool EnsureNetwork(const std::string& adapter, std::string& err);
     void DeleteNetwork();
@@ -85,6 +92,8 @@ private:
     std::array<uint32_t, multiseat::kMaxSeats> repairs_{}; // compartments Windows deleted and we restored (worker) // kept on its network while off (kept signed in)
     std::array<std::string, multiseat::kMaxSeats> seatName_;
     std::string adapter_;
+    bool notify_ = true;          // own_network_watch=notify (Config::ownNetworkNotify)
+    bool watchChanged_ = false;   // notify_ changed: the worker switches the seats' watches
     std::string pcName_;
 
     // The network (worker thread).

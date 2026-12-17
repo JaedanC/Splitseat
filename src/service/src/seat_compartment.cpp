@@ -233,6 +233,7 @@ struct SeatCompartment::SeatSlot {
     // put back when the compartment goes. Under SeatCompartment::mu_.
     std::set<uint32_t> sessions;
     bool ready = false;           // compartment and adapter in place (sessions may join)
+    HANDLE watch = nullptr;       // NotifyIpInterfaceChange in the seat's compartment (own_network_watch=notify; worker)
     std::array<uint8_t, 6> mac{};
     std::string hostName;
     std::thread dhcp;
@@ -666,6 +667,7 @@ void SeatCompartment::Apply(const Config& cfg, DriverReport& rep)
         kept_.fill(false); // on again: the config decides
         session_ = session;
         adapter_ = cfg.ownNetworkAdapter;
+        if (notify_ != cfg.ownNetworkNotify) { notify_ = cfg.ownNetworkNotify; watchChanged_ = dirty_ = changed = true; }
         for (int s = 0; s < kMaxSeats; ++s) seatName_[s] = cfg.seats[s].name.empty() ? SeatLabel(s) : cfg.seats[s].name;
     }
     if (changed) cv_.notify_all();
@@ -731,8 +733,11 @@ void SeatCompartment::Worker()
             std::unique_lock<std::mutex> lock(mu_);
             bool anyReady = false;
             for (auto& s : seats_) anyReady |= s && s->ready;
-            // Every second while seats have compartments: Windows may delete one (RepairCompartments).
-            cv_.wait_for(lock, std::chrono::seconds(anyReady ? 1 : 5), [this] { return dirty_ || quit_; });
+            // While seats have compartments, Windows may delete one (RepairCompartments): with the
+            // notification (Watch) an interface deletion wakes us at once and this is a backstop;
+            // without it, every second.
+            const int secs = !anyReady ? 5 : notify_ ? 10 : 1;
+            cv_.wait_for(lock, std::chrono::seconds(secs), [this] { return dirty_ || quit_; });
             if (quit_) break;
             dirty_ = false;
         }
@@ -763,9 +768,59 @@ void SeatCompartment::Worker()
     CoUninitialize();
 }
 
+// own_network_watch=notify: Windows' interface-change notification, registered from a thread in
+// the seat's compartment (registered from the default one it sees nothing of other compartments;
+// VM: the loopback's deletion arrived ~40 ms after the packaged app closed, and the registration
+// keeps working after the compartment is restored). It only wakes the worker, which checks.
+void WINAPI SeatCompartment::OnInterfaceChange(PVOID context, PMIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE type)
+{
+    if (type != MibDeleteInstance) return;
+    auto* self = (SeatCompartment*)context;
+    {
+        std::lock_guard<std::mutex> lock(self->mu_);
+        self->dirty_ = true;
+    }
+    self->cv_.notify_all();
+}
+
+void SeatCompartment::Watch(int seat, SeatSlot& slot)
+{
+    if (slot.watch || !slot.compartment) return;
+    const ULONG before = GetCurrentThreadCompartmentId();
+    DWORD r = SetCurrentThreadCompartmentId(slot.compartment);
+    if (r == NO_ERROR) r = NotifyIpInterfaceChange(AF_INET, OnInterfaceChange, this, FALSE, &slot.watch);
+    SetCurrentThreadCompartmentId(before);
+    if (r != NO_ERROR) {
+        slot.watch = nullptr;
+        Log("Own network: %s: no change notification for its compartment (%lu); checking every 10 s only", SeatLabel(seat).c_str(), r);
+    }
+}
+
+// Not while holding mu_: CancelMibChangeNotify2 waits for a running callback, which takes mu_.
+void SeatCompartment::Unwatch(SeatSlot& slot)
+{
+    if (slot.watch) CancelMibChangeNotify2(slot.watch);
+    slot.watch = nullptr;
+}
+
 // A seat's compartment that Windows deleted (see CompartmentIntact): registered again, same ID.
 void SeatCompartment::RepairCompartments()
 {
+    // own_network_watch changed: notification on or off for the seats that have compartments.
+    bool switchWatch = false, notify = false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        switchWatch = watchChanged_;
+        notify = notify_;
+        watchChanged_ = false;
+    }
+    if (switchWatch)
+        for (int s = 1; s < kMaxSeats; ++s) {
+            SeatSlot* slot = seats_[s].get(); // only the worker adds or removes slots
+            if (!slot || !slot->ready) continue;
+            if (notify) Watch(s, *slot);
+            else Unwatch(*slot);
+        }
     for (int s = 1; s < kMaxSeats; ++s) {
         GUID guid;
         ULONG id;
@@ -848,6 +903,12 @@ void SeatCompartment::Reconcile()
             continue;
         }
         slot->ready = true;
+        bool notify;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            notify = notify_;
+        }
+        if (notify) Watch(s, *slot);
         {
             std::lock_guard<std::mutex> lock(mu_);
             seats_[s] = std::move(slot);
@@ -1077,6 +1138,7 @@ bool SeatCompartment::SetUpSeat(int seat, SeatSlot& slot, std::string& err)
 void SeatCompartment::TearDownSeat(int seat, SeatSlot& slot)
 {
     const Hcn& h = Api();
+    Unwatch(slot); // before the compartment goes: its deletion is not Windows' doing then
     if (slot.dhcp.joinable()) {
         slot.stop = true;
         SetEvent(slot.wake);

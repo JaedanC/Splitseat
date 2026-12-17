@@ -216,6 +216,7 @@ private:
     bool keepSignedIn_ = false;           // config keep_signed_in
     bool ownNetwork_ = false;             // config own_network: NetMode::Own offered and used
     std::string ownNetworkAdapter_;       // config own_network_adapter: wired adapter seats are bridged onto
+    bool ownNetworkNotify_ = true;        // config own_network_watch: notify (true) or poll
     multiseat::OwnNetworkSupport ownNetSupport_; // checked when the Network page opens (CheckOwnNetworkSupport)
     bool ownNetChecked_ = false;
 

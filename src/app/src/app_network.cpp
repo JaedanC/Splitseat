@@ -745,6 +745,11 @@ void App::DrawOwnNetworkSettings()
             ImGui::EndCombo();
         }
         ImGui::TextColored(kDim, "Needs wired Ethernet: on Wi-Fi the router does not see the seats as devices of their own.");
+        ImGui::Checkbox("Repair seats' localhost at once (Windows notification)", &ownNetworkNotify_);
+        ImGui::SetItemTooltip("When a Store / packaged app (Windows Terminal, Notepad...) closes in a seat, Windows wrongly deletes\n"
+                              "the seat's network compartment, taking its localhost (127.0.0.1) with it. Splitseat restores it.\n"
+                              "On: Windows tells Splitseat at once (restored within milliseconds; a 10 s check as a backstop).\n"
+                              "Off: Splitseat checks every second (localhost can be gone for up to a second).");
     }
     if (anyOwn && !OwnNetworkUsable())
         ImGui::TextColored(kWarn, "Seats set to Own network use this PC's address (Shared) while it is off or unsupported.");
