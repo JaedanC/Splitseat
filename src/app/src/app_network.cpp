@@ -213,7 +213,7 @@ void App::DrawSeatAddress(Seat& seat, int s)
 // Green while the seat's sockets are on its own address, amber while waiting, red on an error.
 ImVec4 App::NetColor(int s) const
 {
-    if (seats_[s].netMode == NetMode::Shared || seats_[s].netMode == NetMode::Own || !service_.Connected() || !service_.hasDriverReport) return kDim;
+    if (seats_[s].netMode == NetMode::Shared || !service_.Connected() || !service_.hasDriverReport) return kDim;
     for (auto& e : service_.driverReport.seatNet)
         if (e.seat == s) return e.state == DriverReport::NetActive ? kGood : e.state == DriverReport::NetError ? kBad : kWarn;
     return kDim;
@@ -409,7 +409,13 @@ std::string App::SeatAddressText(int s) const
             if (a.name == vnic && MainIndex(a) >= 0) return a.ipv4[MainIndex(a)];
         return "from the router";
     }
-    case NetMode::Own: return ownNetwork_ ? "own network (not built yet)" : "own network (switched off)";
+    case NetMode::Own: {
+        if (!ownNetwork_) return "own network (switched off)";
+        if (service_.Connected() && service_.hasDriverReport)
+            for (auto& e : service_.driverReport.seatNet)
+                if (e.seat == s && !e.address.empty()) return e.address.substr(0, e.address.find('/'));
+        return "from the router";
+    }
     }
     return "";
 }
@@ -595,8 +601,8 @@ void App::DrawNetSeatColumn(int s, float width)
             ImGui::EndCombo();
         }
     } else if (seat.netMode == NetMode::Own) {
-        ImGui::TextColored(kWarn, ownNetwork_ ? "Own network is not built into this version yet: the seat uses this PC's address (Shared) for now."
-                                              : "Own network is switched off (Network details): the seat uses this PC's address (Shared).");
+        if (!ownNetwork_) ImGui::TextColored(kWarn, "Own network is switched off (Network details): the seat uses this PC's address (Shared).");
+        else DrawSeatAddressStatus(s);
     } else {
         DrawAdapterPicker(seat);
     }

@@ -83,6 +83,17 @@ const NetIf* ByName(const std::vector<NetIf>& ifs, const std::string& name)
     return nullptr;
 }
 
+// The adapter that carries 'name''s addresses: the adapter itself, or, when it is bound to a
+// Hyper-V external virtual switch (Own network's bridge, or one made by hand), the switch's
+// "vEthernet (<name>)", which then holds the PC's address while the adapter has none.
+const NetIf* CarrierByName(const std::vector<NetIf>& ifs, const std::string& name)
+{
+    const NetIf* a = ByName(ifs, name);
+    if (a && a->Main()) return a;
+    const NetIf* v = ByName(ifs, "vEthernet (" + name + ")");
+    return v && v->Main() ? v : a;
+}
+
 std::string WithPrefix(uint32_t ip, int prefix) { return FormatIpv4(ip) + "/" + std::to_string(prefix); }
 
 // ------------------------------------------------------------------ netsh
@@ -247,7 +258,7 @@ void SeatNetwork::Apply(const Config& cfg, DriverReport& rep)
                         fail(DriverReport::NetWaiting, "checking that " + sc.staticIp + " is free on the network");
                 } else if (sc.staticAdapter.empty()) {
                     fail(DriverReport::NetError, "this PC has no address " + sc.staticIp + ": choose the adapter to add it to");
-                } else if (const NetIf* to = ByName(ifs, sc.staticAdapter); !to) {
+                } else if (const NetIf* to = CarrierByName(ifs, sc.staticAdapter); !to) {
                     fail(DriverReport::NetError, "no adapter '" + sc.staticAdapter + "' on this PC");
                 } else if (!to->up || !to->Main()) {
                     n.adapter = to->name;

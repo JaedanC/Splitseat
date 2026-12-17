@@ -340,6 +340,7 @@ PolicyEngine::PolicyEngine(ReportCallback onReportChanged)
     steam_ = std::make_unique<SteamGuard>([this] { SetEvent(wake_); }); // report the change now
     audio_ = std::make_unique<SeatAudio>([this] { SetEvent(wake_); });
     net_ = std::make_unique<SeatNetwork>();
+    own_ = std::make_unique<SeatCompartment>();
 }
 
 PolicyEngine::~PolicyEngine()
@@ -348,6 +349,7 @@ PolicyEngine::~PolicyEngine()
     steam_.reset();
     audio_.reset();
     net_.reset();
+    own_.reset();
     CloseHandle(wake_);
     CloseHandle(stop_);
 }
@@ -399,6 +401,7 @@ void PolicyEngine::Stop()
     thread_.join();
     steam_->SetEnabled(false); // Steam's event as Steam made it
     net_->Stop();              // seat addresses: rules, and the addresses Splitseat added
+    own_->Stop();              // Own network seats: leases released, compartments and adapters gone
     if (hotkeyThread_.joinable()) hotkeyThread_.join();
     bool focusChanged;
     {
@@ -1263,6 +1266,7 @@ void PolicyEngine::ApplyOnce()
 
     steam_->Status(rep);
     net_->Apply(cfg, rep);
+    own_->Apply(cfg, rep);
     // Seat audio: each seat's output is the playback endpoint of a sound device assigned to it
     // (in the device tree, endpoints are children of their sound device).
     {

@@ -1,0 +1,951 @@
+// Own network seats: see seat_compartment.h.
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <netioapi.h>
+#include <objbase.h>
+
+#include "seat_compartment.h"
+
+#include <multiseat/log.h>
+#include <multiseat/strings.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <sstream>
+#include <vector>
+
+using namespace multiseat;
+
+namespace {
+
+// ---------------------------------------------------------------- HCN / HNS, loaded at run time
+// (only present with the Host Network Service; CheckOwnNetworkSupport says whether they are).
+using Handle = void*;
+struct Hcn {
+    HRESULT(WINAPI* EnumNetworks)(PCWSTR, PWSTR*, PWSTR*) = nullptr;
+    HRESULT(WINAPI* CreateNetwork)(REFGUID, PCWSTR, Handle*, PWSTR*) = nullptr;
+    HRESULT(WINAPI* OpenNetwork)(REFGUID, Handle*, PWSTR*) = nullptr;
+    HRESULT(WINAPI* QueryNetwork)(Handle, PCWSTR, PWSTR*, PWSTR*) = nullptr;
+    HRESULT(WINAPI* DeleteNetwork)(REFGUID, PWSTR*) = nullptr;
+    HRESULT(WINAPI* CloseNetwork)(Handle) = nullptr;
+    HRESULT(WINAPI* CreateNamespace)(REFGUID, PCWSTR, Handle*, PWSTR*) = nullptr;
+    HRESULT(WINAPI* OpenNamespace)(REFGUID, Handle*, PWSTR*) = nullptr;
+    HRESULT(WINAPI* QueryNamespace)(Handle, PCWSTR, PWSTR*, PWSTR*) = nullptr;
+    HRESULT(WINAPI* ModifyNamespace)(Handle, PCWSTR, PWSTR*) = nullptr;
+    HRESULT(WINAPI* DeleteNamespace)(REFGUID, PWSTR*) = nullptr;
+    HRESULT(WINAPI* CloseNamespace)(Handle) = nullptr;
+    HRESULT(WINAPI* CreateEndpoint)(Handle, REFGUID, PCWSTR, Handle*, PWSTR*) = nullptr;
+    HRESULT(WINAPI* DeleteEndpoint)(REFGUID, PWSTR*) = nullptr;
+    HRESULT(WINAPI* CloseEndpoint)(Handle) = nullptr;
+    HRESULT(WINAPI* HnsCall)(PCWSTR, PCWSTR, PCWSTR, PWSTR*) = nullptr;
+    bool ok = false;
+};
+
+const Hcn& Api()
+{
+    static Hcn h = [] {
+        Hcn a;
+        HMODULE n = LoadLibraryExW(L"computenetwork.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        HMODULE v = LoadLibraryExW(L"vmcompute.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!n || !v) return a;
+        auto get = [&](auto& fn, HMODULE m, const char* name) { fn = (std::remove_reference_t<decltype(fn)>)GetProcAddress(m, name); return fn != nullptr; };
+        a.ok = get(a.EnumNetworks, n, "HcnEnumerateNetworks") && get(a.CreateNetwork, n, "HcnCreateNetwork") &&
+               get(a.OpenNetwork, n, "HcnOpenNetwork") && get(a.QueryNetwork, n, "HcnQueryNetworkProperties") &&
+               get(a.DeleteNetwork, n, "HcnDeleteNetwork") && get(a.CloseNetwork, n, "HcnCloseNetwork") &&
+               get(a.CreateNamespace, n, "HcnCreateNamespace") && get(a.OpenNamespace, n, "HcnOpenNamespace") &&
+               get(a.QueryNamespace, n, "HcnQueryNamespaceProperties") && get(a.ModifyNamespace, n, "HcnModifyNamespace") &&
+               get(a.DeleteNamespace, n, "HcnDeleteNamespace") && get(a.CloseNamespace, n, "HcnCloseNamespace") &&
+               get(a.CreateEndpoint, n, "HcnCreateEndpoint") && get(a.DeleteEndpoint, n, "HcnDeleteEndpoint") &&
+               get(a.CloseEndpoint, n, "HcnCloseEndpoint") && get(a.HnsCall, v, "HNSCall");
+        return a;
+    }();
+    return h;
+}
+
+std::wstring W(const std::string& s) { return Wide(s); }
+
+// "0x80070005 <HNS's message>" for logs and the UI; frees the error record.
+std::string HcnError(HRESULT hr, PWSTR record)
+{
+    char b[32];
+    snprintf(b, sizeof(b), "0x%08lX", (unsigned long)hr);
+    std::string s = b;
+    if (record) {
+        s += " " + Utf8(record);
+        CoTaskMemFree(record);
+    }
+    return s;
+}
+
+std::string GuidText(const GUID& g)
+{
+    wchar_t w[64];
+    StringFromGUID2(g, w, 64);
+    std::string s = Utf8(w);
+    return s.size() > 2 ? s.substr(1, s.size() - 2) : s; // HCN JSON wants it without braces
+}
+
+bool ParseGuid(const std::string& text, GUID& g)
+{
+    std::string t = text;
+    if (!t.empty() && t[0] != '{') t = "{" + t + "}";
+    return SUCCEEDED(CLSIDFromString(W(t).c_str(), &g));
+}
+
+// The string value of "key" in a JSON text (first one; enough for HNS's flat answers).
+std::string JsonString(const std::string& json, const std::string& key)
+{
+    const std::string k = "\"" + key + "\":\"";
+    const size_t p = json.find(k);
+    if (p == std::string::npos) return {};
+    const size_t q = json.find('"', p + k.size());
+    return q == std::string::npos ? std::string() : json.substr(p + k.size(), q - p - k.size());
+}
+long JsonNumber(const std::string& json, const std::string& key)
+{
+    const std::string k = "\"" + key + "\":";
+    const size_t p = json.find(k);
+    return p == std::string::npos ? -1 : strtol(json.c_str() + p + k.size(), nullptr, 10);
+}
+
+std::string JsonEscape(const std::string& s)
+{
+    std::string o;
+    for (char c : s) {
+        if (c == '"' || c == '\\') o += '\\';
+        o += c;
+    }
+    return o;
+}
+
+const char* kNetworkName = "Splitseat LAN";
+
+std::string StatePath() { return ProgramDataDir() + "\\own_net_state.txt"; }
+
+// The address each seat had last ("seat <n> <a.b.c.d>" lines), asked for again on the next
+// discover, so a seat keeps its address across Off/On even with DHCP servers that would pick
+// another one (Windows' own, in the VM, does).
+std::string LastAddressPath() { return ProgramDataDir() + "\\own_net_addresses.txt"; }
+std::mutex g_lastMu;
+
+uint32_t LastAddress(int seat)
+{
+    std::lock_guard<std::mutex> lock(g_lastMu);
+    std::string text;
+    if (!ReadFileUtf8(LastAddressPath(), text)) return 0;
+    std::istringstream in(text);
+    for (std::string k; in >> k;) {
+        int n = -1;
+        std::string ip;
+        in >> n >> ip;
+        uint32_t a = 0;
+        if (k == "seat" && n == seat && inet_pton(AF_INET, ip.c_str(), &a) == 1) return a;
+    }
+    return 0;
+}
+
+void RememberAddress(int seat, uint32_t address)
+{
+    std::lock_guard<std::mutex> lock(g_lastMu);
+    std::string text, out;
+    ReadFileUtf8(LastAddressPath(), text);
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream ls(line);
+        std::string k;
+        int n = -1;
+        ls >> k >> n;
+        if (k == "seat" && n != seat) out += line + "\n";
+    }
+    char a[32] = "";
+    inet_ntop(AF_INET, &address, a, sizeof(a));
+    out += "seat " + std::to_string(seat) + " " + a + "\n";
+    WriteFileAtomic(LastAddressPath(), out);
+}
+
+// A fixed MAC per PC and seat (Hyper-V's 00-15-5D prefix), so the router gives each seat the same
+// address every time.
+std::array<uint8_t, 6> SeatMac(const std::string& pcName, int seat)
+{
+    uint32_t h = 2166136261u;
+    for (char c : pcName + "#" + std::to_string(seat)) h = (h ^ (uint8_t)c) * 16777619u;
+    return { 0x00, 0x15, 0x5D, (uint8_t)(h >> 16), (uint8_t)(h >> 8), (uint8_t)h };
+}
+std::string MacText(const std::array<uint8_t, 6>& m)
+{
+    char b[24];
+    snprintf(b, sizeof(b), "%02X-%02X-%02X-%02X-%02X-%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+    return b;
+}
+
+std::string Ip(uint32_t net)
+{
+    char t[32] = "";
+    inet_ntop(AF_INET, &net, t, sizeof(t));
+    return t;
+}
+
+// ---------------------------------------------------------------- DHCP (RFC 2131), our own client
+#pragma pack(push, 1)
+struct DhcpPacket {
+    uint8_t op, htype, hlen, hops;
+    uint32_t xid;
+    uint16_t secs, flags;
+    uint32_t ciaddr, yiaddr, siaddr, giaddr;
+    uint8_t chaddr[16];
+    uint8_t sname[64], file[128];
+    uint32_t cookie;
+    uint8_t options[312];
+};
+#pragma pack(pop)
+
+enum : uint8_t { kDiscover = 1, kOffer = 2, kRequest = 3, kAck = 5, kNak = 6, kRelease = 7 };
+
+struct DhcpReply {
+    uint8_t type = 0;
+    uint32_t yiaddr = 0, server = 0, mask = 0, router = 0, lease = 0, t1 = 0, t2 = 0;
+    std::vector<uint32_t> dns;
+};
+
+} // namespace
+
+struct SeatCompartment::Lease {
+    uint32_t address = 0, server = 0, mask = 0, router = 0;
+    std::vector<uint32_t> dns;
+    uint32_t seconds = 0, t1 = 0, t2 = 0;
+    ULONGLONG obtained = 0; // GetTickCount64
+};
+
+struct SeatCompartment::SeatSlot {
+    GUID ns{}, ep{};
+    bool hasNs = false, hasEp = false;
+    uint32_t compartment = 0;
+    int32_t attachedSession = -1;
+    std::array<uint8_t, 6> mac{};
+    std::string hostName;
+    std::thread dhcp;
+    std::atomic<bool> stop{ false };
+    HANDLE wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    // Reported (under mu).
+    std::mutex mu;
+    uint8_t state = DriverReport::NetWaiting;
+    std::string address, detail;
+    ~SeatSlot() { CloseHandle(wake); }
+    void Status(uint8_t s, const std::string& d, const std::string& a = std::string())
+    {
+        std::lock_guard<std::mutex> lock(mu);
+        state = s;
+        detail = d;
+        address = a;
+    }
+};
+
+namespace {
+
+size_t DhcpBuild(DhcpPacket& p, uint8_t type, uint32_t xid, const std::array<uint8_t, 6>& mac, const std::string& host,
+                 uint32_t ciaddr, uint32_t requested, uint32_t server, bool broadcast)
+{
+    memset(&p, 0, sizeof(p));
+    p.op = 1; p.htype = 1; p.hlen = 6;
+    p.xid = xid;
+    p.flags = broadcast ? htons(0x8000) : 0;
+    p.ciaddr = ciaddr;
+    memcpy(p.chaddr, mac.data(), 6);
+    p.cookie = htonl(0x63825363);
+    uint8_t* o = p.options;
+    *o++ = 53; *o++ = 1; *o++ = type;
+    *o++ = 61; *o++ = 7; *o++ = 1; memcpy(o, mac.data(), 6); o += 6;
+    if (requested) { *o++ = 50; *o++ = 4; memcpy(o, &requested, 4); o += 4; }
+    if (server) { *o++ = 54; *o++ = 4; memcpy(o, &server, 4); o += 4; }
+    if (type != kRelease && !host.empty()) {
+        const size_t n = std::min<size_t>(host.size(), 63);
+        *o++ = 12; *o++ = (uint8_t)n; memcpy(o, host.data(), n); o += n;
+    }
+    if (type != kRelease) { *o++ = 55; *o++ = 6; *o++ = 1; *o++ = 3; *o++ = 6; *o++ = 51; *o++ = 58; *o++ = 59; }
+    *o++ = 255;
+    return (size_t)(o - (uint8_t*)&p);
+}
+
+// A reply to xid (offer, ack or nak) within the socket's receive timeout; type 0 = none.
+DhcpReply DhcpReceive(SOCKET s, uint32_t xid, const std::array<uint8_t, 6>& mac, ULONGLONG until)
+{
+    DhcpReply r;
+    while (GetTickCount64() < until) {
+        DhcpPacket p;
+        const int n = recv(s, (char*)&p, sizeof(p), 0);
+        if (n <= 0) continue; // receive timeout: look at the clock again
+        if (n < 240 || p.op != 2 || p.xid != xid || p.cookie != htonl(0x63825363) || memcmp(p.chaddr, mac.data(), 6)) continue;
+        DhcpReply x;
+        x.yiaddr = p.yiaddr;
+        for (const uint8_t* o = p.options; o + 1 < (const uint8_t*)&p + n && *o != 255;) {
+            if (*o == 0) { ++o; continue; }
+            const uint8_t code = o[0], len = o[1];
+            const uint8_t* v = o + 2;
+            auto u32 = [&] { uint32_t t; memcpy(&t, v, 4); return t; };
+            if (code == 53 && len >= 1) x.type = v[0];
+            if (code == 54 && len >= 4) x.server = u32();
+            if (code == 1 && len >= 4) x.mask = u32();
+            if (code == 3 && len >= 4) x.router = u32();
+            if (code == 6) for (int i = 0; i + 4 <= len; i += 4) { uint32_t t; memcpy(&t, v + i, 4); x.dns.push_back(t); }
+            if (code == 51 && len >= 4) x.lease = ntohl(u32());
+            if (code == 58 && len >= 4) x.t1 = ntohl(u32());
+            if (code == 59 && len >= 4) x.t2 = ntohl(u32());
+            o += 2 + len;
+        }
+        if (x.type == kOffer || x.type == kAck || x.type == kNak) return x;
+    }
+    return r;
+}
+
+// The seat's adapter in this thread's compartment (the only one that is not loopback).
+bool CompartmentAdapter(NET_LUID& luid, NET_IFINDEX& index)
+{
+    ULONG size = 32 * 1024;
+    std::vector<char> buf(size);
+    auto* a = (IP_ADAPTER_ADDRESSES*)buf.data();
+    if (GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_DNS_SERVER, nullptr, a, &size) != NO_ERROR) return false;
+    for (; a; a = a->Next)
+        if (a->IfType != IF_TYPE_SOFTWARE_LOOPBACK) { luid = a->Luid; index = a->IfIndex; return true; }
+    return false;
+}
+
+int Prefix(uint32_t maskNet)
+{
+    int p = 0;
+    for (uint32_t m = ntohl(maskNet); m & 0x80000000u; m <<= 1) ++p;
+    return p;
+}
+
+// The lease onto the adapter: address (lifetime = lease), default route, DNS servers; the
+// autoconfiguration (169.254) address Windows gave it goes.
+void ApplyLease(const NET_LUID& luid, const SeatCompartment::Lease& l)
+{
+    MIB_UNICASTIPADDRESS_ROW row;
+    InitializeUnicastIpAddressEntry(&row);
+    row.InterfaceLuid = luid;
+    row.Address.Ipv4.sin_family = AF_INET;
+    row.Address.Ipv4.sin_addr.s_addr = l.address;
+    row.OnLinkPrefixLength = (UINT8)Prefix(l.mask ? l.mask : htonl(0xFFFFFF00));
+    row.PrefixOrigin = IpPrefixOriginDhcp;
+    row.SuffixOrigin = IpSuffixOriginDhcp;
+    row.ValidLifetime = row.PreferredLifetime = l.seconds ? l.seconds : 0xFFFFFFFF;
+    row.DadState = IpDadStatePreferred;
+    if (CreateUnicastIpAddressEntry(&row) == ERROR_OBJECT_ALREADY_EXISTS) SetUnicastIpAddressEntry(&row); // renewed: new lifetime
+
+    PMIB_UNICASTIPADDRESS_TABLE table = nullptr;
+    if (GetUnicastIpAddressTable(AF_INET, &table) == NO_ERROR) {
+        for (ULONG i = 0; i < table->NumEntries; ++i) {
+            MIB_UNICASTIPADDRESS_ROW& r = table->Table[i];
+            if (r.InterfaceLuid.Value == luid.Value && (ntohl(r.Address.Ipv4.sin_addr.s_addr) >> 16) == 0xA9FE) DeleteUnicastIpAddressEntry(&r);
+        }
+        FreeMibTable(table);
+    }
+    if (l.router) {
+        MIB_IPFORWARD_ROW2 route;
+        InitializeIpForwardEntry(&route);
+        route.InterfaceLuid = luid;
+        route.DestinationPrefix.Prefix.Ipv4.sin_family = AF_INET;
+        route.NextHop.Ipv4.sin_family = AF_INET;
+        route.NextHop.Ipv4.sin_addr.s_addr = l.router;
+        route.Metric = 1;
+        CreateIpForwardEntry2(&route); // already there after a renewal: fine
+    }
+    if (!l.dns.empty()) {
+        GUID ifGuid;
+        if (ConvertInterfaceLuidToGuid(&luid, &ifGuid) == NO_ERROR) {
+            std::string list;
+            for (uint32_t d : l.dns) list += (list.empty() ? "" : ",") + Ip(d);
+            std::wstring w = Wide(list);
+            DNS_INTERFACE_SETTINGS dns = {};
+            dns.Version = DNS_INTERFACE_SETTINGS_VERSION1;
+            dns.Flags = DNS_SETTING_NAMESERVER;
+            dns.NameServer = w.data();
+            SetInterfaceDnsSettings(ifGuid, &dns);
+        }
+    }
+}
+
+void RemoveLease(const NET_LUID& luid, const SeatCompartment::Lease& l)
+{
+    MIB_UNICASTIPADDRESS_ROW row;
+    InitializeUnicastIpAddressEntry(&row);
+    row.InterfaceLuid = luid;
+    row.Address.Ipv4.sin_family = AF_INET;
+    row.Address.Ipv4.sin_addr.s_addr = l.address;
+    DeleteUnicastIpAddressEntry(&row);
+    if (l.router) {
+        MIB_IPFORWARD_ROW2 route;
+        InitializeIpForwardEntry(&route);
+        route.InterfaceLuid = luid;
+        route.DestinationPrefix.Prefix.Ipv4.sin_family = AF_INET;
+        route.NextHop.Ipv4.sin_family = AF_INET;
+        route.NextHop.Ipv4.sin_addr.s_addr = l.router;
+        DeleteIpForwardEntry2(&route);
+    }
+}
+
+// One seat's DHCP client, in the seat's compartment until stop: discover, then renew at T1
+// (unicast to the server), rebind at T2 (broadcast), start over when the lease runs out;
+// at stop the lease is released and the address removed.
+void DhcpLoop(SeatCompartment::SeatSlot* slot, int seat)
+{
+    using Slot = SeatCompartment::SeatSlot;
+    Slot& s = *slot;
+    const std::string who = SeatLabel(seat);
+    if (DWORD e = SetCurrentThreadCompartmentId(s.compartment)) {
+        s.Status(DriverReport::NetError, "could not enter its network (" + std::to_string(e) + ")");
+        Log("Own network: %s: SetCurrentThreadCompartmentId(%u) = %lu", who.c_str(), s.compartment, e);
+        return;
+    }
+    auto sleepOrStop = [&](DWORD ms) { WaitForSingleObject(s.wake, ms); return s.stop.load(); };
+
+    // The adapter appears in the compartment a moment after the host attach.
+    NET_LUID luid{};
+    NET_IFINDEX index = 0;
+    for (int i = 0; !CompartmentAdapter(luid, index); ++i) {
+        if (i == 20) s.Status(DriverReport::NetError, "its network adapter did not appear");
+        if (sleepOrStop(500)) return;
+    }
+
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa); // the service may not have Winsock up (10093 without)
+    struct WsaEnd { ~WsaEnd() { WSACleanup(); } } wsaEnd;
+    SOCKET sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    BOOL on = TRUE;
+    setsockopt(sock, SOL_SOCKET, SO_BROADCAST, (const char*)&on, sizeof(on));
+    const DWORD ifNet = htonl(index); // IP_UNICAST_IF: the index in network order
+    setsockopt(sock, IPPROTO_IP, IP_UNICAST_IF, (const char*)&ifNet, sizeof(ifNet));
+    DWORD rcv = 500;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&rcv, sizeof(rcv));
+    sockaddr_in me = {};
+    me.sin_family = AF_INET;
+    me.sin_port = htons(68);
+    if (bind(sock, (sockaddr*)&me, sizeof(me))) {
+        const int e = WSAGetLastError();
+        s.Status(DriverReport::NetError, "DHCP port busy (" + std::to_string(e) + ")");
+        Log("Own network: %s: bind 0.0.0.0:68 = %d", who.c_str(), e);
+        closesocket(sock);
+        return;
+    }
+    sockaddr_in bcast = {};
+    bcast.sin_family = AF_INET;
+    bcast.sin_port = htons(67);
+    bcast.sin_addr.s_addr = INADDR_BROADCAST;
+
+    SeatCompartment::Lease lease;
+    bool have = false;
+    DhcpPacket p;
+    auto newXid = [] { GUID g; CoCreateGuid(&g); return (uint32_t)g.Data1; };
+    auto take = [&](const DhcpReply& a, uint32_t server) {
+        lease.address = a.yiaddr;
+        lease.server = a.server ? a.server : server;
+        lease.mask = a.mask;
+        lease.router = a.router;
+        lease.dns = a.dns;
+        lease.seconds = a.lease ? a.lease : 86400;
+        lease.t1 = a.t1 ? a.t1 : lease.seconds / 2;
+        lease.t2 = a.t2 ? a.t2 : lease.seconds * 7 / 8;
+        lease.obtained = GetTickCount64();
+        ApplyLease(luid, lease);
+        have = true;
+        char addr[48];
+        snprintf(addr, sizeof(addr), "%s/%d", Ip(lease.address).c_str(), Prefix(lease.mask));
+        s.Status(DriverReport::NetActive, "", addr);
+    };
+
+    int backoff = 2000;
+    while (!s.stop) {
+        if (!have) {
+            // ---- discover / offer / request / ack
+            s.Status(DriverReport::NetWaiting, "asking the router for an address");
+            const uint32_t xid = newXid();
+            size_t len = DhcpBuild(p, kDiscover, xid, s.mac, s.hostName, 0, LastAddress(seat), 0, true);
+            sendto(sock, (const char*)&p, (int)len, 0, (sockaddr*)&bcast, sizeof(bcast));
+            DhcpReply offer = DhcpReceive(sock, xid, s.mac, GetTickCount64() + 4000);
+            if (offer.type != kOffer) {
+                s.Status(DriverReport::NetWaiting, "no answer from a DHCP server yet (wired Ethernet with a router?)");
+                if (sleepOrStop(backoff)) break;
+                backoff = std::min(backoff * 2, 60000);
+                continue;
+            }
+            len = DhcpBuild(p, kRequest, xid, s.mac, s.hostName, 0, offer.yiaddr, offer.server, true);
+            sendto(sock, (const char*)&p, (int)len, 0, (sockaddr*)&bcast, sizeof(bcast));
+            DhcpReply ack = DhcpReceive(sock, xid, s.mac, GetTickCount64() + 4000);
+            if (ack.type != kAck) {
+                if (sleepOrStop(1000)) break;
+                continue;
+            }
+            take(ack, offer.server);
+            RememberAddress(seat, lease.address);
+            backoff = 2000;
+            Log("Own network: %s has %s from %s for %u s (MAC %s)", who.c_str(), Ip(lease.address).c_str(), Ip(lease.server).c_str(),
+                lease.seconds, MacText(s.mac).c_str());
+            continue;
+        }
+        // ---- holding a lease: wait for T1, then renew (unicast), from T2 rebind (broadcast)
+        const ULONGLONG age = (GetTickCount64() - lease.obtained) / 1000;
+        if (age < lease.t1) {
+            if (sleepOrStop((DWORD)std::min<ULONGLONG>((lease.t1 - age) * 1000, 60000))) break;
+            continue;
+        }
+        if (age >= lease.seconds) {
+            Log("Own network: %s: lease on %s ran out", who.c_str(), Ip(lease.address).c_str());
+            RemoveLease(luid, lease);
+            have = false;
+            continue;
+        }
+        const bool rebind = age >= lease.t2;
+        const uint32_t xid = newXid();
+        const size_t len = DhcpBuild(p, kRequest, xid, s.mac, s.hostName, lease.address, 0, 0, false);
+        sockaddr_in to = bcast;
+        if (!rebind) to.sin_addr.s_addr = lease.server;
+        sendto(sock, (const char*)&p, (int)len, 0, (sockaddr*)&to, sizeof(to));
+        DhcpReply ack = DhcpReceive(sock, xid, s.mac, GetTickCount64() + 4000);
+        if (ack.type == kAck && ack.yiaddr == lease.address) take(ack, lease.server);
+        else if (ack.type == kNak) {
+            Log("Own network: %s: the router took back %s", who.c_str(), Ip(lease.address).c_str());
+            RemoveLease(luid, lease);
+            have = false;
+        } else if (sleepOrStop(30000)) break; // try again in a while
+    }
+
+    // ---- stop: give the address back
+    if (have) {
+        const size_t len = DhcpBuild(p, kRelease, newXid(), s.mac, s.hostName, lease.address, 0, lease.server, false);
+        sockaddr_in to = bcast;
+        to.sin_addr.s_addr = lease.server;
+        sendto(sock, (const char*)&p, (int)len, 0, (sockaddr*)&to, sizeof(to));
+        RemoveLease(luid, lease);
+        Log("Own network: %s released %s", who.c_str(), Ip(lease.address).c_str());
+    }
+    closesocket(sock);
+}
+
+std::string ComputerName()
+{
+    wchar_t b[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD n = MAX_COMPUTERNAME_LENGTH + 1;
+    return GetComputerNameW(b, &n) ? Utf8(b) : std::string("PC");
+}
+
+// A DHCP host name for the seat: "<PC>-<seat>", letters, digits and '-' only.
+std::string HostName(const std::string& pc, const std::string& seatName)
+{
+    std::string o;
+    for (char c : pc + "-" + seatName) {
+        if (isalnum((unsigned char)c)) o += c;
+        else if (!o.empty() && o.back() != '-') o += '-';
+    }
+    while (!o.empty() && o.back() == '-') o.pop_back();
+    return o.substr(0, 63);
+}
+
+ULONG DefaultCompartment() { return GetDefaultCompartmentId(); }
+
+} // namespace
+
+// ---------------------------------------------------------------- the class
+SeatCompartment::SeatCompartment()
+{
+    pcName_ = ComputerName();
+    session_.fill(-1);
+    worker_ = std::thread(&SeatCompartment::Worker, this);
+}
+
+SeatCompartment::~SeatCompartment()
+{
+    Stop();
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        quit_ = true;
+    }
+    cv_.notify_all();
+    if (worker_.joinable()) worker_.join();
+}
+
+void SeatCompartment::Apply(const Config& cfg, DriverReport& rep)
+{
+    const bool usable = cfg.ownNetwork && CheckOwnNetworkSupportCached();
+    std::array<bool, kMaxSeats> want{};
+    std::array<int32_t, kMaxSeats> session;
+    session.fill(-1);
+    for (int s = 1; s < cfg.seatCount && s < kMaxSeats; ++s)
+        want[s] = usable && cfg.seats[s].enabled && cfg.seats[s].netMode == NetMode::Own;
+    for (auto& sv : rep.seats)
+        if (sv.seat < kMaxSeats) session[sv.seat] = sv.session;
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        changed = want != want_ || session != session_ || adapter_ != cfg.ownNetworkAdapter;
+        dirty_ |= changed;
+        want_ = want;
+        session_ = session;
+        adapter_ = cfg.ownNetworkAdapter;
+        for (int s = 0; s < kMaxSeats; ++s) seatName_[s] = cfg.seats[s].name.empty() ? SeatLabel(s) : cfg.seats[s].name;
+    }
+    if (changed) cv_.notify_all();
+
+    // Report every seat set to Own, also when it cannot have it (then it acts as Shared).
+    std::lock_guard<std::mutex> lock(mu_); // networkError_, seats_
+    const std::string netErr = networkError_;
+    for (int s = 1; s < cfg.seatCount && s < kMaxSeats; ++s) {
+        const SeatConfig& sc = cfg.seats[s];
+        if (!sc.enabled || sc.netMode != NetMode::Own) continue;
+        DriverReport::SeatNet n;
+        n.seat = (uint8_t)s;
+        n.adapter = "Own network" + (cfg.ownNetworkAdapter.empty() ? std::string() : " via " + cfg.ownNetworkAdapter);
+        if (!cfg.ownNetwork) { n.state = DriverReport::NetError; n.detail = "Own network is switched off: Shared for now"; }
+        else if (!usable) { n.state = DriverReport::NetError; n.detail = "this PC does not support Own network: Shared for now"; }
+        else if (cfg.ownNetworkAdapter.empty()) { n.state = DriverReport::NetError; n.detail = "choose the wired adapter (Network details)"; }
+        else if (!netErr.empty()) { n.state = DriverReport::NetError; n.detail = netErr; }
+        else if (SeatSlot* slot = seats_[s].get()) {
+            std::lock_guard<std::mutex> slotLock(slot->mu);
+            n.state = slot->state;
+            n.address = slot->address;
+            n.detail = slot->detail;
+        } else {
+            n.detail = "setting up its network";
+        }
+        rep.seatNet.push_back(n);
+    }
+}
+
+bool SeatCompartment::CheckOwnNetworkSupportCached()
+{
+    static const bool ok = CheckOwnNetworkSupport().available && Api().ok;
+    return ok;
+}
+
+void SeatCompartment::Stop()
+{
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        want_.fill(false);
+        session_.fill(-1);
+        dirty_ = true;
+        stopping_ = true;
+    }
+    cv_.notify_all();
+    // Wait until the worker has taken everything down.
+    std::unique_lock<std::mutex> lock(mu_);
+    cv_.wait_for(lock, std::chrono::seconds(60), [this] { return !stopping_ || quit_; });
+}
+
+void SeatCompartment::Worker()
+{
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lock(mu_);
+            cv_.wait_for(lock, std::chrono::seconds(5), [this] { return dirty_ || quit_; });
+            if (quit_) break;
+            dirty_ = false;
+        }
+        Reconcile();
+        std::lock_guard<std::mutex> lock(mu_);
+        if (stopping_) {
+            bool any = haveNetwork_;
+            for (auto& s : seats_) any |= s != nullptr;
+            if (!any) { stopping_ = false; cv_.notify_all(); }
+        }
+    }
+    CoUninitialize();
+}
+
+void SeatCompartment::Reconcile()
+{
+    std::array<bool, kMaxSeats> want;
+    std::array<int32_t, kMaxSeats> session;
+    std::string adapter;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        want = want_;
+        session = session_;
+        adapter = adapter_;
+    }
+    bool anyWanted = false;
+    for (bool w : want) anyWanted |= w;
+
+    // Seats no longer wanted (or all of them, when the adapter changed) go first.
+    const bool adapterChanged = haveNetwork_ && networkAdapter_ != adapter;
+    for (int s = 0; s < kMaxSeats; ++s)
+        if (seats_[s] && (!want[s] || adapterChanged || adapter.empty())) {
+            TearDownSeat(s, *seats_[s]);
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                seats_[s].reset();
+            }
+            SaveState();
+        }
+    if (haveNetwork_ && (!anyWanted || adapterChanged || adapter.empty())) { DeleteNetwork(); SaveState(); }
+    if (!anyWanted || adapter.empty()) return;
+
+    std::string err;
+    if (!haveNetwork_) {
+        if (!EnsureNetwork(adapter, err)) {
+            std::lock_guard<std::mutex> lock(mu_);
+            networkError_ = err;
+            return;
+        }
+        SaveState();
+    }
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        networkError_.clear();
+    }
+    for (int s = 1; s < kMaxSeats; ++s) {
+        if (!want[s] || seats_[s]) continue;
+        auto slot = std::make_unique<SeatSlot>();
+        std::string name;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            name = seatName_[s];
+        }
+        slot->mac = SeatMac(pcName_, s);
+        slot->hostName = HostName(pcName_, name);
+        if (!SetUpSeat(s, *slot, err)) {
+            slot->Status(DriverReport::NetError, err);
+            Log("Own network: %s: %s", SeatLabel(s).c_str(), err.c_str());
+            TearDownSeat(s, *slot); // whatever part of it exists
+            // Keep the slot (reports the error); retried after the adapter or setting changes.
+            std::lock_guard<std::mutex> lock(mu_);
+            seats_[s] = std::move(slot);
+            SaveState();
+            continue;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            seats_[s] = std::move(slot);
+        }
+        SaveState();
+    }
+    // Sessions: a seat's session (when it has one) in its compartment.
+    for (int s = 1; s < kMaxSeats; ++s) {
+        SeatSlot* slot = seats_[s].get();
+        if (!slot || !slot->hasNs || session[s] <= 0 || slot->attachedSession == session[s]) continue;
+        const DWORD r = SetSessionCompartmentId((ULONG)session[s], slot->compartment);
+        if (r == NO_ERROR) {
+            slot->attachedSession = session[s];
+            Log("Own network: %s session %d in compartment %u (programs it starts from now use it)", SeatLabel(s).c_str(), session[s], slot->compartment);
+            SaveState();
+        } else {
+            Log("Own network: %s: SetSessionCompartmentId(%d, %u) = %lu", SeatLabel(s).c_str(), session[s], slot->compartment, r);
+        }
+    }
+}
+
+bool SeatCompartment::EnsureNetwork(const std::string& adapter, std::string& err)
+{
+    const Hcn& h = Api();
+    // An existing "Splitseat LAN" (a crash, or made by hand) on the same adapter is reused.
+    PWSTR list = nullptr, rec = nullptr;
+    if (SUCCEEDED(h.EnumNetworks(L"", &list, &rec)) && list) {
+        const std::string ids = Utf8(list);
+        CoTaskMemFree(list);
+        for (size_t p = ids.find('"'); p != std::string::npos; p = ids.find('"', p + 1)) {
+            const size_t q = ids.find('"', p + 1);
+            if (q == std::string::npos) break;
+            GUID id;
+            if (ParseGuid(ids.substr(p + 1, q - p - 1), id)) {
+                Handle net = nullptr;
+                if (SUCCEEDED(h.OpenNetwork(id, &net, &rec))) {
+                    PWSTR props = nullptr;
+                    if (SUCCEEDED(h.QueryNetwork(net, L"", &props, &rec)) && props) {
+                        const std::string j = Utf8(props);
+                        CoTaskMemFree(props);
+                        if (JsonString(j, "Name") == kNetworkName && JsonString(j, "Type") == "Transparent" &&
+                            j.find("\"NetworkAdapterName\":\"" + JsonEscape(adapter) + "\"") != std::string::npos) {
+                            network_ = id;
+                            haveNetwork_ = true;
+                            networkOurs_ = true;
+                            networkAdapter_ = adapter;
+                            h.CloseNetwork(net);
+                            Log("Own network: reusing the network on %s", adapter.c_str());
+                            return true;
+                        }
+                    }
+                    h.CloseNetwork(net);
+                }
+            }
+            p = q;
+        }
+    } else if (rec) CoTaskMemFree(rec);
+
+    GUID id;
+    CoCreateGuid(&id);
+    const std::string settings = std::string("{\"SchemaVersion\":{\"Major\":2,\"Minor\":0},\"Name\":\"") + kNetworkName +
+                                 "\",\"Type\":\"Transparent\",\"Policies\":[{\"Type\":\"NetAdapterName\",\"Settings\":{\"NetworkAdapterName\":\"" +
+                                 JsonEscape(adapter) + "\"}}]}";
+    Log("Own network: creating the network on %s (the adapter moves onto a virtual switch: a short network blip)", adapter.c_str());
+    Handle net = nullptr;
+    rec = nullptr;
+    const HRESULT hr = h.CreateNetwork(id, W(settings).c_str(), &net, &rec);
+    if (FAILED(hr)) {
+        err = "could not create the network on " + adapter + ": " + HcnError(hr, rec);
+        Log("Own network: %s", err.c_str());
+        return false;
+    }
+    h.CloseNetwork(net);
+    network_ = id;
+    haveNetwork_ = true;
+    networkOurs_ = true;
+    networkAdapter_ = adapter;
+    Log("Own network: network %s on %s", GuidText(id).c_str(), adapter.c_str());
+    return true;
+}
+
+void SeatCompartment::DeleteNetwork()
+{
+    if (!haveNetwork_) return;
+    if (networkOurs_) {
+        PWSTR rec = nullptr;
+        const HRESULT hr = Api().DeleteNetwork(network_, &rec);
+        Log("Own network: network on %s deleted (%s)", networkAdapter_.c_str(), HcnError(hr, rec).c_str());
+    }
+    haveNetwork_ = false;
+    networkOurs_ = false;
+    networkAdapter_.clear();
+}
+
+bool SeatCompartment::SetUpSeat(int seat, SeatSlot& slot, std::string& err)
+{
+    const Hcn& h = Api();
+    PWSTR rec = nullptr;
+    // ---- the namespace = the compartment (ReadyOnCreate: now, not when a container starts)
+    CoCreateGuid(&slot.ns);
+    Handle ns = nullptr;
+    HRESULT hr = h.CreateNamespace(slot.ns, L"{\"SchemaVersion\":{\"Major\":2,\"Minor\":0},\"Type\":\"Host\",\"ReadyOnCreate\":true}", &ns, &rec);
+    if (FAILED(hr)) { err = "could not make its network: " + HcnError(hr, rec); return false; }
+    slot.hasNs = true;
+    PWSTR props = nullptr;
+    if (SUCCEEDED(h.QueryNamespace(ns, L"", &props, &rec)) && props) {
+        const long c = JsonNumber(Utf8(props), "CompartmentId");
+        CoTaskMemFree(props);
+        if (c > 1) slot.compartment = (uint32_t)c;
+    }
+    if (!slot.compartment) { h.CloseNamespace(ns); err = "its network has no compartment"; return false; }
+
+    // ---- the endpoint: the seat's adapter with its own fixed MAC
+    Handle net = nullptr;
+    hr = h.OpenNetwork(network_, &net, &rec);
+    if (FAILED(hr)) { h.CloseNamespace(ns); err = "the network is gone: " + HcnError(hr, rec); return false; }
+    CoCreateGuid(&slot.ep);
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        name = seatName_[seat];
+    }
+    const std::string settings = "{\"SchemaVersion\":{\"Major\":2,\"Minor\":0},\"Name\":\"Splitseat " + JsonEscape(name) +
+                                 "\",\"HostComputeNetwork\":\"" + GuidText(network_) + "\",\"MacAddress\":\"" + MacText(slot.mac) + "\"}";
+    Handle ep = nullptr;
+    hr = h.CreateEndpoint(net, slot.ep, W(settings).c_str(), &ep, &rec);
+    h.CloseNetwork(net);
+    if (FAILED(hr)) { h.CloseNamespace(ns); err = "could not make its adapter: " + HcnError(hr, rec); return false; }
+    slot.hasEp = true;
+    h.CloseEndpoint(ep);
+
+    // ---- into the namespace, then the host attach (the adapter appears in the compartment)
+    const std::string add = "{\"ResourceType\":\"Endpoint\",\"RequestType\":\"Add\",\"Settings\":{\"EndpointId\":\"" + GuidText(slot.ep) + "\"}}";
+    hr = h.ModifyNamespace(ns, W(add).c_str(), &rec);
+    h.CloseNamespace(ns);
+    if (FAILED(hr)) { err = "could not connect its adapter: " + HcnError(hr, rec); return false; }
+    PWSTR resp = nullptr;
+    const std::string body = "{\"SystemType\":\"Host\",\"CompartmentId\":" + std::to_string(slot.compartment) + "}";
+    hr = h.HnsCall(L"POST", W("/endpoints/" + GuidText(slot.ep) + "/attach").c_str(), W(body).c_str(), &resp);
+    const std::string answer = resp ? Utf8(resp) : std::string();
+    if (resp) CoTaskMemFree(resp);
+    if (FAILED(hr) || answer.find("\"Success\":true") == std::string::npos) {
+        err = "could not attach its adapter: " + HcnError(hr, nullptr) + " " + answer;
+        return false;
+    }
+    Log("Own network: %s has compartment %u, adapter MAC %s", SeatLabel(seat).c_str(), slot.compartment, MacText(slot.mac).c_str());
+
+    // ---- its DHCP client
+    slot.stop = false;
+    slot.dhcp = std::thread(DhcpLoop, &slot, seat);
+    return true;
+}
+
+void SeatCompartment::TearDownSeat(int seat, SeatSlot& slot)
+{
+    const Hcn& h = Api();
+    if (slot.dhcp.joinable()) {
+        slot.stop = true;
+        SetEvent(slot.wake);
+        slot.dhcp.join();
+    }
+    // The session back in the default compartment (if it still exists). Programs it started while
+    // in the seat's compartment keep that one; it goes away below, so they lose the network.
+    if (slot.attachedSession > 0) {
+        if (GetSessionCompartmentId((ULONG)slot.attachedSession) == slot.compartment)
+            SetSessionCompartmentId((ULONG)slot.attachedSession, DefaultCompartment());
+        slot.attachedSession = -1;
+    }
+    PWSTR rec = nullptr;
+    if (slot.hasEp) {
+        const HRESULT hr = h.DeleteEndpoint(slot.ep, &rec);
+        if (FAILED(hr)) Log("Own network: %s: deleting its adapter: %s", SeatLabel(seat).c_str(), HcnError(hr, rec).c_str());
+        slot.hasEp = false;
+    }
+    if (slot.hasNs) {
+        rec = nullptr;
+        const HRESULT hr = h.DeleteNamespace(slot.ns, &rec);
+        if (FAILED(hr)) Log("Own network: %s: deleting its network: %s", SeatLabel(seat).c_str(), HcnError(hr, rec).c_str());
+        slot.hasNs = false;
+    }
+    Log("Own network: %s's network taken down", SeatLabel(seat).c_str());
+}
+
+// What exists, one line each: "network <guid>", "namespace <guid>", "endpoint <guid>",
+// "session <id> <compartment>". Read back by CleanupAfterCrash.
+void SeatCompartment::SaveState()
+{
+    std::ostringstream o;
+    if (haveNetwork_ && networkOurs_) o << "network " << GuidText(network_) << "\n";
+    for (auto& s : seats_) {
+        if (!s) continue;
+        if (s->hasEp) o << "endpoint " << GuidText(s->ep) << "\n";
+        if (s->hasNs) o << "namespace " << GuidText(s->ns) << "\n";
+        if (s->attachedSession > 0) o << "session " << s->attachedSession << " " << s->compartment << "\n";
+    }
+    const std::string text = o.str();
+    if (text.empty()) DeleteFileW(Wide(StatePath()).c_str());
+    else WriteFileAtomic(StatePath(), text);
+}
+
+void SeatCompartment::CleanupAfterCrash()
+{
+    std::string text;
+    if (!ReadFileUtf8(StatePath(), text)) return;
+    const Hcn& h = Api();
+    if (!h.ok) return;
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::vector<std::string> lines;
+    std::istringstream in(text);
+    for (std::string l; std::getline(in, l);) lines.push_back(l);
+    // Sessions first, then endpoints, namespaces, the network.
+    for (const char* kind : { "session", "endpoint", "namespace", "network" }) {
+        for (auto& l : lines) {
+            std::istringstream ls(l);
+            std::string k, a, b;
+            ls >> k >> a >> b;
+            if (k != kind) continue;
+            PWSTR rec = nullptr;
+            GUID g;
+            if (k == "session") {
+                const ULONG session = strtoul(a.c_str(), nullptr, 10), comp = strtoul(b.c_str(), nullptr, 10);
+                if (GetSessionCompartmentId(session) == comp) SetSessionCompartmentId(session, DefaultCompartment());
+            } else if (ParseGuid(a, g)) {
+                const HRESULT hr = k == "endpoint" ? h.DeleteEndpoint(g, &rec) : k == "namespace" ? h.DeleteNamespace(g, &rec) : h.DeleteNetwork(g, &rec);
+                Log("Own network: removed %s %s left from an earlier run (%s)", k.c_str(), a.c_str(), HcnError(hr, rec).c_str());
+            }
+        }
+    }
+    DeleteFileW(Wide(StatePath()).c_str());
+    CoUninitialize();
+}

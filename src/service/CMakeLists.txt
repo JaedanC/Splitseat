@@ -6,6 +6,7 @@ add_executable(multiseat_service
   src/steam_guard.cpp
   src/seat_audio.cpp
   src/seat_network.cpp
+  src/seat_compartment.cpp
   src/gamepads.cpp)
 target_link_libraries(multiseat_service PRIVATE multiseat_core multiseat_probes wtsapi32 setupapi cfgmgr32 netapi32 ole32 iphlpapi)
 set_target_properties(multiseat_service PROPERTIES
