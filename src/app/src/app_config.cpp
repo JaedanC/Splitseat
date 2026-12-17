@@ -129,6 +129,7 @@ multiseat::Config App::ToConfig() const
     c.ownNetwork = ownNetwork_;
     c.ownNetworkAdapter = ownNetworkAdapter_;
     c.ownNetworkNotify = ownNetworkNotify_;
+    c.wifiBridge = wifiBridge_;
     return c;
 }
 
@@ -163,6 +164,7 @@ void App::FromConfig(const multiseat::Config& c)
     ownNetwork_ = c.ownNetwork;
     ownNetworkAdapter_ = c.ownNetworkAdapter;
     ownNetworkNotify_ = c.ownNetworkNotify;
+    wifiBridge_ = c.wifiBridge;
     selectedView_ = -1;
     LayoutChanged();
 }
@@ -283,6 +285,7 @@ void App::NewConfig()
     ownNetwork_ = false;
     ownNetworkAdapter_.clear();
     ownNetworkNotify_ = true;
+    wifiBridge_ = false;
     assigned_.clear();
     policy_.clear();
     records_.clear();

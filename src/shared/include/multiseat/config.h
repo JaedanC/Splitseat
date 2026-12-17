@@ -107,6 +107,11 @@ struct Config {
     // the seat, service/src/seat_compartment.cpp): true = Windows' interface-change notification
     // (within milliseconds; a 10 s check as a backstop), false = a check every second.
     bool ownNetworkNotify = true;
+    // Bridge seats onto the LAN over Wi-Fi too (Own network and Own adapter). Off by default: a Wi-Fi
+    // client may only use its own MAC, so Hyper-V rewrites the seats' MACs to the Wi-Fi one and
+    // whether the router still gives each seat its own lease depends on the router (UniFi and many
+    // others do). Wired Ethernet is the safe choice.
+    bool wifiBridge = false;
 
     Config() { Reset(); }
     void Reset();                                 // default seats, no devices

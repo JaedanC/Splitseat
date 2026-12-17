@@ -56,6 +56,8 @@ public:
     // Any other seat's new session: back in the default compartment if its (reused) session ID
     // still points at an old one.
     static void EnsureDefaultCompartment(int seat, uint32_t session);
+    // The chosen adapter may be used: wired, or Wi-Fi with wifi_bridge on.
+    static bool AdapterAllowed(const multiseat::Config& cfg);
     // At service start: undo what a run that ended without Stop (a crash) left.
     static void CleanupAfterCrash();
 

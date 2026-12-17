@@ -596,7 +596,8 @@ void PolicyEngine::PrepareSeatNetwork(int seat, uint32_t session)
     {
         std::lock_guard<std::mutex> lock(mu_);
         own = seat > 0 && seat < config_.seatCount && seat < kMaxSeats && config_.ownNetwork && config_.seats[seat].enabled &&
-              config_.seats[seat].netMode == NetMode::Own && !config_.ownNetworkAdapter.empty();
+              config_.seats[seat].netMode == NetMode::Own && !config_.ownNetworkAdapter.empty() &&
+              SeatCompartment::AdapterAllowed(config_);
     }
     if (own && own_ && thread_.joinable() && CheckOwnNetworkSupport().available) own_->AttachBeforeSignIn(seat, session, 20000);
     else SeatCompartment::EnsureDefaultCompartment(seat, session);

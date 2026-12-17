@@ -46,7 +46,8 @@ const char* kOwnNetworkTip =
     "The seat gets a network of its own, like a separate PC: its own adapter on the LAN with its own\n"
     "address from the router, its own localhost (127.0.0.1) and its own ports, so two seats can both\n"
     "host on the same port and a game can join its own server through localhost.\n"
-    "Needs wired Ethernet and the Windows feature \"Containers\". The first time a game hosts, Windows\n"
+    "Needs wired Ethernet (or bridging over Wi-Fi, experimental) and the Windows feature \"Containers\".\n"
+    "The first time a game hosts, Windows\n"
     "asks to allow it through the firewall: approve it (Public networks) with an administrator's login.";
 
 const ImVec4 kPanel = { 0.13f, 0.14f, 0.17f, 1 };
@@ -194,7 +195,8 @@ void App::DrawSeatAddress(Seat& seat, int s)
         ImGui::SeparatorText("Own network adapter");
         if (ImGui::Selectable("Own virtual adapter (address from the router)", seat.netMode == NetMode::Dhcp)) seat.netMode = NetMode::Dhcp;
         ImGui::SetItemTooltip("The seat gets a virtual network adapter with its own MAC, so the router sees it as\n"
-                              "a device of its own and gives it an address. Needs Hyper-V and wired Ethernet:\n"
+                              "a device of its own and gives it an address. Needs Hyper-V and wired Ethernet\n"
+                              "(or bridging over Wi-Fi, experimental):\n"
                               "see Virtual switch on the Network page.");
         if (ownNetwork_ && s > 0) {
             ImGui::SeparatorText("Own network");
@@ -552,7 +554,8 @@ void App::DrawNetSeatColumn(int s, float width)
             "Splitseat gives the seat an address of its own on this PC's adapter while it is on: games and\n"
             "the router see it as a PC of its own. No extra hardware or Hyper-V needed.",
             "The seat gets a virtual network adapter with its own MAC, so the router gives it an address\n"
-            "of its own. Needs Hyper-V and wired Ethernet (Virtual switch, on the right).",
+            "of its own. Needs Hyper-V and wired Ethernet, or bridging over Wi-Fi (experimental)\n"
+            "(Virtual switch, on the right).",
         };
         // Own network: a fourth choice, only while it is switched on (Network details) and not for
         // the Desktop, which stays in this PC's own network stack.
@@ -695,6 +698,18 @@ void App::DrawNetwork()
     ImGui::End();
 }
 
+// wifi_bridge: one setting for both ways of giving a seat its own MAC on the LAN (Own network's
+// bridge and the Own adapter vEthernets), shown in both sections.
+void App::DrawWifiBridgeOption()
+{
+    ImGui::Checkbox("Bridge seats over Wi-Fi too (experimental)", &wifiBridge_);
+    ImGui::SetItemTooltip("A Wi-Fi client may only use its own MAC, so Hyper-V rewrites the seats' MACs to the Wi-Fi\n"
+                          "adapter's. Whether the router still gives each seat its own address depends on the router\n"
+                          "(UniFi and many others do; some give every seat the same one, or none).\n"
+                          "Wired Ethernet is the safe choice. Turning this on moves the Wi-Fi connection onto a\n"
+                          "virtual switch while seats use it (a short drop of this PC's network).");
+}
+
 // Own network can be chosen: switched on and supported by this PC.
 bool App::OwnNetworkUsable()
 {
@@ -728,15 +743,16 @@ void App::DrawOwnNetworkSettings()
     ImGui::SetItemTooltip("Off: no seat uses it (a seat set to Own network acts as Shared) and Splitseat makes no network\n"
                           "compartments at all.");
     if (ownNetwork_) {
-        // The wired adapter seats are bridged onto. Wi-Fi is listed but cannot be chosen: a Wi-Fi
-        // client may only use its own MAC, so the router would not see the seats.
+        // The adapter seats are bridged onto: wired, or Wi-Fi when wifi_bridge allows it (Hyper-V
+        // rewrites the seats' MACs there; the router may or may not give them their own leases).
         ImGui::SetNextItemWidth(-FLT_MIN);
         const std::string cur = ownNetworkAdapter_.empty() ? "Choose the wired adapter seats join the LAN through" : "Through: " + ownNetworkAdapter_;
         if (ImGui::BeginCombo("##ownnetadapter", cur.c_str())) {
             for (auto& a : adapters_) {
                 if (a.defaultSwitch || !(a.ethernet || a.wifi || a.hyperVNic)) continue;
-                const bool usable = !a.wifi;
-                const std::string l = a.name + (a.wifi ? "   (Wi-Fi: not possible)" : "") + (a.up ? "" : "   (disconnected)");
+                const bool usable = !a.wifi || wifiBridge_;
+                const std::string l = a.name + (a.wifi ? (wifiBridge_ ? "   (Wi-Fi: experimental)" : "   (Wi-Fi: turn on bridging over Wi-Fi)") : "") +
+                                      (a.up ? "" : "   (disconnected)");
                 ImGui::BeginDisabled(!usable);
                 if (ImGui::Selectable(l.c_str(), ownNetworkAdapter_ == a.name)) ownNetworkAdapter_ = a.name;
                 ImGui::EndDisabled();
@@ -744,7 +760,14 @@ void App::DrawOwnNetworkSettings()
             }
             ImGui::EndCombo();
         }
-        ImGui::TextColored(kDim, "Needs wired Ethernet: on Wi-Fi the router does not see the seats as devices of their own.");
+        DrawWifiBridgeOption();
+        bool onWifi = false;
+        for (auto& a : adapters_) onWifi |= a.wifi && a.name == ownNetworkAdapter_;
+        if (onWifi)
+            ImGui::TextColored(kWarn, "Seats join the LAN over Wi-Fi (experimental): if a seat gets no address, or the same one as "
+                                      "another seat, the router does not support it. Wired Ethernet is the safe choice.");
+        else
+            ImGui::TextColored(kDim, "Wired Ethernet is the safe choice: over Wi-Fi it depends on the router.");
         ImGui::Checkbox("Repair seats' localhost at once (Windows notification)", &ownNetworkNotify_);
         ImGui::SetItemTooltip("When a Store / packaged app (Windows Terminal, Notepad...) closes in a seat, Windows wrongly deletes\n"
                               "the seat's network compartment, taking its localhost (127.0.0.1) with it. Splitseat restores it.\n"
@@ -858,14 +881,19 @@ void App::DrawNetworkDetails()
                 "An adapter of its own gives a seat its own MAC, so the router hands it a separate lease. "
                 "On Windows the supported way is a Hyper-V external virtual switch plus a host vNIC per seat, which needs the "
                 "Hyper-V role (Windows Pro, Enterprise or Education).");
-            if (wifi && wifi->up && !(wired && wired->up))
+            const bool wifiOnly = wifi && wifi->up && !(wired && wired->up);
+            if (wifiOnly && !wifiBridge_)
                 ImGui::TextColored(kWarn,
                     "You are on Wi-Fi. A Wi-Fi client can only use its own MAC, so an external switch on Wi-Fi rewrites every "
-                    "vNIC to the Wi-Fi MAC and most routers will not hand out separate leases. Use wired Ethernet, or give the "
-                    "seats an address on this PC instead.");
+                    "vNIC to the Wi-Fi MAC; whether the router still hands out separate leases depends on the router. Use wired "
+                    "Ethernet, turn on bridging over Wi-Fi below to try it, or give the seats an address on this PC instead.");
+            else if (wifiOnly)
+                ImGui::TextColored(kWarn, "Bridging over Wi-Fi (experimental): the commands below use the Wi-Fi adapter. If seats get "
+                                          "no address, or all the same one, the router does not support it.");
+            DrawWifiBridgeOption();
             ImGui::PopTextWrapPos();
 
-            const std::string nic = wired ? wired->name : "Ethernet";
+            const std::string nic = wired ? wired->name : (wifiOnly && wifiBridge_) ? wifi->name : "Ethernet";
             std::string cmds =
                 "# Elevated PowerShell\n"
                 "Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All   # then reboot\n"

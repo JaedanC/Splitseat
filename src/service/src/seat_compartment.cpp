@@ -555,6 +555,17 @@ std::string HostName(const std::string& pc, const std::string& seatName)
 
 ULONG DefaultCompartment() { return GetDefaultCompartmentId(); }
 
+// The adapter with this friendly name is Wi-Fi (802.11).
+bool IsWifiAdapter(const std::string& name)
+{
+    if (name.empty()) return false;
+    NET_LUID luid;
+    if (ConvertInterfaceAliasToLuid(Wide(name).c_str(), &luid) != NO_ERROR) return false;
+    MIB_IF_ROW2 row = {};
+    row.InterfaceLuid = luid;
+    return GetIfEntry2(&row) == NO_ERROR && row.Type == IF_TYPE_IEEE80211;
+}
+
 // ---------------------------------------------------------------- Windows deletes seat compartments
 // Root cause (kernel debugger, VM, 2026-12-18): a packaged desktop app (MSIX "Desktop AppX"
 // container, e.g. Windows Terminal hosting a console program) started in a seat's session runs in
@@ -650,7 +661,9 @@ SeatCompartment::~SeatCompartment()
 
 void SeatCompartment::Apply(const Config& cfg, DriverReport& rep)
 {
-    const bool usable = cfg.ownNetwork && CheckOwnNetworkSupportCached();
+    // A Wi-Fi adapter only with wifi_bridge on (Hyper-V rewrites the seats' MACs there; it depends on the router).
+    const bool wifiBlocked = !AdapterAllowed(cfg);
+    const bool usable = cfg.ownNetwork && CheckOwnNetworkSupportCached() && !wifiBlocked;
     std::array<bool, kMaxSeats> want{};
     std::array<int32_t, kMaxSeats> session;
     session.fill(-1);
@@ -683,6 +696,7 @@ void SeatCompartment::Apply(const Config& cfg, DriverReport& rep)
         n.adapter = "Own network" + (cfg.ownNetworkAdapter.empty() ? std::string() : " via " + cfg.ownNetworkAdapter);
         if (!cfg.ownNetwork) { n.state = DriverReport::NetError; n.detail = "Own network is switched off: Shared for now"; }
         else if (!usable) { n.state = DriverReport::NetError; n.detail = "this PC does not support Own network: Shared for now"; }
+        else if (wifiBlocked) { n.state = DriverReport::NetError; n.detail = cfg.ownNetworkAdapter + " is Wi-Fi: turn on bridging over Wi-Fi (experimental) or choose a wired adapter"; }
         else if (cfg.ownNetworkAdapter.empty()) { n.state = DriverReport::NetError; n.detail = "choose the wired adapter (Network details)"; }
         else if (!netErr.empty()) { n.state = DriverReport::NetError; n.detail = netErr; }
         else if (SeatSlot* slot = seats_[s].get()) {
@@ -957,6 +971,11 @@ void SeatCompartment::EnsureDefaultCompartment(int seat, uint32_t session)
     const DWORD r = SetSessionCompartmentId(session, def);
     Log("Own network: %s session %u was set to compartment %lu (an earlier session with that ID): back to the PC's network (%lu)",
         SeatLabel(seat).c_str(), session, c, r);
+}
+
+bool SeatCompartment::AdapterAllowed(const Config& cfg)
+{
+    return cfg.wifiBridge || !IsWifiAdapter(cfg.ownNetworkAdapter);
 }
 
 bool SeatCompartment::AttachBeforeSignIn(int seat, uint32_t session, DWORD timeoutMs)
