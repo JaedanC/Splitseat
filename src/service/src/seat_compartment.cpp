@@ -14,6 +14,7 @@
 #include <multiseat/strings.h>
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <atomic>
 #include <chrono>
@@ -242,7 +243,8 @@ struct SeatCompartment::SeatSlot {
     bool nat = false;             // on Splitseat's NAT: HNS gives the address (NatAddressLoop), not our DHCP
     HANDLE watch = nullptr;       // NotifyIpInterfaceChange in the seat's compartment (own_network_watch=notify; worker)
     HANDLE shellJob = nullptr;    // the seat's shell processes, kept on compartment 1 (ShellGuard; under SeatCompartment::mu_)
-    std::set<DWORD> shellPids;    // already in shellJob (ShellGuard)
+    std::set<DWORD> shellPids;    // ShellGuard: already handled
+    std::map<DWORD, HANDLE> nestedJobs; // ShellGuard: a job each for shell processes already in a job
     bool shellLogged = false;
     std::array<uint8_t, 6> mac{};
     std::string hostName;
@@ -819,27 +821,55 @@ void SeatCompartment::ShellGuard()
                 if (!ProcessIdToSessionId(pid, &session) || !slot->sessions.count(session) || GetSessionCompartmentId(session) != slot->compartment) continue;
                 alive.insert(pid);
                 if (slot->shellPids.count(pid)) continue;
-                if (!slot->shellJob) {
-                    slot->shellJob = CreateJobObjectW(nullptr, nullptr);
+                // A job on compartment 1; what its processes start breaks away to the seat's network.
+                auto makeJob = [&]() -> HANDLE {
+                    HANDLE j = CreateJobObjectW(nullptr, nullptr);
+                    if (!j) return nullptr;
                     JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = {};
-                    li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK; // what the shell starts: the seat's network
-                    SetInformationJobObject(slot->shellJob, JobObjectExtendedLimitInformation, &li, sizeof(li));
-                    if (DWORD r = SetJobCompartmentId(slot->shellJob, DefaultCompartment()))
+                    li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+                    SetInformationJobObject(j, JobObjectExtendedLimitInformation, &li, sizeof(li));
+                    if (DWORD r = SetJobCompartmentId(j, DefaultCompartment()))
                         Log("Own network: %s: SetJobCompartmentId = %lu", SeatLabel(s).c_str(), r);
+                    return j;
+                };
+                slot->shellPids.insert(pid);
+                HANDLE p = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                // A process already in a job (RuntimeBroker in DcomLaunch's, a packaged app such as Settings in
+                // its container's) can only join a job that becomes a child of that one, and a job has one
+                // parent: the seat's shared job (Explorer in it) is refused, access denied. Such a process
+                // gets an empty job of its own.
+                BOOL inJob = FALSE;
+                if (p) IsProcessInJob(p, nullptr, &inJob);
+                HANDLE job = nullptr;
+                if (inJob) job = makeJob();
+                else {
+                    if (!slot->shellJob) slot->shellJob = makeJob();
+                    job = slot->shellJob;
                 }
-                HANDLE p = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, pid);
-                const bool ok = p && AssignProcessToJobObject(slot->shellJob, p);
+                const bool ok = p && job && AssignProcessToJobObject(job, p);
                 const DWORD e = ok ? 0 : GetLastError();
                 if (p) CloseHandle(p);
-                slot->shellPids.insert(pid); // also when it failed: not retried every 200 ms
-                if (!ok) Log("Own network: %s: could not keep %ls (pid %lu) on the PC's network (%lu)", SeatLabel(s).c_str(), exe.c_str(), pid, e);
-                else if (!slot->shellLogged) {
+                if (inJob && job) {
+                    if (ok) slot->nestedJobs[pid] = job;
+                    else CloseHandle(job);
+                }
+                if (!ok) {
+                    Log("Own network: %s: could not keep %ls (pid %lu) on the PC's network (%lu)", SeatLabel(s).c_str(), exe.c_str(), pid, e);
+                    continue;
+                }
+                if (inJob) Log("Own network: %s: %ls (pid %lu, in a job already) kept on the PC's network with a job of its own", SeatLabel(s).c_str(), exe.c_str(), pid);
+                if (!slot->shellLogged) {
                     Log("Own network: %s: its shell (%ls...) runs on the PC's network, what it starts on the seat's "
                         "(Windows' Wi-Fi status crashes in a seat's compartment)", SeatLabel(s).c_str(), exe.c_str());
                     slot->shellLogged = true;
                 }
             }
             for (auto it = slot->shellPids.begin(); it != slot->shellPids.end();) it = alive.count(*it) ? std::next(it) : slot->shellPids.erase(it);
+            for (auto it = slot->nestedJobs.begin(); it != slot->nestedJobs.end();) {
+                if (alive.count(it->first)) { ++it; continue; }
+                CloseHandle(it->second);
+                it = slot->nestedJobs.erase(it);
+            }
         }
     }
 }
@@ -1519,6 +1549,8 @@ void SeatCompartment::TearDownSeat(int seat, SeatSlot& slot)
         std::lock_guard<std::mutex> lock(mu_);
         if (slot.shellJob) { CloseHandle(slot.shellJob); slot.shellJob = nullptr; } // its processes keep compartment 1; the session goes back to it too
         slot.shellPids.clear();
+        for (auto& [pid, job] : slot.nestedJobs) CloseHandle(job);
+        slot.nestedJobs.clear();
     }
     if (slot.dhcp.joinable()) {
         slot.stop = true;
