@@ -21,7 +21,7 @@ static const GUID GUID_DEVINTERFACE_MULTISEAT_VINPUT =
     { 0x6b3c2e1a, 0x4f7d, 0x4c8b, { 0x9e, 0x52, 0x1a, 0x7d, 0x3f, 0x0c, 0x9b, 0x44 } };
 
 #define MSVI_HARDWARE_ID      L"Root\\MultiseatVInput"
-#define MSVI_MAX_DEVICES      24 /* 7 seats x keyboard + mouse, and test devices */
+#define MSVI_MAX_DEVICES      80 /* 32 seats x keyboard + mouse, and test devices */
 #define MSVI_VENDOR_ID        0x1209   /* pid.codes open-source VID */
 #define MSVI_PRODUCT_KEYBOARD 0x0001   /* pid.codes test PIDs */
 #define MSVI_PRODUCT_MOUSE    0x0002
@@ -37,7 +37,7 @@ static const GUID GUID_DEVINTERFACE_MULTISEAT_VINPUT =
 
 typedef struct _MSVI_CREATE_IN {
     ULONG Kind;   /* MSVI_KIND_* */
-    ULONG Index;  /* caller's label (0-99); becomes part of the instance ID, e.g. KBD01 */
+    ULONG Index;  /* caller's label (0-999); becomes part of the instance ID, e.g. KBD01, KBD123 */
 } MSVI_CREATE_IN;
 
 typedef struct _MSVI_DESTROY_IN {

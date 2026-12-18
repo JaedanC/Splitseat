@@ -2,6 +2,7 @@
 #include <multiseat/strings.h>
 
 #include <cstdio>
+#include <cstring>
 #include <cwchar>
 
 namespace multiseat {
@@ -55,6 +56,22 @@ bool AccessClient::SetPolicy(const std::string& instanceId, unsigned long long a
     CopyId(p.InstanceId, instanceId);
     p.AllowedSessions = allowedSessions;
     return Ioctl(IOCTL_MSAC_SET_POLICY, &p, sizeof(p), nullptr, 0);
+}
+
+bool AccessClient::SetSessionMap(const std::vector<std::pair<unsigned long, unsigned long>>& sessionSeat, bool* unsupported)
+{
+    auto m = std::make_unique<MSAC_SESSION_MAP>();
+    memset(m.get(), 0, sizeof(*m));
+    for (auto& [session, seat] : sessionSeat) {
+        if (m->Count >= MSAC_MAX_MAP) break;
+        m->Entries[m->Count].SessionId = session;
+        m->Entries[m->Count].Seat = seat;
+        ++m->Count;
+    }
+    const bool ok = Ioctl(IOCTL_MSAC_SET_SESSION_MAP, m.get(), sizeof(*m), nullptr, 0);
+    // STATUS_INVALID_DEVICE_REQUEST from an older driver arrives as ERROR_INVALID_FUNCTION (1).
+    if (unsupported) *unsupported = !ok && error_ == "request failed (error 1)";
+    return ok;
 }
 
 bool AccessClient::SetSessionTag(const std::string& instanceId, unsigned long long session)

@@ -241,10 +241,16 @@ void App::DrawDrivers()
             if (d.instanceId == inst && !d.label.empty()) return d.label;
         return inst;
     };
-    auto sessionsText = [](uint64_t mask) {
+    auto sessionsText = [&rep](uint64_t mask) {
         std::string s;
-        for (int i = 0; i < 62; ++i)
-            if ((mask >> i) & 1) s += (s.empty() ? "" : ",") + std::to_string(i);
+        if (rep.accessSeatBits) { // bit 0 = session 0 (services), bit 1+s = seat s
+            if (mask & 1) s = "services";
+            for (int i = 0; i < 61; ++i)
+                if ((mask >> (1 + i)) & 1) s += (s.empty() ? "" : ",") + multiseat::SeatLabel(i);
+        } else {
+            for (int i = 0; i < 62; ++i)
+                if ((mask >> i) & 1) s += (s.empty() ? "" : ",") + std::to_string(i);
+        }
         if ((mask >> 62) & 1) s += " (session 0: Splitseat only)";
         return s.empty() ? std::string("none") : s;
     };

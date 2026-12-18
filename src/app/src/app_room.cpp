@@ -312,9 +312,13 @@ void App::DrawShell()
         DrawScreensSwitch();
         ImGui::SameLine(0, fs * 0.6f);
         DrawFocusSwitch();
-        // Each seat as a dot at the right: its colour, ringed by how it is.
-        const float d = fs * 1.15f;
-        float x = ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - seatCount_ * d;
+        // Each seat as a dot at the right: its colour, ringed by how it is. Many seats: smaller dots,
+        // within the room left of them.
+        ImGui::SameLine(0, fs * 0.6f);
+        const float right = ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x;
+        const float d = std::clamp((right - ImGui::GetCursorPosX()) / std::max(1, seatCount_), fs * 0.5f, fs * 1.15f);
+        const float k = d / (fs * 1.15f); // dot size relative to the usual
+        float x = right - seatCount_ * d;
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const float y = ImGui::GetWindowPos().y + barH * 0.5f;
         bool hover = false;
@@ -322,8 +326,8 @@ void App::DrawShell()
             ImVec4 c;
             SeatState(s, c);
             const ImVec2 p(ImGui::GetWindowPos().x + x + d * 0.5f, y);
-            dl->AddCircleFilled(p, fs * 0.42f, Col(c));
-            dl->AddCircleFilled(p, fs * 0.3f, Col(seats_[s].color));
+            dl->AddCircleFilled(p, fs * 0.42f * k, Col(c));
+            dl->AddCircleFilled(p, fs * 0.3f * k, Col(seats_[s].color));
             hover |= ImGui::IsMouseHoveringRect(ImVec2(p.x - d * 0.5f, p.y - d * 0.5f), ImVec2(p.x + d * 0.5f, p.y + d * 0.5f));
             x += d;
         }

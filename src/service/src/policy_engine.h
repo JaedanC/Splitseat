@@ -139,6 +139,8 @@ private:
     // Driver handles: only used on the engine thread (and in Stop after it ends).
     multiseat::VInputClient vinput_;
     multiseat::AccessClient access_;
+    bool seatBits_ = false;      // the access filter has the session map: masks carry seat bits
+    bool legacyLogged_ = false;
     multiseat::InputClient input_;
 
     // KVM focus. focusMu_ also covers pushing routes (ApplyOnce step 4), so a switch and an

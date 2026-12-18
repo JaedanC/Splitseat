@@ -26,6 +26,7 @@
 
 #include <multiseat/config.h>
 #include <multiseat/display_layout.h>
+#include <multiseat/seat_colors.h>
 #include <multiseat/pipe.h>
 #include <multiseat/seatdisplay_ioctl.h>
 #include <multiseat/seatframes.h>
@@ -79,8 +80,7 @@ static void Log(const char* fmt, ...)
     if (f && n > 0) { fwrite(line, 1, (size_t)n, f); fflush(f); }
 }
 
-static const float kSeatColors[kMaxSeats][3] = { { 0.35f, 0.60f, 1.00f }, { 1.00f, 0.62f, 0.25f }, { 0.40f, 0.85f, 0.45f }, { 0.90f, 0.45f, 0.85f },
-                                                 { 1.00f, 0.40f, 0.45f }, { 0.25f, 0.85f, 0.85f }, { 0.95f, 0.85f, 0.25f }, { 1.00f, 0.55f, 0.80f } };
+static const std::array<multiseat::Rgb, kMaxSeats> kSeatColors = multiseat::SeatColors(); // as the frontend's
 
 static const char kShader[] = R"(
 Texture2D frame : register(t0);
@@ -692,7 +692,8 @@ void Compositor::Render(View& v)
     DXGI_SWAP_CHAIN_DESC1 sd;
     v.swapChain->GetDesc1(&sd);
     Source* src = SourceFor(v.cfg);
-    const float* c = kSeatColors[std::clamp(v.cfg.seat, 0, kMaxSeats - 1)];
+    const multiseat::Rgb& sc = kSeatColors[std::clamp(v.cfg.seat, 0, kMaxSeats - 1)];
+    const float c[3] = { sc.r, sc.g, sc.b };
     LONG64 published = 0;
     bool drew = false;
     if (src && src->gpu.get() == &g && src->EnsureRing() && src->header->Latest >= 0) {
@@ -927,8 +928,25 @@ void Compositor::Run()
         std::vector<int> seatOf; // index into sources_
         for (int i = 0; i < kMaxSeats * kMaxSeatMonitors; ++i)
             if (sources_[i]->event) { waits.push_back(sources_[i]->event); seatOf.push_back(i); }
+        // One wait takes at most MAXIMUM_WAIT_OBJECTS - 1 handles besides the message queue. With more
+        // live seat monitors than that (many seats with several monitors each), every frame event is
+        // checked without blocking and the wait covers only the owner and messages, 1 ms at most.
+        DWORD timeout = 100;
+        if (waits.size() + 1 > MAXIMUM_WAIT_OBJECTS - 1) {
+            for (size_t k = 0; k < waits.size(); ++k)
+                if (WaitForSingleObject(waits[k], 0) == WAIT_OBJECT_0) {
+                    Source& src = *sources_[seatOf[k]];
+                    const bool wasLive = src.Live();
+                    src.EnsureRing();
+                    if (src.Live() != wasLive) RefreshSources();
+                    RenderSource(src);
+                }
+            waits.clear();
+            seatOf.clear();
+            timeout = 1;
+        }
         if (owner_) waits.push_back(owner_); // last: the process that started us
-        const DWORD r = MsgWaitForMultipleObjectsEx((DWORD)waits.size(), waits.data(), 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        const DWORD r = MsgWaitForMultipleObjectsEx((DWORD)waits.size(), waits.empty() ? nullptr : waits.data(), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         if (owner_ && r == WAIT_OBJECT_0 + waits.size() - 1) {
             Log("the program that started the compositor has exited; closing every view");
             PostQuitMessage(0);

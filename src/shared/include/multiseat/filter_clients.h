@@ -6,6 +6,8 @@
 
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace multiseat {
 
@@ -34,6 +36,9 @@ public:
     AccessClient() : FilterClient(MSAC_USER_PATH) {}
     bool SetPolicy(const std::string& instanceId, unsigned long long allowedSessions);
     bool ClearPolicy(const std::string& instanceId);   // "" = all
+    // Which sessions are which seat's (policies then carry seat bits, MSAC_SEAT_BIT). false = not
+    // supported (an older driver still loaded: masks are session bits) or another error (LastError).
+    bool SetSessionMap(const std::vector<std::pair<unsigned long, unsigned long>>& sessionSeat, bool* unsupported = nullptr);
     // DEVPKEY_Device_SessionId for the stack when it is next added (MSAC_NO_SESSION_TAG = none).
     bool SetSessionTag(const std::string& instanceId, unsigned long long session);
     // Read handle on a filtered stack, opened from kernel mode, owned by this process (nullptr on failure).

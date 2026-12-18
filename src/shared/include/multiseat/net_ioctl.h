@@ -48,7 +48,7 @@
 #define MSNET_DOS_NAME L"\\DosDevices\\MultiseatNet"
 #define MSNET_USER_PATH L"\\\\.\\MultiseatNet"
 
-#define MSNET_MAX_SEATS 8
+#define MSNET_MAX_SEATS 33 /* = kMaxSeats */
 #define MSNET_MAX_LOCAL 32 /* the PC's own IPv4 addresses passed to the driver */
 
 /* Callouts (FwpsCalloutRegister in the driver, FwpmCalloutAdd in the service). */

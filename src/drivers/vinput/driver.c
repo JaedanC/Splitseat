@@ -211,7 +211,7 @@ VOID MsviEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ s
         if (!NT_SUCCESS(status)) break;
         status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*out), (PVOID*)&out, NULL);
         if (!NT_SUCCESS(status)) break;
-        if ((in->Kind != MSVI_KIND_KEYBOARD && in->Kind != MSVI_KIND_MOUSE) || in->Index > 99) {
+        if ((in->Kind != MSVI_KIND_KEYBOARD && in->Kind != MSVI_KIND_MOUSE) || in->Index > 999) {
             status = STATUS_INVALID_PARAMETER;
             break;
         }

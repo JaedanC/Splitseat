@@ -4,7 +4,7 @@ namespace multiseat {
 
 void DriverReport::Write(Writer& w) const
 {
-    w.u8(vinputOk); w.u8(accessOk); w.u8(inputOk);
+    w.u8(vinputOk); w.u8(accessOk); w.u8(inputOk); w.u8(accessSeatBits);
     w.str(vinputError); w.str(accessError); w.str(inputError);
     w.u64(configRevision);
     w.u32((uint32_t)seats.size());
@@ -54,7 +54,7 @@ void DriverReport::Write(Writer& w) const
 
 bool DriverReport::Read(Reader& r)
 {
-    vinputOk = r.u8() != 0; accessOk = r.u8() != 0; inputOk = r.u8() != 0;
+    vinputOk = r.u8() != 0; accessOk = r.u8() != 0; inputOk = r.u8() != 0; accessSeatBits = r.u8() != 0;
     vinputError = r.str(); accessError = r.str(); inputError = r.str();
     configRevision = r.u64();
     seats.resize(r.count(64));

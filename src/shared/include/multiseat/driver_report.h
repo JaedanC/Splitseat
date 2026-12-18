@@ -38,6 +38,7 @@ struct FilteredDevice {
 
 struct DriverReport {
     bool vinputOk = false, accessOk = false, inputOk = false;
+    bool accessSeatBits = false;        // allowedSessions masks: bit 0 session 0, bit 1+s seat s (else bit n = session n)
     std::string vinputError, accessError, inputError;
     uint64_t configRevision = 0;
     std::vector<SeatVirtualDevices> seats;

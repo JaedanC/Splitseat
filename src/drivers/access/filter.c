@@ -60,6 +60,11 @@ static KSPIN_LOCK g_PolicyLock;
 static volatile LONG g_PolicyOwnerPid; /* process that last set a policy: the Multiseat service */
 static MSAC_POLICY_SLOT g_Policies[MSAC_MAX_POLICIES];
 static MSAC_POLICY_SLOT g_SessionTags[MSAC_MAX_POLICIES]; /* AllowedSessions = session ID (g_PolicyLock) */
+/* Which sessions are which seat's (g_PolicyLock). g_HaveMap: the service has sent one, so masks
+ * carry seat bits; before that (an older service), bit n is session n as before. */
+static MSAC_SESSION_SEAT g_SessionMap[MSAC_MAX_MAP];
+static ULONG g_SessionMapCount;
+static BOOLEAN g_HaveMap;
 
 static WDFWAITLOCK g_DevicesLock;     /* guards g_Devices and g_ControlDevice */
 static WDFCOLLECTION g_Devices;       /* attached filter devices */
@@ -89,6 +94,29 @@ static BOOLEAN MsacMultiSzMatches(_In_reads_bytes_(bytes) const WCHAR* multiSz, 
         p += len + 1;
     }
     return FALSE;
+}
+
+/* May a process of this session open a device with this mask? Bit 0 = session 0; then seat bits
+ * (MSAC_SEAT_BIT) by the session map, or session bits while there is no map. */
+static BOOLEAN MsacSessionAllowed(_In_ ULONG session, _In_ ULONGLONG allowed)
+{
+    KIRQL irql;
+    ULONG i;
+    BOOLEAN ok = FALSE;
+    allowed &= MSAC_SESSION_MASK;
+    if (session == 0) return (allowed & 1ull) != 0;
+    KeAcquireSpinLock(&g_PolicyLock, &irql);
+    if (!g_HaveMap) {
+        ok = session < 62 && (allowed & (1ull << session)) != 0;
+    } else {
+        for (i = 0; i < g_SessionMapCount; ++i)
+            if (g_SessionMap[i].SessionId == session) {
+                ok = g_SessionMap[i].Seat < MSAC_MAX_SEATS && (allowed & MSAC_SEAT_BIT(g_SessionMap[i].Seat)) != 0;
+                break;
+            }
+    }
+    KeReleaseSpinLock(&g_PolicyLock, irql);
+    return ok;
 }
 
 /* Returns TRUE and the mask if a policy exists for this instance ID. */
@@ -266,6 +294,7 @@ NTSTATUS MsacEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
             const NTSTATUS s = IoSetDevicePropertyData(WdfDeviceWdmGetPhysicalDevice(device), &DEVPKEY_Device_SessionId, LOCALE_NEUTRAL, 0,
                                                        DEVPROP_TYPE_UINT32, sizeof(session), &session);
             KdPrintEx((DPFLTR_IHVDRIVER_ID, DPFLTR_INFO_LEVEL, "MultiseatAccess: %ws tagged with session %lu: 0x%08x\n", ctx->InstanceId, session, s));
+            UNREFERENCED_PARAMETER(s); /* KdPrintEx is empty in Release */
         }
     }
 
@@ -311,7 +340,7 @@ NTSTATUS MsacEvtCreatePreprocess(_In_ WDFDEVICE Device, _Inout_ PIRP Irp)
      * (and only when they come from a process with a session, e.g. win32k in csrss). */
     if (NT_SUCCESS(IoGetRequestorSessionId(Irp, &session)) && hasPolicy &&
         (Irp->RequestorMode == UserMode || (allowed & MSAC_POLICY_INCLUDE_KERNEL))) {
-        BOOLEAN ok = session < 62 && (allowed & MSAC_SESSION_MASK & (1ull << session)) != 0;
+        BOOLEAN ok = MsacSessionAllowed(session, allowed);
         if (ok && session == 0 && (allowed & MSAC_POLICY_SESSION0_SERVICE_ONLY) && Irp->RequestorMode == UserMode &&
             (LONG)IoGetRequestorProcessId(Irp) != g_PolicyOwnerPid)
             ok = FALSE;
@@ -491,6 +520,19 @@ VOID MsacEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
             status = STATUS_INSUFFICIENT_RESOURCES;
         }
         KeReleaseSpinLock(&g_PolicyLock, irql);
+        break;
+    }
+    case IOCTL_MSAC_SET_SESSION_MAP: {
+        MSAC_SESSION_MAP* in;
+        status = WdfRequestRetrieveInputBuffer(Request, sizeof(*in), (PVOID*)&in, NULL);
+        if (!NT_SUCCESS(status)) break;
+        if (in->Count > MSAC_MAX_MAP) { status = STATUS_INVALID_PARAMETER; break; }
+        KeAcquireSpinLock(&g_PolicyLock, &irql);
+        RtlCopyMemory(g_SessionMap, in->Entries, in->Count * sizeof(MSAC_SESSION_SEAT));
+        g_SessionMapCount = in->Count;
+        g_HaveMap = TRUE;
+        KeReleaseSpinLock(&g_PolicyLock, irql);
+        status = STATUS_SUCCESS;
         break;
     }
     case IOCTL_MSAC_QUERY: {

@@ -5,8 +5,11 @@
  * The filter is a class upper filter (Keyboard, Mouse, HIDClass) that only
  * attaches to devices whose hardware IDs contain one of its target strings
  * (v1: Multiseat's own virtual devices, VID_1209). On each attached stack it
- * checks every user-mode IRP_MJ_CREATE: the opener's session must be in the
- * device's allowed-session mask. Devices without a policy are not restricted
+ * checks every user-mode IRP_MJ_CREATE: the opener must be allowed by the
+ * device's mask: bit 0 = session 0, bit 1+s = seat s, where the service tells
+ * the filter which sessions are which seat's (IOCTL_MSAC_SET_SESSION_MAP). Seat
+ * bits, not session bits: session IDs keep growing with every sign-in, seats
+ * do not (a session-bit mask stopped working at session 62). Devices without a policy are not restricted
  * (dormant pass-through), and kernel-mode opens (win32k's input thread, other
  * drivers) are always allowed.
  *
@@ -28,8 +31,11 @@
 #define MSAC_ATTACH_MATCH      L"VID_1209"   /* Multiseat's virtual devices; plus attach_list.h */
 
 #define MSAC_MAX_ID         200   /* WCHARs, instance IDs are upper-cased */
-#define MSAC_MAX_POLICIES   128
-#define MSAC_MAX_DEVICES    64
+#define MSAC_MAX_POLICIES   256
+#define MSAC_MAX_DEVICES    192
+#define MSAC_MAX_SEATS      61    /* seat bits 1..61; bits 62/63 are flags */
+#define MSAC_SEAT_BIT(seat) (1ull << (1 + (seat)))
+#define MSAC_MAX_MAP        256   /* session -> seat entries */
 
 #define MSAC_IOCTL(n, access) CTL_CODE(FILE_DEVICE_UNKNOWN, 0xA00 + (n), METHOD_BUFFERED, access)
 #define IOCTL_MSAC_SET_POLICY   MSAC_IOCTL(0, FILE_WRITE_ACCESS) /* in MSAC_POLICY                       */
@@ -47,13 +53,27 @@
  * device is (re)created. */
 #define IOCTL_MSAC_SET_SESSION_TAG MSAC_IOCTL(4, FILE_WRITE_ACCESS)
 #define MSAC_NO_SESSION_TAG        (~0ull)
+/* in MSAC_SESSION_MAP: which sessions are which seat's (replaces the whole map). A session not in
+ * the map has no seat bit; session 0 is always bit 0. Drivers without it (STATUS_INVALID_DEVICE_REQUEST)
+ * read the mask as session bits (bit n = session n), as before. */
+#define IOCTL_MSAC_SET_SESSION_MAP MSAC_IOCTL(5, FILE_WRITE_ACCESS)
+
+typedef struct _MSAC_SESSION_SEAT {
+    ULONG SessionId;
+    ULONG Seat;                      /* 0..MSAC_MAX_SEATS-1 (0 = the Desktop) */
+} MSAC_SESSION_SEAT;
+
+typedef struct _MSAC_SESSION_MAP {
+    ULONG Count;
+    MSAC_SESSION_SEAT Entries[MSAC_MAX_MAP];
+} MSAC_SESSION_MAP;
 
 typedef struct _MSAC_POLICY {
     WCHAR InstanceId[MSAC_MAX_ID];   /* device instance ID of the attached stack (e.g. the HID collection) */
-    ULONGLONG AllowedSessions;       /* bit n: session n may open the device from user mode */
+    ULONGLONG AllowedSessions;       /* bit 0: session 0; bit 1+s (MSAC_SEAT_BIT): seat s's sessions may open it from user mode */
 } MSAC_POLICY;
 
-/* Flag in AllowedSessions (bit 63; session 63 is never a seat): check kernel-mode opens too.
+/* Flag in AllowedSessions (bit 63): check kernel-mode opens too.
  * For seat virtual keyboards/mice: kbdclass allows one reader, so the console session's
  * win32k (which opens every keyboard from kernel mode, in csrss of its session) must not
  * claim a seat's device; the seat's session gets it through the protocol provider. */

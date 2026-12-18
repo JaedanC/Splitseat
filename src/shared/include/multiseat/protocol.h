@@ -7,7 +7,7 @@ namespace multiseat {
 
 // The Desktop + up to 7 seats. Seat bitmasks are uint8_t (DevicePolicy::sharedSeats), so 8 is
 // also the most those hold.
-inline constexpr int kMaxSeats = 8;
+inline constexpr int kMaxSeats = 33; // the Desktop + Seats 1-32 (driver tables and the access filter's seat bits allow up to 61)
 
 // Where the keyboards and mice go (SetFocus, FocusState, CompositorFocus). kFocusAssigned: each
 // to the seat it is assigned to (unassigned ones and the Desktop's to the Desktop), the normal

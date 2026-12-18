@@ -2,6 +2,8 @@
 #pragma once
 #include "probes.h"
 #include <multiseat/protocol.h>
+#include <multiseat/seat_colors.h>
+#include <array>
 #include <imgui.h>
 #include <string>
 
@@ -9,16 +11,15 @@ namespace ui {
 
 inline constexpr const char* kDevicePayload = "MS_DEVICE"; // payload = NUL-terminated instance ID
 
-inline const ImVec4 kSeatColors[multiseat::kMaxSeats] = {
-    { 0.30f, 0.60f, 1.00f, 1.0f }, // blue
-    { 1.00f, 0.60f, 0.20f, 1.0f }, // orange
-    { 0.35f, 0.85f, 0.40f, 1.0f }, // green
-    { 0.80f, 0.45f, 1.00f, 1.0f }, // purple
-    { 1.00f, 0.40f, 0.45f, 1.0f }, // red
-    { 0.25f, 0.85f, 0.85f, 1.0f }, // teal
-    { 0.95f, 0.85f, 0.25f, 1.0f }, // yellow
-    { 1.00f, 0.55f, 0.80f, 1.0f }, // pink
-};
+// Seat colours (multiseat::SeatColor: blue, orange, green, purple, red, teal, yellow, pink, then more).
+inline const std::array<ImVec4, multiseat::kMaxSeats> kSeatColors = [] {
+    std::array<ImVec4, multiseat::kMaxSeats> a{};
+    for (int i = 0; i < multiseat::kMaxSeats; ++i) {
+        const multiseat::Rgb c = multiseat::SeatColor(i);
+        a[i] = ImVec4(c.r, c.g, c.b, 1.0f);
+    }
+    return a;
+}();
 inline const ImVec4 kBad = { 1.0f, 0.30f, 0.30f, 1.0f };
 inline const ImVec4 kWarn = { 1.0f, 0.75f, 0.25f, 1.0f };
 inline const ImVec4 kGood = { 0.35f, 0.85f, 0.40f, 1.0f };

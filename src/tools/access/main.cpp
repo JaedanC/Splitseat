@@ -4,7 +4,7 @@
 //   MultiseatAccessCtl install <path>\MultiseatAccess.sys   copy, register, add as class upper filter
 //   MultiseatAccessCtl uninstall                            remove the class filter and the service
 //   MultiseatAccessCtl status                               attached devices, counters, policies
-//   MultiseatAccessCtl allow <device> <sessions>            e.g. allow KBD01 1   |  allow KBD01 0,2  |  allow KBD01 none
+//   MultiseatAccessCtl allow <device> <seats>               e.g. allow KBD01 1   |  allow KBD01 svc,2  |  allow KBD01 none
 //   MultiseatAccessCtl allow <device> any                   remove the device's policy (unrestricted)
 //   MultiseatAccessCtl clear                                remove all policies
 //
@@ -41,12 +41,14 @@ HANDLE OpenControl()
     return h;
 }
 
+// Masks carry seat bits once the service has sent the session map: bit 0 = session 0
+// (services), bit 1+s = seat s (an older driver: bit n = session n).
 std::string SessionsText(ULONGLONG mask)
 {
-    if (!mask) return "none";
-    std::string s;
-    for (int i = 0; i < 62; ++i)
-        if ((mask >> i) & 1) s += (s.empty() ? "" : ",") + std::to_string(i);
+    if (!(mask & MSAC_SESSION_MASK)) return "none";
+    std::string s = (mask & 1) ? "svc" : "";
+    for (int i = 0; i < MSAC_MAX_SEATS; ++i)
+        if (mask & MSAC_SEAT_BIT(i)) s += (s.empty() ? "seat " : ",") + std::to_string(i);
     return s;
 }
 
@@ -63,7 +65,7 @@ int Status(HANDLE h)
     for (ULONG i = 0; i < st->DeviceCount; ++i) {
         const auto& d = st->Devices[i];
         printf("  %-6ls %ls\n         policy: %s   user-mode opens allowed %lu, denied %lu", TagOf(d.InstanceId).c_str(), d.InstanceId,
-               d.HasPolicy ? ("sessions " + SessionsText(d.AllowedSessions)).c_str() : "none (unrestricted)", d.Allowed, d.Denied);
+               d.HasPolicy ? ("allowed: " + SessionsText(d.AllowedSessions)).c_str() : "none (unrestricted)", d.Allowed, d.Denied);
         if (d.Denied) printf("   (last denied: session %lu, pid %lu)", d.LastDeniedSession, d.LastDeniedProcessId);
         printf("\n");
     }
@@ -80,7 +82,7 @@ void Usage()
            "  install <MultiseatAccess.sys>   register and add as Keyboard/Mouse/HIDClass upper filter\n"
            "  uninstall                       remove the class filter and the service\n"
            "  status                          attached devices, counters, policies\n"
-           "  allow <device> <sessions>       sessions: 1 | 0,2 | none | any (= no policy)\n"
+           "  allow <device> <seats>          seats: 1 | svc,2 (svc = services, session 0) | none | any (= no policy)\n"
            "  clear                           remove all policies\n"
            "  session <device> <n|none>       tag the device with DEVPKEY_Device_SessionId when it is next added\n"
            "  open-for <pid> <device>         read handle opened from kernel mode, duplicated into <pid>\n"
@@ -180,7 +182,7 @@ int wmain(int argc, wchar_t** argv)
             } else {
                 if (sessions != L"none")
                     for (const wchar_t* s = sessions.c_str(); *s;) {
-                        p.AllowedSessions |= 1ull << (_wtoi(s) & 63);
+                        p.AllowedSessions |= !wcsncmp(s, L"svc", 3) ? 1ull : MSAC_SEAT_BIT(_wtoi(s) % MSAC_MAX_SEATS); // svc = session 0; else a seat
                         while (*s && *s != L',') ++s;
                         if (*s == L',') ++s;
                     }

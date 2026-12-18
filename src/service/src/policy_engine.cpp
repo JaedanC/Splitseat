@@ -90,7 +90,7 @@ std::vector<std::string> HungSessionChangeServices(DWORD waitMs)
 
 bool IsSeatVirtualTag(const std::string& tag)
 {
-    if (tag.size() != 5 || (!StartsWith(tag, "KBD") && !StartsWith(tag, "MOU"))) return false;
+    if ((tag.size() != 5 && tag.size() != 6) || (!StartsWith(tag, "KBD") && !StartsWith(tag, "MOU"))) return false; // KBD91..KBD123
     const int index = atoi(tag.c_str() + 3);
     return index >= (int)PolicyEngine::kSeatDeviceIndexBase && index < (int)PolicyEngine::kSeatDeviceIndexBase + kMaxSeats;
 }
@@ -836,9 +836,29 @@ void PolicyEngine::ApplyOnce()
     // Session 0 is where Windows services run (e.g. ShellHWDetection opens HID
     // devices); it is never a seat, so it is always allowed. Isolation is between
     // seats' interactive sessions.
+    // The access filter learns which session is which seat's; policies then carry seat bits
+    // (MSAC_SEAT_BIT), whatever the session IDs (they grow with every sign-in; session bits stopped
+    // at 62). An older driver still loaded (until its devices restart) does not know the map: then
+    // session bits, as before.
+    if (access_.Open()) {
+        std::vector<std::pair<unsigned long, unsigned long>> map;
+        for (int s = 0; s < kMaxSeats && s < MSAC_MAX_SEATS; ++s)
+            if (seatSession[s] > 0) map.emplace_back((unsigned long)seatSession[s], (unsigned long)s);
+        bool unsupported = false;
+        if (access_.SetSessionMap(map, &unsupported)) {
+            if (!seatBits_) Log("Access filter: device policies by seat (session map of %zu)", map.size());
+            seatBits_ = true;
+        } else if (unsupported) {
+            if (seatBits_ || !legacyLogged_) Log("Access filter: an older driver is loaded; device policies by session ID until it restarts");
+            seatBits_ = false;
+            legacyLogged_ = true;
+        }
+    }
     auto seatMask = [&](int s) -> uint64_t {
-        return 1ull | (seatSession[s] > 0 && seatSession[s] < 64 ? 1ull << seatSession[s] : 0);
+        if (seatBits_) return 1ull | (seatSession[s] > 0 && s < MSAC_MAX_SEATS ? MSAC_SEAT_BIT(s) : 0);
+        return 1ull | (seatSession[s] > 0 && seatSession[s] < 62 ? 1ull << seatSession[s] : 0);
     };
+    rep.accessSeatBits = seatBits_;
 
     // Desired driver state.
     std::map<std::string, std::pair<ULONG, std::string>> routes; // collection -> (mode, target)
@@ -1216,7 +1236,7 @@ void PolicyEngine::ApplyOnce()
             if (!attached.count(inst)) continue;
             auto c = current.find(inst);
             if (c != current.end() && c->second == mask) continue;
-            if (access_.SetPolicy(inst, mask)) Log("Policy %s -> sessions mask 0x%llx", inst.c_str(), (unsigned long long)mask);
+            if (access_.SetPolicy(inst, mask)) Log("Policy %s -> %s mask 0x%llx", inst.c_str(), seatBits_ ? "seats" : "sessions", (unsigned long long)mask);
         }
         for (auto& [inst, mask] : current)
             if (!policies.count(inst) && access_.ClearPolicy(inst)) Log("Policy %s cleared", inst.c_str());
