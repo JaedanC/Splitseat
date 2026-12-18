@@ -43,19 +43,19 @@ bool AddressCapable(const NetAdapter& a) { return a.up && !a.defaultSwitch && Ma
 const char* kSharedLabel = "Shared: this PC's address";
 
 // The ways a seat can be on the network, as the UI names them (the config keeps its own words:
-// network=shared|static|own|dhcp). Shared, or Unique: Static, Isolated or Virtual.
+// network=shared|static|own|dhcp). Shared, or Unique: Static, Standalone or Virtual.
 const char* kSharedTip =
     "The seat uses this PC's address, as without Splitseat. Best for playing together and for\n"
     "one Steam account in several seats. Two seats cannot host on the same port.";
 const char* kUniqueTip =
     "The seat gets an address of its own: games and the router see it as a PC of its own, and two\n"
-    "seats can host on the same port. Then choose how: Static, Isolated or Virtual.";
+    "seats can host on the same port. Then choose how: Static, Standalone or Virtual.";
 const char* kStaticTip =
     "Static: Splitseat adds an address you choose to this PC's adapter while it is on, and moves the\n"
     "seat's connections onto it. No Windows features needed; works on Wi-Fi.\n"
     "localhost (127.0.0.1) is still shared with the other seats.";
-const char* kIsolatedTip =
-    "Isolated: the seat gets a network of its own, like a separate PC: its own address, its own\n"
+const char* kStandaloneTip =
+    "Standalone: the seat gets a network of its own, like a separate PC: its own address, its own\n"
     "localhost (127.0.0.1) and its own ports, so a game can join its own server through localhost.\n"
     "Needs the Windows feature \"Containers\" (preview; set it up in Network details).\n"
     "The first time a game hosts, Windows asks to allow it through the firewall: approve it with an\n"
@@ -63,14 +63,14 @@ const char* kIsolatedTip =
 const char* kVirtualTip =
     "Virtual: the seat gets a virtual network adapter with its own MAC, so the router gives it an\n"
     "address. Needs Hyper-V and a virtual switch (Network details), and wired Ethernet (Wi-Fi:\n"
-    "experimental). localhost is still shared. Isolated does the same and more, where available.";
+    "experimental). localhost is still shared. Standalone does the same and more, where available.";
 
 const ImVec4 kPanel = { 0.13f, 0.14f, 0.17f, 1 };
 ImU32 Col(const ImVec4& c, float alpha = 1.0f) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, c.w * alpha)); }
 
 // ---- the choices' icons and buttons
 
-enum class NetIcon { Shared, Unique, Static, Isolated, Virtual };
+enum class NetIcon { Shared, Unique, Static, Standalone, Virtual };
 
 // A small line drawing, centred on c, about 'size' across.
 void NetGlyph(ImDrawList* dl, NetIcon k, ImVec2 c, float size, ImU32 col)
@@ -99,7 +99,7 @@ void NetGlyph(ImDrawList* dl, NetIcon k, ImVec2 c, float size, ImU32 col)
         dl->AddCircleFilled(h, s * 0.24f, ImGui::GetColorU32(kPanel));
         break;
     }
-    case NetIcon::Isolated: // a box in a box: a network stack of its own
+    case NetIcon::Standalone: // a box in a box: a network stack of its own
         dl->AddRect(ImVec2(c.x - s * 0.85f, c.y - s * 0.85f), ImVec2(c.x + s * 0.85f, c.y + s * 0.85f), col, s * 0.2f, 0, t);
         dl->AddRectFilled(ImVec2(c.x - s * 0.38f, c.y - s * 0.38f), ImVec2(c.x + s * 0.38f, c.y + s * 0.38f), col, s * 0.08f);
         break;
@@ -152,7 +152,7 @@ template <class F> void ButtonRows(int count, float widest, float width, float g
 struct NetChoice { const char* name; NetIcon icon; NetMode mode; const char* tip; };
 const NetChoice kUniqueChoices[] = {
     { "Static", NetIcon::Static, NetMode::Static, kStaticTip },
-    { "Isolated", NetIcon::Isolated, NetMode::Own, kIsolatedTip },
+    { "Standalone", NetIcon::Standalone, NetMode::Own, kStandaloneTip },
     { "Virtual", NetIcon::Virtual, NetMode::Dhcp, kVirtualTip },
 };
 
@@ -161,7 +161,7 @@ const char* ModeName(NetMode m)
     switch (m) {
     case NetMode::Shared: return "Shared";
     case NetMode::Static: return "Static";
-    case NetMode::Own:    return "Isolated";
+    case NetMode::Own:    return "Standalone";
     case NetMode::Dhcp:   return "Virtual";
     }
     return "";
@@ -305,7 +305,7 @@ void App::DrawSeatAddress(Seat& seat, int s)
     switch (seat.netMode) {
     case NetMode::Shared: label = kSharedLabel; break;
     case NetMode::Static: label = seat.staticIp.empty() ? "Static (choose an address)" : "Static " + seat.staticIp; break;
-    case NetMode::Own:    label = "Isolated (own network)"; break;
+    case NetMode::Own:    label = "Standalone (own network)"; break;
     case NetMode::Dhcp:   label = "Virtual: " + (seat.dhcpAdapter.empty() ? defaultVnic : seat.dhcpAdapter); break;
     }
     // A globe: green while the seat's sockets are on its own address.
@@ -317,11 +317,11 @@ void App::DrawSeatAddress(Seat& seat, int s)
         ImGui::SeparatorText("Unique: Static, an address on this PC");
         DrawAddressMenuItems(seat, s);
         if (s > 0) {
-            ImGui::SeparatorText("Unique: Isolated, a network of its own");
+            ImGui::SeparatorText("Unique: Standalone, a network of its own");
             ImGui::BeginDisabled(!OwnNetworkUsable());
-            if (ImGui::Selectable("Isolated (own address, own localhost)", seat.netMode == NetMode::Own)) seat.netMode = NetMode::Own;
+            if (ImGui::Selectable("Standalone (own address, own localhost)", seat.netMode == NetMode::Own)) seat.netMode = NetMode::Own;
             ImGui::EndDisabled();
-            ImGui::SetItemTooltip("%s", OwnNetworkUsable() ? kIsolatedTip : IsolatedOffReason().c_str());
+            ImGui::SetItemTooltip("%s", OwnNetworkUsable() ? kStandaloneTip : StandaloneOffReason().c_str());
         }
         ImGui::SeparatorText("Unique: Virtual, an adapter of its own");
         if (ImGui::Selectable("Virtual adapter (address from the router)", seat.netMode == NetMode::Dhcp)) seat.netMode = NetMode::Dhcp;
@@ -672,7 +672,7 @@ void App::DrawNetSeatColumn(int s, float width)
         // The way it is on the network, with its icon: right of the name, or under it when both do not fit.
         const char* kind = ModeName(seat.netMode);
         const NetIcon icon = seat.netMode == NetMode::Shared ? NetIcon::Shared : seat.netMode == NetMode::Static ? NetIcon::Static
-                           : seat.netMode == NetMode::Own ? NetIcon::Isolated : NetIcon::Virtual;
+                           : seat.netMode == NetMode::Own ? NetIcon::Standalone : NetIcon::Virtual;
         const float kindW = fs * 1.4f + ImGui::CalcTextSize(kind).x;
         const bool below = fs * 1.1f + nameW + fs * 0.8f + kindW > inner;
         const ImVec2 k(below ? p.x + fs * 1.1f : p.x + inner - kindW, below ? p.y + h : p.y + (h - fs) * 0.5f);
@@ -687,7 +687,7 @@ void App::DrawNetSeatColumn(int s, float width)
     if (seat.netMode == NetMode::Shared) ImGui::SetItemTooltip("This PC's own address: every seat on Shared uses it too.");
     ImGui::Spacing();
 
-    // ---- Shared or Unique; Unique: Static, Isolated or Virtual
+    // ---- Shared or Unique; Unique: Static, Standalone or Virtual
     {
         const float gap = 2.0f, h = fs * 1.9f;
         const bool shared = seat.netMode == NetMode::Shared;
@@ -703,7 +703,7 @@ void App::DrawNetSeatColumn(int s, float width)
             }
         });
         if (!shared) {
-            // The Desktop stays in this PC's own network stack: no Isolated for it.
+            // The Desktop stays in this PC's own network stack: no Standalone for it.
             std::vector<const NetChoice*> choices;
             for (auto& c : kUniqueChoices)
                 if (c.mode != NetMode::Own || s > 0) choices.push_back(&c);
@@ -721,7 +721,7 @@ void App::DrawNetSeatColumn(int s, float width)
                 }
                 ImGui::EndDisabled();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_DelayShort))
-                    ImGui::SetTooltip("%s", usable ? c.tip : IsolatedOffReason().c_str());
+                    ImGui::SetTooltip("%s", usable ? c.tip : StandaloneOffReason().c_str());
             });
         }
     }
@@ -740,7 +740,7 @@ void App::DrawNetSeatColumn(int s, float width)
             ImGui::EndCombo();
         }
     } else if (seat.netMode == NetMode::Own) {
-        if (!OwnNetworkUsable()) ImGui::TextColored(kWarn, "%s Until then the seat uses this PC's address, as Shared.", IsolatedOffReason().c_str());
+        if (!OwnNetworkUsable()) ImGui::TextColored(kWarn, "%s Until then the seat uses this PC's address, as Shared.", StandaloneOffReason().c_str());
         else {
             ImGui::TextColored(kDim, ownNetworkNat_ ? "Own localhost and ports, behind this PC (NAT): other PCs cannot reach its servers."
                                                     : "Own localhost and ports, on the LAN as a device of its own.");
@@ -847,22 +847,22 @@ void App::DrawWifiBridgeOption()
                           "virtual switch while seats use it (a short drop of this PC's network).");
 }
 
-// Isolated can be chosen: switched on and supported by this PC.
+// Standalone can be chosen: switched on and supported by this PC.
 bool App::OwnNetworkUsable()
 {
     if (!ownNetChecked_) { ownNetSupport_ = multiseat::CheckOwnNetworkSupport(); ownNetChecked_ = true; }
     return ownNetwork_ && ownNetSupport_.available;
 }
 
-// Why Isolated cannot be chosen now (empty when it can).
-std::string App::IsolatedOffReason()
+// Why Standalone cannot be chosen now (empty when it can).
+std::string App::StandaloneOffReason()
 {
     if (OwnNetworkUsable()) return "";
-    if (!ownNetSupport_.available) return "Isolated is not available on this PC: " + ownNetSupport_.reason;
-    return "Isolated is switched off: turn it on in Network details > Isolated network.";
+    if (!ownNetSupport_.available) return "Standalone is not available on this PC: " + ownNetSupport_.reason;
+    return "Standalone is switched off: turn it on in Network details > Standalone network.";
 }
 
-// Unique: the way the seat had last (this session), else Isolated where it can be used, else Static.
+// Unique: the way the seat had last (this session), else Standalone where it can be used, else Static.
 void App::ChooseUnique(int s)
 {
     Seat& seat = seats_[s];
@@ -910,7 +910,7 @@ void Status(bool ok, const char* text)
 
 } // namespace
 
-// Network details: switching Isolated on, whether this PC supports it, and how seats reach the network.
+// Network details: switching Standalone on, whether this PC supports it, and how seats reach the network.
 // Off by default; off changes nothing about the other ways.
 void App::DrawOwnNetworkSettings()
 {
@@ -918,10 +918,10 @@ void App::DrawOwnNetworkSettings()
     const float fs = ImGui::GetFontSize();
     bool anyOwn = false;
     for (int s = 1; s < seatCount_; ++s) anyOwn |= seats_[s].netMode == NetMode::Own;
-    if (!ImGui::CollapsingHeader("Isolated network (preview)", ownNetwork_ || anyOwn ? ImGuiTreeNodeFlags_DefaultOpen : 0)) return;
-    ImGui::PushID("isolated");
+    if (!ImGui::CollapsingHeader("Standalone network (preview)", ownNetwork_ || anyOwn ? ImGuiTreeNodeFlags_DefaultOpen : 0)) return;
+    ImGui::PushID("standalone");
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(kDim, "An Isolated seat has a network of its own, like a separate PC: its own address, its own localhost "
+    ImGui::TextColored(kDim, "A Standalone seat has a network of its own, like a separate PC: its own address, its own localhost "
                              "(127.0.0.1) and its own ports. Other seats are not affected.");
     Status(ownNetSupport_.available, ownNetSupport_.available ? "This PC supports it" : ownNetSupport_.reason.c_str());
     if (!ownNetSupport_.available) {
@@ -932,15 +932,15 @@ void App::DrawOwnNetworkSettings()
     }
     // Turning it on needs support; turning it off is always possible.
     ImGui::BeginDisabled(!ownNetSupport_.available && !ownNetwork_);
-    ImGui::Checkbox("Offer Isolated for seats", &ownNetwork_);
+    ImGui::Checkbox("Offer Standalone for seats", &ownNetwork_);
     ImGui::EndDisabled();
-    ImGui::SetItemTooltip("Off: no seat uses it (a seat set to Isolated acts as Shared) and Splitseat makes no network\n"
+    ImGui::SetItemTooltip("Off: no seat uses it (a seat set to Standalone acts as Shared) and Splitseat makes no network\n"
                           "compartments at all.");
     if (ownNetwork_) {
         // How seats reach the network: bridged onto the LAN (each a device of its own there), or
         // NAT behind this PC (any connection, Wi-Fi too; not reachable from other PCs).
         ImGui::Spacing();
-        ImGui::TextUnformatted("How Isolated seats connect");
+        ImGui::TextUnformatted("How Standalone seats connect");
         const float avail = ImGui::GetContentRegionAvail().x, gap = fs * 0.5f;
         const bool side = avail >= fs * 26;
         const float w = side ? (avail - gap) * 0.5f : avail;
@@ -992,7 +992,7 @@ void App::DrawOwnNetworkSettings()
         ImGui::TreePop();
     }
     if (anyOwn && !OwnNetworkUsable())
-        ImGui::TextColored(kWarn, "Seats set to Isolated use this PC's address (as Shared) while it is off or unsupported.");
+        ImGui::TextColored(kWarn, "Seats set to Standalone use this PC's address (as Shared) while it is off or unsupported.");
     ImGui::PopTextWrapPos();
     ImGui::PopID();
 }
@@ -1024,7 +1024,7 @@ void App::DrawNetworkGuide()
     };
     if (ImGui::BeginTable("guide", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 1.3f);
-        for (const char* h : { "Shared", "Static", "Isolated", "Virtual" }) ImGui::TableSetupColumn(h, ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        for (const char* h : { "Shared", "Static", "Standalone", "Virtual" }) ImGui::TableSetupColumn(h, ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableHeadersRow();
         for (auto& r : rows) {
             ImGui::TableNextRow();
@@ -1050,10 +1050,10 @@ void App::DrawNetworkGuide()
         ImGui::Unindent();
     };
     pick("Playing together, one seat hosting:", "Shared (the default).");
-    pick("Several seats hosting, or Sunshine in each seat:", "Unique > Isolated (bridged, wired Ethernet) where this PC supports it, else Static.");
-    pick("A game joins its own server through 127.0.0.1 while other seats host too:", "Unique > Isolated.");
-    pick("On Wi-Fi:", "Static, or Isolated behind this PC (NAT) when no other PC needs to reach the seat.");
-    pick("When to use Virtual:", "only when the router itself must see a separate device and Isolated is not available.");
+    pick("Several seats hosting, or Sunshine in each seat:", "Unique > Standalone (bridged, wired Ethernet) where this PC supports it, else Static.");
+    pick("A game joins its own server through 127.0.0.1 while other seats host too:", "Unique > Standalone.");
+    pick("On Wi-Fi:", "Static, or Standalone behind this PC (NAT) when no other PC needs to reach the seat.");
+    pick("When to use Virtual:", "only when the router itself must see a separate device and Standalone is not available.");
     ImGui::PopTextWrapPos();
 }
 
@@ -1088,7 +1088,7 @@ void App::DrawNetworkDetails()
     // ------------------------------------------------------------ what to expect (for the ways in use)
     if (ImGui::CollapsingHeader("What to expect", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::PushTextWrapPos(0.0f);
-        int count[4] = {}; // Shared, Static, Isolated, Virtual
+        int count[4] = {}; // Shared, Static, Standalone, Virtual
         for (int s = 0; s < seatCount_; ++s) {
             const NetMode m = seats_[s].netMode == NetMode::Own && !OwnNetworkUsable() ? NetMode::Shared : seats_[s].netMode;
             ++count[m == NetMode::Shared ? 0 : m == NetMode::Static ? 1 : m == NetMode::Own ? 2 : 3];
@@ -1113,14 +1113,14 @@ void App::DrawNetworkDetails()
             head(count[1] ? NetIcon::Static : NetIcon::Virtual, count[1] && count[3] ? "Static and Virtual" : count[1] ? "Static" : "Virtual");
             bullet("localhost (127.0.0.1) in a seat reaches that seat's own servers. Other seats' servers: use their address.");
             bullet("Some UDP games cannot send to localhost from a seat (Windows refuses before Splitseat sees it). "
-                   "If joining your own server through localhost fails, use the seat's address, or Isolated.");
+                   "If joining your own server through localhost fails, use the seat's address, or Standalone.");
             bullet("A seat can join another seat's server on this PC. Over TCP, that server may see this PC's own "
                    "address for it instead of the seat's.");
             bullet("Addresses in other networks are left alone, so ZeroTier, Hamachi or Radmin VPN keep working.");
             bullet("IPv6 connections keep this PC's IPv6 address.");
         }
         if (count[2]) {
-            head(NetIcon::Isolated, "Isolated");
+            head(NetIcon::Standalone, "Standalone");
             bullet("Its own address, localhost and ports: games behave as on a PC of their own, localhost included.");
             bullet("The first time a game hosts, Windows asks to allow it through the firewall: approve it with an "
                    "administrator's login.");

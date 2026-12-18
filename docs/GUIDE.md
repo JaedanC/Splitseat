@@ -58,9 +58,9 @@ seat-screens and keyboards-and-mice switches.
   window, KVM groups), its resolution and refresh rate.
 - **Network**: a picture of the router, this PC (click it to choose which adapter is "this
   PC's", e.g. Wi-Fi rather than ZeroTier) and every seat with the address the network sees it
-  as; a column per seat with **Shared** or **Unique** (Static, Isolated or Virtual), its live
+  as; a column per seat with **Shared** or **Unique** (Static, Standalone or Virtual), its live
   state and the servers it is listening with; a details panel with what to expect, which to
-  choose, the Isolated network settings, the virtual switch, adapters and every listening socket. See [Seat networking](#seat-networking).
+  choose, the Standalone network settings, the virtual switch, adapters and every listening socket. See [Seat networking](#seat-networking).
 - **Apps**: one Steam per seat, and the fix when a Windows service keeps the seats' sound from
   starting (e.g. the NVIDIA App's overlay service), with commands to copy or run.
 - **About**: the version, the GitHub page and the build of every installed part (service,
@@ -134,7 +134,7 @@ choose** has the same comparison as below.
   DHCP/static coexistence (Windows 10 2004 or later). The dialog suggests a
   free-looking address and can ask the network whether a device already uses
   it. Pick one outside the router's DHCP range. Works on Wi-Fi.
-- **Isolated** (preview; switch it on in **Network details > Isolated
+- **Standalone** (preview; switch it on in **Network details > Standalone
   network**): the seat gets a network stack of its own, like a separate PC: its
   own address, its own localhost and its own ports, so a game can also join its
   own server through 127.0.0.1. Needs the Windows feature **Containers**.
@@ -149,10 +149,10 @@ choose** has the same comparison as below.
   host vNIC per seat, so the **Hyper-V role must be enabled** (Windows Pro,
   Enterprise or Education). WSL2/Docker's Virtual Machine Platform is not
   enough. It also needs **wired Ethernet** (bridging over Wi-Fi is
-  experimental). Network details shows the setup commands. Isolated does the
+  experimental). Network details shows the setup commands. Standalone does the
   same and more where it is available.
 
-| | Shared | Static | Isolated | Virtual |
+| | Shared | Static | Standalone | Virtual |
 |---|---|---|---|---|
 | Setup | none | pick an address | Windows "Containers" | Hyper-V and a switch |
 | Seen as a PC of its own | no | yes | yes | yes |
@@ -162,10 +162,10 @@ choose** has the same comparison as below.
 | Works on Wi-Fi | yes | usually | NAT: yes, bridged: maybe | maybe (experimental) |
 | One Steam account in several seats | yes | untested | untested | untested |
 
-Good picks: **Shared** for playing together; **Isolated** (bridged, wired) for
-several seats hosting or Sunshine in each seat, else **Static**; **Isolated**
+Good picks: **Shared** for playing together; **Standalone** (bridged, wired) for
+several seats hosting or Sunshine in each seat, else **Static**; **Standalone**
 for a game that joins its own server through 127.0.0.1 while other seats host
-too; on Wi-Fi, **Static** or Isolated behind NAT.
+too; on Wi-Fi, **Static** or Standalone behind NAT.
 
 The Desktop's address applies to whoever is signed in at the PC. What to expect
 with **Static** and **Virtual**:

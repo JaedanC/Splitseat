@@ -186,7 +186,7 @@ private:
     void DrawNetworkGuide();                       // Network details: which way to choose
     void DrawNetworkDetails();                     // the right panel: switch, adapters, sockets
     void DrawOwnNetworkSettings();                 // Network details: the Own network switch and adapter
-    std::string IsolatedOffReason();               // why Isolated cannot be chosen now (empty when it can)
+    std::string StandaloneOffReason();               // why Standalone cannot be chosen now (empty when it can)
     bool OwnNetworkUsable();                       // switched on and supported (checks once)
     void DrawSoundBlockers();                      // Apps page: services that keep seats' sound from starting
     std::string ServiceMismatch();                 // "" or why the installed service is not this build's
