@@ -154,3 +154,93 @@ src/shared/    protocol, config, probes   src/tools/     driver command-line too
 scripts/       build.py, setup.py, vm.py (test VM), dist/ (what the zip adds)
 third_party/   Dear ImGui (docking branch, submodule)
 ```
+
+## Game notes
+
+### Left 4 Dead 2
+
+![Eight seats on two monitors playing Left 4 Dead 2 Versus, four Survivors against four Infected](docs/images/l4d2.jpg)
+
+- Make sure each PC is using the shared IP. That allows Steam to run the same game twice using the same account
+- Open L4D2 on each PC. Run these commands:
+
+```source
+sv_lan 1
+sv_allow_lobby_connect_only 0
+map c1m1_hotel
+```
+
+What if we want to switch characters?
+
+`sb_takecontrol charcterName`, for example:
+
+```source
+sv_cheats 1
+sb_takecontrol Rochelle
+sv_cheats 0
+```
+
+Change the map as required.
+
+- Dead Center: `c1m1_hotel`
+- Dark Carnival: `c2m1_highway`
+- Swamp Fever: `c3m1_plankcountry`
+- Hard Rain: `c4m1_milltown_a`
+- The Parish: `c5m1_waterfront_sndscape`
+- The Passing: `c6m1_riverbank`
+- The Sacrifice: `c7m1_docks`
+- No Mercy: `c8m1_apartment`
+- Crash Course: `c9m1_alleys`
+- Death Toll: `c10m1_caves`
+- Dead Air: `c11m1_greenhouse`
+- Blood Harvest: `c12m1_hilltop`
+- Cold Stream: `c13m1_alpinecreek`
+- The Last Stand: `c14m1_junkyard`
+- Day Break: `l4d2_daybreak01_hotel`
+- Devil Mountain: map `dm1_suburbs`
+- Diescraper: `l4d2_diescraper1_apartment_361`
+- Urban Flight: `uf1_boulevard`
+- WDG2Ravenholm: `l4d2_ravenholmwar_1`
+- Yama: `l4d_yama_1`
+
+On the extra seats, connect via IP Address to the server.
+
+---
+
+Alternatively, use SmartSteamEmulator. Note you must be in Shared IP Mode as connect 127.0.0.1 UDP is what L4D2 defaults to to connect to yourself.
+
+Add L4D2.exe and use appid `2481`. The Shift + Tab menu in-game will then show LAN clients as if they were friends in Steam.
+
+### Sunshine
+
+- Make sure each seat has it's own IP Address
+- Start a Sunshine instance (not service) on the seat you want to connect to. Add the IP address to Moonlight directly.
+- If you want to connect more than one instance, you need to update the IP Address that Moonlight uses.
+- If you want Moonlight to remember more than 1 IP Address, then each Sunshine instance needs a unique `sunshine_name = Desktop` in your sunshine instance `Sunshine/config/sunshine.conf`.
+- If you want this seat to effectively be virtual, you can always hide the monitor in Splitseat, or set the resolution to a fixed (`e.g`) 1920 x 1080, and then scale it down to a little box and leave in the corner of your screen. In this way, you can create a grid of players who are all connected via sunshine.
+
+### Noita
+
+Noita Entangled Worlds just works. One player starts a server, the other player joins via IP. Same Steam account works.
+
+### ETQW, Quake 3 Arena
+
+One player hosts, the other player joins. Very simple.
+
+## King Arthur's Gold
+
+This comes with a dedicated server these days. One player runs `dedicatedserver.bat`. and the other player just connects using the IP of the server. This can be in shared IP mode too.
+
+## Portal 2
+
+Used shared IP Address so that Steam can be open with the same account.
+
+- Host: Open the console and run `sv_lan 1`
+- Client: Run connect <host_ip> (use the host's LAN IPv4 address, virtual VPN IP, or public IP if port-forwarded).
+- Host: Load the co-op map with map `mp_coop_start` (or another `mp_coop_*` map, such as `mp_coop_lobby_2`). Note: Entering `map mp_coop_start` shortly after `connect <ip>` helps avoid a timeout drop.
+
+## Terraria
+
+Used shared IP Address so that Steam can be open with the same account.
+
+One person hosts (without Steam networking), the other player joins via IP.
