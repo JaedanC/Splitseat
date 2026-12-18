@@ -44,7 +44,7 @@ sessions, each signed in to its own Windows account.*
 
 ![The Room page: a column per seat with its devices, account, sound, network and CPU cores](docs/images/room.png)
 
-![The Network page: router, this PC and each seat's address, with Shared / Own address / Own adapter per seat](docs/images/network.png)
+![The Network page: router, this PC and each seat's address, with Shared or Unique (Static, Isolated, Virtual) per seat](docs/images/network.png)
 
 ## Requirements
 

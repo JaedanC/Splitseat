@@ -327,8 +327,14 @@ void App::RememberDevice(const std::string& instanceId)
     if (idx < 0) return; // offline: keep whatever we already know
     const DeviceNode& n = tree_.nodes[idx];
     DeviceRecord& r = records_[instanceId];
-    r.name = DisplayName(idx);
-    r.kind = functions_.count(idx) ? FunctionsText(idx) : DeviceKindName(n.kind);
+    // Trimmed as the config file reads them back (some devices pad their names with spaces), or a
+    // config would show unsaved changes right after loading.
+    auto trim = [](std::string t) {
+        const size_t b = t.find_first_not_of(" \t"), e = t.find_last_not_of(" \t");
+        return b == std::string::npos ? std::string() : t.substr(b, e - b + 1);
+    };
+    r.name = trim(DisplayName(idx));
+    r.kind = trim(functions_.count(idx) ? FunctionsText(idx) : DeviceKindName(n.kind));
     r.location = n.locationPath;
     r.hardwareKey = n.hardwareKey;
     r.hasSerial = n.hasSerial;

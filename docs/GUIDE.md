@@ -58,9 +58,9 @@ seat-screens and keyboards-and-mice switches.
   window, KVM groups), its resolution and refresh rate.
 - **Network**: a picture of the router, this PC (click it to choose which adapter is "this
   PC's", e.g. Wi-Fi rather than ZeroTier) and every seat with the address the network sees it
-  as; a column per seat with **Shared / Own address / Own adapter**, its live state and the
-  servers it is listening with; a details panel with the virtual switch, adapters and every
-  listening socket. See [Seat networking](#seat-networking).
+  as; a column per seat with **Shared** or **Unique** (Static, Isolated or Virtual), its live
+  state and the servers it is listening with; a details panel with what to expect, which to
+  choose, the Isolated network settings, the virtual switch, adapters and every listening socket. See [Seat networking](#seat-networking).
 - **Apps**: one Steam per seat, and the fix when a Windows service keeps the seats' sound from
   starting (e.g. the NVIDIA App's overlay service), with commands to copy or run.
 - **About**: the version, the GitHub page and the build of every installed part (service,
@@ -115,31 +115,60 @@ coloured chip for each extra seat.
 
 ### Seat networking
 
-A seat can have an IP address of its own on your network, so games and the
-router see it as a PC of its own, and servers in two seats can use the same
-port. It works like ForceBindIP, but nothing is injected into games: the
-`MultiseatNet` driver (a Windows Filtering Platform callout) moves the sockets
-of the seat's Windows account onto its address while Splitseat is on. Choose it
-on the seat card or the **Network** page:
+Each seat is either **Shared** (this PC's address, as without Splitseat) or
+**Unique** (an address of its own: games and the router see it as a PC of its
+own, and two seats can host on the same port). Unique comes in three kinds.
+Choose on the seat card or the **Network** page; **Network details > Which to
+choose** has the same comparison as below.
 
-- **Shared: this PC's address**: as without Splitseat. Servers on the same port
-  clash between seats.
-- **Own address on this PC**: an address the PC has, or **New address...**: an
-  address of your choice on one of its adapters. Splitseat adds it while it is
-  on and removes it when it is off, as a "skip as source" address, so the PC's
-  own traffic keeps its usual address. On a DHCP adapter it first switches on
-  Windows' DHCP/static coexistence (Windows 10 2004 or later). The dialog
-  suggests a free-looking address and can ask the network whether a device
-  already uses it. Pick one outside the router's DHCP range.
-- **Own virtual adapter**: the seat gets a virtual NIC with its own MAC, so the
-  router gives it its own lease. This needs a Hyper-V external virtual switch
-  with a host vNIC per seat, so the **Hyper-V role must be enabled** (Windows
-  Pro, Enterprise or Education). WSL2/Docker's Virtual Machine Platform is not
-  enough. It also needs **wired Ethernet**: a Wi-Fi client can only use its own
-  MAC, so most routers won't hand out separate leases over Wi-Fi. The Network
-  page shows the setup commands.
+- **Shared**: this PC's address and localhost (127.0.0.1), shared by every
+  Shared seat. Right for most games, and for one Steam account in several
+  seats. Two Shared seats cannot host on the same port.
+- **Static**: an address the PC has, or **New address...**: an address of your
+  choice on one of its adapters. It works like ForceBindIP, but nothing is
+  injected into games: the `MultiseatNet` driver (a Windows Filtering Platform
+  callout) moves the sockets of the seat's Windows account onto the address
+  while Splitseat is on. Splitseat adds the address while it is on and removes
+  it when it is off, as a "skip as source" address, so the PC's own traffic
+  keeps its usual address. On a DHCP adapter it first switches on Windows'
+  DHCP/static coexistence (Windows 10 2004 or later). The dialog suggests a
+  free-looking address and can ask the network whether a device already uses
+  it. Pick one outside the router's DHCP range. Works on Wi-Fi.
+- **Isolated** (preview; switch it on in **Network details > Isolated
+  network**): the seat gets a network stack of its own, like a separate PC: its
+  own address, its own localhost and its own ports, so a game can also join its
+  own server through 127.0.0.1. Needs the Windows feature **Containers**.
+  Seats are either **bridged onto the LAN** (an address from the router; other
+  PCs can join their servers; wired Ethernet, Wi-Fi experimental) or **behind
+  this PC (NAT)** (172.31.250.x; works on any connection, but other PCs cannot
+  reach the seats' servers). The first time a game hosts, Windows asks to allow
+  it through the firewall: approve it with an administrator's login. Not for
+  the Desktop.
+- **Virtual**: the seat gets a virtual NIC with its own MAC, so the router
+  gives it its own lease. This needs a Hyper-V external virtual switch with a
+  host vNIC per seat, so the **Hyper-V role must be enabled** (Windows Pro,
+  Enterprise or Education). WSL2/Docker's Virtual Machine Platform is not
+  enough. It also needs **wired Ethernet** (bridging over Wi-Fi is
+  experimental). Network details shows the setup commands. Isolated does the
+  same and more where it is available.
 
-The Desktop's address applies to whoever is signed in at the PC. What to expect:
+| | Shared | Static | Isolated | Virtual |
+|---|---|---|---|---|
+| Setup | none | pick an address | Windows "Containers" | Hyper-V and a switch |
+| Seen as a PC of its own | no | yes | yes | yes |
+| Two seats host on one port | no | yes | yes | yes |
+| Other PCs join its server | one seat per port | yes | bridged: yes, NAT: no | yes |
+| Join own server via 127.0.0.1 | yes | TCP yes, some UDP no | yes | TCP yes, some UDP no |
+| Works on Wi-Fi | yes | usually | NAT: yes, bridged: maybe | maybe (experimental) |
+| One Steam account in several seats | yes | untested | untested | untested |
+
+Good picks: **Shared** for playing together; **Isolated** (bridged, wired) for
+several seats hosting or Sunshine in each seat, else **Static**; **Isolated**
+for a game that joins its own server through 127.0.0.1 while other seats host
+too; on Wi-Fi, **Static** or Isolated behind NAT.
+
+The Desktop's address applies to whoever is signed in at the PC. What to expect
+with **Static** and **Virtual**:
 
 - `localhost` in a seat reaches that seat's own servers: the driver remembers
   the ports it moved a seat's servers onto and sends the seat's connections to

@@ -179,10 +179,14 @@ private:
     ImVec4 NetColor(int s) const;                  // green: on its own address now; amber waiting; red error
     const NetAdapter* MainAdapter() const;         // the adapter with the router
     std::string SeatAddressText(int s) const;      // the address a seat is seen with
-    float DrawNetworkPicture(float width);         // router - this PC - the seats
+    float DrawNetworkPicture(float width, int perRow, float colW, float gap); // router - this PC - the seats
     void DrawNetSeatColumn(int s, float width);
+    float NetColumnMinWidth() const;               // a seat column with its choices on one row each
+    void ChooseUnique(int s);                      // Unique: the seat's last way, else the best available
+    void DrawNetworkGuide();                       // Network details: which way to choose
     void DrawNetworkDetails();                     // the right panel: switch, adapters, sockets
     void DrawOwnNetworkSettings();                 // Network details: the Own network switch and adapter
+    std::string IsolatedOffReason();               // why Isolated cannot be chosen now (empty when it can)
     bool OwnNetworkUsable();                       // switched on and supported (checks once)
     void DrawSoundBlockers();                      // Apps page: services that keep seats' sound from starting
     std::string ServiceMismatch();                 // "" or why the installed service is not this build's
@@ -192,6 +196,7 @@ private:
     void DrawNewAddressPopup();
     void SuggestAddress();               // a free-looking address on newAddrAdapter_'s network
     double nextNetRefresh_ = 0;
+    std::array<NetMode, multiseat::kMaxSeats> lastUnique_{}; // each seat's last Unique way (Shared = none yet; not saved)
     int newAddrSeat_ = -1;               // seat the "New address" popup is for
     bool openNewAddr_ = false;
     std::string newAddrAdapter_;
