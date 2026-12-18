@@ -67,6 +67,7 @@ public:
 private:
     static bool CheckOwnNetworkSupportCached();
     void Worker();
+    void ShellGuard();
     void Reconcile();
     void RepairCompartments();
     void Watch(int seat, SeatSlot& slot);
@@ -86,6 +87,7 @@ private:
     std::mutex mu_;
     std::condition_variable cv_;
     std::thread worker_;
+    std::thread shell_;          // ShellGuard
     bool quit_ = false;
     bool dirty_ = false;
     bool stopping_ = false;       // Stop waits for the worker to take everything down

@@ -6,6 +6,7 @@
 #include <netioapi.h>
 #include <objbase.h>
 #include <wtsapi32.h>
+#include <tlhelp32.h>
 
 #include "seat_compartment.h"
 
@@ -240,6 +241,9 @@ struct SeatCompartment::SeatSlot {
     bool ready = false;           // compartment and adapter in place (sessions may join)
     bool nat = false;             // on Splitseat's NAT: HNS gives the address (NatAddressLoop), not our DHCP
     HANDLE watch = nullptr;       // NotifyIpInterfaceChange in the seat's compartment (own_network_watch=notify; worker)
+    HANDLE shellJob = nullptr;    // the seat's shell processes, kept on compartment 1 (ShellGuard; under SeatCompartment::mu_)
+    std::set<DWORD> shellPids;    // already in shellJob (ShellGuard)
+    bool shellLogged = false;
     std::array<uint8_t, 6> mac{};
     std::string hostName;
     std::thread dhcp;
@@ -735,6 +739,7 @@ SeatCompartment::SeatCompartment()
     pcName_ = ComputerName();
     session_.fill(-1);
     worker_ = std::thread(&SeatCompartment::Worker, this);
+    shell_ = std::thread(&SeatCompartment::ShellGuard, this);
 }
 
 SeatCompartment::~SeatCompartment()
@@ -746,6 +751,97 @@ SeatCompartment::~SeatCompartment()
     }
     cv_.notify_all();
     if (worker_.joinable()) worker_.join();
+    if (shell_.joinable()) shell_.join();
+}
+
+// ---------------------------------------------------------------- the seats' shell on compartment 1
+// Root cause (user's PC, crash dump + symbols, 2026-12-18): Explorer's network UX
+// (NetworkUXBroker -> WlanMediaManager) builds a WlanInterface for each Wi-Fi adapter the Wi-Fi
+// service reports (it reports the PC's, whatever the compartment). Its constructor first calls
+// ConvertInterfaceGuidToLuid, which only finds interfaces of the calling thread's compartment:
+// in a seat's compartment it fails (87), the constructor returns early with its WlanClient null,
+// and WlanClient::QueryCurrentConnection then crashes on it (Explorer restarts, crashes again...;
+// RuntimeBroker too). So on a PC with Wi-Fi every Own network seat looped.
+// A job's compartment applies at once to the threads of a process put in it, and with silent
+// breakaway what the process starts does not inherit it (VM: a running process in a seat moved to
+// compartment 1, its child landed in the seat's compartment again). So the shell processes that
+// load the Wi-Fi UX go into a job on compartment 1; the programs they start (Steam, games) still
+// run on the seat's own network.
+namespace {
+const wchar_t* const kShellProcesses[] = { L"explorer.exe", L"runtimebroker.exe", L"shellexperiencehost.exe", L"shellhost.exe",
+                                           L"systemsettings.exe" };
+bool IsShellProcess(const wchar_t* exe)
+{
+    for (const wchar_t* n : kShellProcesses)
+        if (!_wcsicmp(exe, n)) return true;
+    return false;
+}
+}
+
+void SeatCompartment::ShellGuard()
+{
+    // RuntimeBroker's security descriptor does not let even SYSTEM open it for a job (VM: access
+    // denied); SeDebugPrivilege (LocalSystem has it, disabled) does. Enabled for this process.
+    {
+        HANDLE token = nullptr;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+            TOKEN_PRIVILEGES tp = {};
+            tp.PrivilegeCount = 1;
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            if (LookupPrivilegeValueW(nullptr, SE_DEBUG_NAME, &tp.Privileges[0].Luid))
+                AdjustTokenPrivileges(token, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+            CloseHandle(token);
+        }
+    }
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lock(mu_);
+            if (cv_.wait_for(lock, std::chrono::milliseconds(200), [this] { return quit_; })) return;
+            bool any = false;
+            for (auto& s : seats_) any |= s && s->ready && !s->sessions.empty();
+            if (!any) continue;
+        }
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) continue;
+        PROCESSENTRY32W pe = { sizeof(pe) };
+        std::vector<std::pair<DWORD, std::wstring>> shells;
+        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
+            if (IsShellProcess(pe.szExeFile)) shells.emplace_back(pe.th32ProcessID, pe.szExeFile);
+        CloseHandle(snap);
+
+        std::lock_guard<std::mutex> lock(mu_);
+        for (int s = 1; s < kMaxSeats; ++s) {
+            SeatSlot* slot = seats_[s].get();
+            if (!slot || !slot->ready || slot->sessions.empty()) continue;
+            std::set<DWORD> alive;
+            for (auto& [pid, exe] : shells) {
+                DWORD session = 0;
+                if (!ProcessIdToSessionId(pid, &session) || !slot->sessions.count(session) || GetSessionCompartmentId(session) != slot->compartment) continue;
+                alive.insert(pid);
+                if (slot->shellPids.count(pid)) continue;
+                if (!slot->shellJob) {
+                    slot->shellJob = CreateJobObjectW(nullptr, nullptr);
+                    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = {};
+                    li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK; // what the shell starts: the seat's network
+                    SetInformationJobObject(slot->shellJob, JobObjectExtendedLimitInformation, &li, sizeof(li));
+                    if (DWORD r = SetJobCompartmentId(slot->shellJob, DefaultCompartment()))
+                        Log("Own network: %s: SetJobCompartmentId = %lu", SeatLabel(s).c_str(), r);
+                }
+                HANDLE p = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, pid);
+                const bool ok = p && AssignProcessToJobObject(slot->shellJob, p);
+                const DWORD e = ok ? 0 : GetLastError();
+                if (p) CloseHandle(p);
+                slot->shellPids.insert(pid); // also when it failed: not retried every 200 ms
+                if (!ok) Log("Own network: %s: could not keep %ls (pid %lu) on the PC's network (%lu)", SeatLabel(s).c_str(), exe.c_str(), pid, e);
+                else if (!slot->shellLogged) {
+                    Log("Own network: %s: its shell (%ls...) runs on the PC's network, what it starts on the seat's "
+                        "(Windows' Wi-Fi status crashes in a seat's compartment)", SeatLabel(s).c_str(), exe.c_str());
+                    slot->shellLogged = true;
+                }
+            }
+            for (auto it = slot->shellPids.begin(); it != slot->shellPids.end();) it = alive.count(*it) ? std::next(it) : slot->shellPids.erase(it);
+        }
+    }
 }
 
 void SeatCompartment::Apply(const Config& cfg, DriverReport& rep)
@@ -1419,6 +1515,11 @@ void SeatCompartment::TearDownSeat(int seat, SeatSlot& slot)
 {
     const Hcn& h = Api();
     Unwatch(slot); // before the compartment goes: its deletion is not Windows' doing then
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (slot.shellJob) { CloseHandle(slot.shellJob); slot.shellJob = nullptr; } // its processes keep compartment 1; the session goes back to it too
+        slot.shellPids.clear();
+    }
     if (slot.dhcp.joinable()) {
         slot.stop = true;
         SetEvent(slot.wake);
