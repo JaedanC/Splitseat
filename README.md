@@ -1,7 +1,7 @@
 ﻿# Splitseat
 
-**One Windows PC, several players.** Splitseat turns a single PC into up to eight seats: the
-normal desktop plus up to seven more, each a real Windows session with its own screen, keyboard
+**One Windows PC, several players.** Splitseat turns a single PC into up to 33 seats: the
+normal desktop plus up to 32 more, each a real Windows session with its own screen, keyboard
 and mouse or controller, sound, and even its own network address. Made for LAN parties and
 couch co-op with games that were never meant to share a PC.
 
