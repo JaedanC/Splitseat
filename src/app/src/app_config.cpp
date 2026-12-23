@@ -76,6 +76,7 @@ void App::RegisterSettingsHandler()
         else if (strncmp(line, "Page=", 5) == 0) app->page_ = std::clamp(atoi(line + 5), 0, (int)kPageCount - 1);
         else if (strncmp(line, "KeepAbove=", 10) == 0) app->keepAbove_ = atoi(line + 10) != 0;
         else if (strncmp(line, "LoadReport=", 11) == 0) app->showLoadReport_ = atoi(line + 11) != 0;
+        else if (strncmp(line, "FrameLimit=", 11) == 0) app->frameLimit_ = std::clamp(atoi(line + 11), 0, 1000);
         else if (strncmp(line, "MainAdapter=", 12) == 0) app->mainAdapterPref_ = line + 12;
     };
     h.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* handler, ImGuiTextBuffer* buf) {
@@ -84,6 +85,7 @@ void App::RegisterSettingsHandler()
         buf->appendf("AutoLoad=%d\n", app->autoLoad_ ? 1 : 0);
         buf->appendf("KeepAbove=%d\n", app->keepAbove_ ? 1 : 0);
         buf->appendf("LoadReport=%d\n", app->showLoadReport_ ? 1 : 0);
+        buf->appendf("FrameLimit=%d\n", app->frameLimit_);
         buf->appendf("MainAdapter=%s\n", app->mainAdapterPref_.c_str());
         buf->appendf("LastConfig=%s\n\n", app->configPath_.c_str());
     };

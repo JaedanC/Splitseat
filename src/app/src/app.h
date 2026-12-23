@@ -220,6 +220,7 @@ private:
     bool steamPerSeat_ = true;
     int audioLatencyMs_ = 250;            // seat sound delay (config audio_latency_ms)
     bool signInTogether_ = true;          // config sign_in_together
+    int frameLimit_ = 60;                 // ini FrameLimit: frames a second at most, 0 = match the monitor (vsync)
     bool showLoadReport_ = true;          // ini LoadReport: the "Configuration" popup after loading
     std::string mainAdapterPref_;         // ini MainAdapter: the Network page's "This PC" adapter ("" = automatic)
     bool keepSignedIn_ = false;           // config keep_signed_in
@@ -382,6 +383,8 @@ private:
     void StopTestSources();
     // ---- Multiseat on/off (app_displays.cpp)
 public:
+    // The most frames a second this window draws (ini FrameLimit); 0 = one per monitor refresh (vsync).
+    int FrameLimit() const { return frameLimit_; }
     bool ConfirmExit();                     // closing while on: turn everything off (false = cancelled)
 private:
     void DrawPowerSwitch();                 // in the menu bar

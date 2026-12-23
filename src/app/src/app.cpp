@@ -154,6 +154,19 @@ void App::DrawMenuBar()
                               "seat's sound stays this close to live. Windows sends a seat's sound in blocks of about 186 ms,\n"
                               "so below about 200 ms it turns choppy. Lower = less lag (games), higher = smoother.");
         if (ImGui::MenuItem("Show missing devices when loading a config", nullptr, &showLoadReport_)) ImGui::MarkIniSettingsDirty();
+        if (ImGui::BeginMenu("Frame rate")) {
+            static const int kRates[] = { 30, 60, 120, 0 };
+            for (int r : kRates) {
+                char label[48];
+                if (r) snprintf(label, sizeof(label), "At most %d a second", r);
+                else snprintf(label, sizeof(label), "Match the monitor (vsync)");
+                if (ImGui::MenuItem(label, nullptr, frameLimit_ == r)) { frameLimit_ = r; ImGui::MarkIniSettingsDirty(); }
+            }
+            ImGui::EndMenu();
+        }
+        ImGui::SetItemTooltip("How often this window redraws. Lower saves GPU and battery; matching the monitor is smoothest\n"
+                              "(240 frames a second on a 240 Hz monitor). Seat screens are not affected: the compositor\n"
+                              "draws those.");
         ImGui::SetItemTooltip("After opening a config: which assigned devices are not plugged in (and any re-matched by port).");
         ImGui::Separator();
         ImGui::MenuItem("Sign seats in together", nullptr, &signInTogether_);

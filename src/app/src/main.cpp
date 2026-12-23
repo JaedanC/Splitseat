@@ -160,15 +160,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             if (msg.message == WM_QUIT) done = true;
         }
     };
-    // At most 60 frames a second, whatever the monitor's refresh rate (vsync alone would draw
-    // 240 on a 240 Hz monitor): saves GPU and battery. Messages (raw input, hotkeys) are still
-    // handled while waiting for the next frame.
+    // At most Options > Frame rate frames a second (60 by default; vsync alone would draw 240 on
+    // a 240 Hz monitor): saves GPU and battery. "Match the monitor" (0) leaves the pacing to
+    // vsync. Messages (raw input, hotkeys) are still handled while waiting for the next frame.
     HANDLE frameTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!frameTimer) frameTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
     LARGE_INTEGER qpf, nextFrame;
     QueryPerformanceFrequency(&qpf);
     QueryPerformanceCounter(&nextFrame);
-    const LONGLONG framePeriod = qpf.QuadPart / 60;
     while (!done) {
         pump();
         if (done) break;
@@ -203,9 +202,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         }
         g_occluded = g_swapChain->Present(1, 0) == DXGI_STATUS_OCCLUDED;
 
-        nextFrame.QuadPart += framePeriod;
+        const int limit = g_app.FrameLimit();
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
+        if (limit <= 0) { nextFrame = now; continue; } // vsync paces
+        nextFrame.QuadPart += qpf.QuadPart / limit;
         if (now.QuadPart >= nextFrame.QuadPart) {
             nextFrame = now; // behind (a slow frame): start counting again from here
         } else if (frameTimer) {
