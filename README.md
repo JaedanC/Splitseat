@@ -32,8 +32,9 @@ sessions, each signed in to its own Windows account.*
   a Windows Filtering Platform driver moves the seat's connections. `localhost` keeps working
   inside each seat.
 - **Controllers stay put.** A gamepad given to a seat is invisible to every other seat, and one
-  given to nobody belongs to the Desktop. Drag it to another seat and it moves at once, with
-  games running: no replugging.
+  given to nobody belongs to the Desktop. After dragging it to another seat, turn the controller
+  off and on (or replug it): programs that already had it open keep it until it reconnects.
+  The **Splitseat Controller Test** tool (Start menu) shows what each seat sees.
 - **One Steam per seat.** Each seat can run its own Steam, signed in to its own account.
 - **KVM shortcuts.** Ctrl+Alt+PageDown sends every keyboard and mouse to the next seat, and
   Ctrl+Alt+PageUp hides the seat screens and gives you back the Desktop. Both work on any

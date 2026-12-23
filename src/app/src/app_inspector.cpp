@@ -341,6 +341,13 @@ void App::DrawLiveView(int idx)
         } else {
             noInputNote("Press a button on it");
         }
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(kWarn, "Just gave it to another seat?");
+        ImGui::SameLine();
+        ImGui::TextColored(kDim, "Turn the controller off and on again (or unplug it and plug it back in). Programs that "
+                                 "already had it open, such as Steam or a browser, keep it until it reconnects, and the "
+                                 "new seat gets it after that.");
+        ImGui::PopTextWrapPos();
     }
 
     // Sound: each output's and microphone's level.

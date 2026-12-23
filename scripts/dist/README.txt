@@ -1,7 +1,7 @@
 SPLITSEAT - several people playing on one PC
 =============================================
 
-Splitseat turns one Windows PC into up to 8 "seats". Each friend gets their own Windows session
+Splitseat turns one Windows PC into up to 32 "seats". Each friend gets their own Windows session
 with their own screen (a monitor, or half of one), their own keyboard and mouse or controller,
 and their own sound, all running at once on the same PC. The person at the PC keeps the normal
 desktop (the "Desktop").
@@ -71,7 +71,7 @@ anyway" also works). Unzip it somewhere permanent-ish (e.g. Documents\Multiseat)
 
 SETTING UP SEATS (in the Splitseat app)
 ---------------------------------------
- - Seats menu > "Seats besides the Desktop": how many extra players (1-3).
+ - "Seats" in the top bar: how many extra players (up to 32).
  - On each seat's card: Account > "New account..." (makes a Windows account for that seat),
    then "Set password...". Splitseat signs the seat in by itself with it.
  - Displays window: place each seat's screen. Right-click a monitor for "full screen" or split
@@ -83,7 +83,7 @@ SETTING UP SEATS (in the Splitseat app)
    (default 250 ms; below ~200 ms it gets choppy).
  - Switch  Splitseat: ON  (top bar). The seats sign in and their screens appear.
 
-Example, two players on one monitor: Seats besides the Desktop = 2; right-click the monitor >
+Example, two players on one monitor: Seats = 2; right-click the monitor >
 Split: top and bottom; give each seat its own keyboard and mouse (or controller); switch on.
 
 
@@ -113,7 +113,11 @@ GOOD TO KNOW
    sound. Hover it to see which one. Seen so far: the NVIDIA App's performance overlay service
    (FvSvc). End it in an administrator PowerShell, then turn Splitseat off and on:
        Stop-Process -Id ((((sc.exe queryex FvSvc) | Select-String 'PID') -split ':')[1].Trim()) -Force
- - Controllers: assign them to a seat like a keyboard.
+ - Controllers: assign them to a seat like a keyboard, then turn the controller off and on
+   (or unplug it and plug it back in). Programs that already had it open (Steam, a browser,
+   Game Bar) keep it until it reconnects. A controller nobody is given works on the Desktop only.
+   "Splitseat Controller Test" in the Start menu shows which controllers a seat sees: run it
+   inside that seat.
  - Logs (useful if something goes wrong): C:\ProgramData\Multiseat\
 
 

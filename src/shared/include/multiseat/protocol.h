@@ -17,7 +17,7 @@ inline constexpr int kMaxSeats = 33; // the Desktop + Seats 1-32 (driver tables 
 inline constexpr int kFocusAssigned = 0, kFocusAllDesktop = 0xFE, kFocusNext = 0xFF;
 inline constexpr wchar_t kServicePipeName[] = LR"(\\.\pipe\multiseat.service)";
 inline constexpr uint32_t kProtocolVersion = 1;
-inline constexpr char kBuildVersion[] = "0.1.0";
+inline constexpr char kBuildVersion[] = "0.2.0";
 inline constexpr wchar_t kServiceName[] = L"MultiseatService";
 
 // How a physical device feeds seats (design notes: "Sharing modes").
