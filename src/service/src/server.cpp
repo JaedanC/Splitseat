@@ -14,6 +14,9 @@
 #include <sddl.h>
 #include <multiseat/driver_report.h>
 #include <multiseat/strings.h>
+#include <multiseat/xusb.h>
+
+#include <map>
 #include <thread>
 #include <wtsapi32.h>
 
@@ -278,6 +281,8 @@ bool Server::Start(std::string& err)
     ResetEvent(stop_);
     ++threads_;
     std::thread(&Server::AcceptLoop, this, first).detach();
+    ++threads_;
+    std::thread(&Server::PadActivityLoop, this).detach();
     Log("Listening on \\\\.\\pipe\\multiseat.service (%s mode)", consoleMode_ ? "console" : "service");
     return true;
 }
@@ -292,6 +297,45 @@ void Server::Stop()
     }
     // Client and accept threads exit on the stop event; wait for them briefly.
     for (int i = 0; i < 100 && threads_ > 0; ++i) Sleep(20);
+}
+
+// Every ~100 ms while a frontend is connected: each XInput controller's state (the access filter
+// lets the service read every seat's), and the ones in use go to the frontends. A frontend can
+// read only its own session's controllers; this lights up the rest. Nothing is kept open, so a
+// controller's restart is never held up by it.
+void Server::PadActivityLoop()
+{
+    std::vector<multiseat::xusb::Device> devices;
+    std::map<std::wstring, multiseat::xusb::State> last;
+    ULONGLONG nextList = 0;
+    for (;;) {
+        bool frontend = false;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            for (auto& c : clients_) frontend |= c->role == ClientRole::Frontend;
+        }
+        if (WaitForSingleObject(stop_, frontend ? 100 : 1000) == WAIT_OBJECT_0) break;
+        if (!frontend) { last.clear(); continue; }
+        const ULONGLONG now = GetTickCount64();
+        if (now >= nextList) {
+            nextList = now + 2000;
+            devices = multiseat::xusb::Enumerate();
+        }
+        std::vector<std::string> active;
+        for (const auto& d : devices) {
+            multiseat::xusb::State st;
+            if (!multiseat::xusb::ReadStateOnce(d.path, st)) { last.erase(d.path); continue; }
+            auto it = last.find(d.path);
+            if (multiseat::xusb::InUse(st, it != last.end() ? &it->second : nullptr)) active.push_back(d.instanceId);
+            last[d.path] = st;
+        }
+        if (active.empty()) continue;
+        Writer w(MsgType::PadActivity);
+        w.u32((uint32_t)active.size());
+        for (const auto& id : active) w.str(id);
+        BroadcastToFrontends(w.data());
+    }
+    --threads_;
 }
 
 void Server::AcceptLoop(HANDLE instance)

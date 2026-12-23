@@ -40,17 +40,11 @@ bool ReadXusbPad(const std::set<std::string>& ids, const std::string& containerI
 {
     namespace xusb = multiseat::xusb;
     static std::vector<xusb::Device> devices;
-    static std::map<std::wstring, HANDLE> handles;
     static double nextList = 0;
     const double now = ImGui::GetTime();
     if (now >= nextList) { // controllers come and go: list them again every 2 s
         nextList = now + 2.0;
         devices = xusb::Enumerate();
-        for (auto it = handles.begin(); it != handles.end();) {
-            const bool present = std::any_of(devices.begin(), devices.end(), [&](const xusb::Device& d) { return d.path == it->first; });
-            if (!present) { CloseHandle(it->second); it = handles.erase(it); }
-            else ++it;
-        }
     }
     const xusb::Device* pick = nullptr;
     for (const xusb::Device& d : devices)
@@ -63,14 +57,9 @@ bool ReadXusbPad(const std::set<std::string>& ids, const std::string& containerI
         if (n != 1) pick = nullptr;
     }
     if (!pick) return false;
-    auto it = handles.find(pick->path);
-    if (it == handles.end()) {
-        const HANDLE h = xusb::Open(pick->path); // denied: another seat's (tried again next frame)
-        if (h == INVALID_HANDLE_VALUE) return false;
-        it = handles.emplace(pick->path, h).first;
-    }
+    // Opened and closed again each time: a handle kept open can hold up the controller's restart.
     xusb::State st;
-    if (!xusb::ReadState(it->second, st)) { CloseHandle(it->second); handles.erase(it); return false; }
+    if (!xusb::ReadStateOnce(pick->path, st)) return false; // denied: another seat's
     auto axis = [](SHORT v) { return std::max(-1.0f, v / 32767.0f); };
     out = Pad{};
     out.buttons = st.buttons;
@@ -343,7 +332,6 @@ void App::DrawLiveView(int idx)
         }
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(kWarn, "Just gave it to another seat?");
-        ImGui::SameLine();
         ImGui::TextColored(kDim, "Turn the controller off and on again (or unplug it and plug it back in). Programs that "
                                  "already had it open, such as Steam or a browser, keep it until it reconnects, and the "
                                  "new seat gets it after that.");

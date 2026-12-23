@@ -13,6 +13,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 struct AgentInfo {
@@ -56,6 +57,8 @@ public:
     multiseat::DriverReport driverReport; // what the service pushed to the drivers, with live counters
     double driverReportAt = 0;
     double agentsReceivedAt = 0;
+    // Game controllers the service saw in use (PadActivity): instance ID -> when (ImGui time).
+    std::unordered_map<std::string, double> padActiveAt;
     int active = -1;             // Multiseat on (1) / off (0) as the service reports it; -1 = unknown
     int focus = 0;               // where the keyboards and mice go (multiseat::kFocusAssigned, a seat, kFocusAllDesktop)
     bool viewsHidden = false;    // seat screens hidden: everything types into the Desktop

@@ -34,6 +34,7 @@ private:
     using ClientPtr = std::shared_ptr<Client>;
 
     void AcceptLoop(HANDLE firstInstance);
+    void PadActivityLoop(); // which game controllers are in use, for the frontends' "in use" lights
     void ClientLoop(ClientPtr c);
     bool Handle(const ClientPtr& c, const std::string& msg); // false = drop the client
     void SendTo(const ClientPtr& c, const std::string& msg);

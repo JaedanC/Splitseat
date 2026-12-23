@@ -78,4 +78,23 @@ bool ReadState(HANDLE h, State& out)
     return true;
 }
 
+bool ReadStateOnce(const std::wstring& path, State& out)
+{
+    const HANDLE h = Open(path);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const bool ok = ReadState(h, out);
+    CloseHandle(h);
+    return ok;
+}
+
+bool InUse(const State& s, const State* b)
+{
+    auto pushed = [](SHORT v) { return v > 9000 || v < -9000; };
+    if (s.buttons || s.leftTrigger > 30 || s.rightTrigger > 30 || pushed(s.lx) || pushed(s.ly) || pushed(s.rx) || pushed(s.ry)) return true;
+    if (!b) return false;
+    auto moved = [](int a, int c, int by) { return a - c > by || c - a > by; };
+    return s.buttons != b->buttons || moved(s.leftTrigger, b->leftTrigger, 12) || moved(s.rightTrigger, b->rightTrigger, 12) ||
+           moved(s.lx, b->lx, 3000) || moved(s.ly, b->ly, 3000) || moved(s.rx, b->rx, 3000) || moved(s.ry, b->ry, 3000);
+}
+
 } // namespace multiseat::xusb

@@ -128,6 +128,14 @@ void ServiceClient::Apply(const std::string& msg, double now)
         }
         break;
     }
+    case MsgType::PadActivity: {
+        const uint32_t n = r.count(256);
+        for (uint32_t i = 0; i < n && r.good(); ++i) {
+            std::string id = r.str();
+            if (r.good()) padActiveAt[std::move(id)] = now;
+        }
+        break;
+    }
     case MsgType::ActiveState: {
         const uint8_t on = r.u8();
         if (r.good()) { active = on ? 1 : 0; if (!on) { viewsHidden = false; focus = 0; } }

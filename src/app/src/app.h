@@ -8,6 +8,7 @@
 #include <multiseat/protocol.h>
 
 #include <multiseat/vinput_client.h>
+#include <multiseat/xusb.h>
 
 #include <imgui.h>
 #include <array>
@@ -127,6 +128,9 @@ private:
     std::unordered_map<std::string, uint32_t> packetsSeen_; // filtered stack -> its packet count (driver report)
     std::set<int> activeNodes_;                          // nodes in use now, and their ancestors
     double nextLevelWatch_ = 0, nextLevelSample_ = 0;
+    double nextPadPoll_ = 0, nextPadList_ = 0;           // XInput controllers' "in use" (UpdateActivity)
+    std::vector<std::pair<std::wstring, std::string>> padPaths_; // XUSB interface path, instance ID
+    std::unordered_map<std::wstring, multiseat::xusb::State> padLast_; // last state read (see UpdateActivity)
     std::unordered_map<std::string, std::deque<float>> levelHistory_; // sound endpoint -> recent levels
     bool UsesSerial(int idx) const;                     // recognised by its serial number (not its port)
     // ---- the device panel (app_inspector.cpp)

@@ -254,6 +254,32 @@ void App::UpdateActivity(double now)
             if (!fresh && it->second != d.packets) activeAt_[d.instanceId] = now;
             it->second = d.packets;
         }
+    // Game controllers. Raw input reports only changes: a button or hat held counts too.
+    for (const auto& [h, st] : g_rawInput.devices)
+        if (!st.preparsed.empty() && !st.instanceId.empty() && (!st.padButtons.empty() || st.hat >= 0)) activeAt_[st.instanceId] = now;
+    // XInput controllers send no raw input: read each one this session may open ~10 times a
+    // second (opened and closed again each time) ...
+    if (now >= nextPadPoll_) {
+        nextPadPoll_ = now + 0.1;
+        if (now >= nextPadList_) {
+            nextPadList_ = now + 2.0;
+            padPaths_.clear();
+            for (const auto& d : multiseat::xusb::Enumerate()) padPaths_.emplace_back(d.path, d.instanceId);
+        }
+        for (const auto& [path, id] : padPaths_) {
+            multiseat::xusb::State st;
+            if (!multiseat::xusb::ReadStateOnce(path, st)) { padLast_.erase(path); continue; }
+            auto it = padLast_.find(path);
+            if (multiseat::xusb::InUse(st, it != padLast_.end() ? &it->second : nullptr)) activeAt_[id] = now;
+            padLast_[path] = st;
+        }
+    }
+    // ... and the service reports the ones this session may not open (other seats').
+    for (auto it = service_.padActiveAt.begin(); it != service_.padActiveAt.end();) {
+        if (now - it->second > 5.0) { it = service_.padActiveAt.erase(it); continue; }
+        if (now - it->second < kActiveFor) activeAt_[it->first] = std::max(activeAt_[it->first], it->second);
+        ++it;
+    }
     // Sound: every endpoint's level, and a recording on the inspected microphone so its level shows.
     if (now >= nextLevelWatch_) {
         nextLevelWatch_ = now + 1.0;

@@ -136,6 +136,10 @@ enum class MsgType : uint16_t {
     // the service may be putting back: ask again; 2 = unlock now), str user, str domain, str
     // password (only with 2).
     SeatUnlockReply = 173,
+    // service -> frontends: game controllers in use now, u32 n, n x str instance ID (of the device
+    // carrying its XUSB interface). Sent every ~100 ms while any is in use. The service reads every
+    // controller; a frontend cannot read another seat's.
+    PadActivity = 174,
 
     // Compositor control pipe (CompositorPipeName(): frontend <-> MultiseatCompositor in the
     // same session; not the service pipe).

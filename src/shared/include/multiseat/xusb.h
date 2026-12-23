@@ -32,5 +32,11 @@ struct State {
 std::vector<Device> Enumerate();
 HANDLE Open(const std::wstring& path); // INVALID_HANDLE_VALUE on failure (GetLastError: 5 = another seat's)
 bool ReadState(HANDLE h, State& out);
+// Opens, reads and closes again: nothing is left open (an open handle can make a program
+// "refuse" the controller's restart). False: gone, or not this session's to read.
+bool ReadStateOnce(const std::wstring& path, State& out);
+// Being used: a button held, a trigger pressed or a stick pushed past a resting controller's
+// drift; or (with 'before') a clear change since then.
+bool InUse(const State& now, const State* before = nullptr);
 
 } // namespace multiseat::xusb
