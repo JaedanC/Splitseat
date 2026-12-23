@@ -18,6 +18,7 @@ namespace multiseat::xusb {
 struct Device {
     std::wstring path;       // XUSB interface path
     std::string instanceId;  // upper-cased instance ID of the device carrying it (the HID collection, or the USB device for xusb22)
+    std::string containerId; // "{XXXXXXXX-...}" upper case, like the device tree's: the physical device it is part of
 };
 
 struct State {

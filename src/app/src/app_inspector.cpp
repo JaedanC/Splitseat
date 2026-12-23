@@ -9,6 +9,7 @@
 #include "rawinput.h"
 #include "ui_common.h"
 
+#include <multiseat/pad_drawing.h>
 #include <multiseat/xusb.h>
 
 #include <algorithm>
@@ -28,12 +29,14 @@ const ImVec4 kKey = { 0.20f, 0.21f, 0.25f, 1 };
 const ImVec4 kWell = { 0.07f, 0.075f, 0.085f, 1 };
 const ImVec4 kInUse = { 0.24f, 0.86f, 0.52f, 1 };
 
-// An XInput controller's state, read from its own XUSB interface (multiseat/xusb.h): the one
-// whose device is in 'ids' (the selected device and everything below it). Put into
-// RawDeviceStats the way a DirectInput-style report reads: buttons 1-10 = A B X Y LB RB View
-// Menu LS RS; X/Y left stick, Rx/Ry right, Z = left trigger minus right; Y grows downward;
-// hat 0-7 from the d-pad. False: not an XInput device, or this session may not open it.
-bool ReadXusbPad(const std::set<std::string>& ids, RawDeviceStats& out)
+using multiseat::paddraw::Pad;
+
+// An XInput controller's state, read from its own XUSB interface (multiseat/xusb.h). Which one:
+// the XUSB device in 'ids' (the selected device and everything below it); failing that, the only
+// XUSB device in the selected device's container (the same physical controller, its XUSB
+// interface on a node beside the selected one). False when there is none or this session may not
+// open it (another seat's controller). 'packet' changes whenever its state does.
+bool ReadXusbPad(const std::set<std::string>& ids, const std::string& containerId, Pad& out, DWORD& packet)
 {
     namespace xusb = multiseat::xusb;
     static std::vector<xusb::Device> devices;
@@ -45,36 +48,66 @@ bool ReadXusbPad(const std::set<std::string>& ids, RawDeviceStats& out)
         devices = xusb::Enumerate();
         for (auto it = handles.begin(); it != handles.end();) {
             const bool present = std::any_of(devices.begin(), devices.end(), [&](const xusb::Device& d) { return d.path == it->first; });
-            if (!present) { if (it->second != INVALID_HANDLE_VALUE) CloseHandle(it->second); it = handles.erase(it); }
+            if (!present) { CloseHandle(it->second); it = handles.erase(it); }
             else ++it;
         }
     }
-    for (const xusb::Device& d : devices) {
-        if (!ids.count(d.instanceId)) continue;
-        HANDLE& h = handles[d.path];
-        if (!h || h == INVALID_HANDLE_VALUE) h = xusb::Open(d.path); // denied: another seat's (tried again on the next list)
-        if (h == INVALID_HANDLE_VALUE) { handles.erase(d.path); return false; }
-        xusb::State st;
-        if (!xusb::ReadState(h, st)) { CloseHandle(h); handles.erase(d.path); return false; }
-        const WORD b = st.buttons;
-        static const WORD kOrder[10] = { 0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0x0020, 0x0010, 0x0040, 0x0080 };
-        out.padButtons.clear();
-        for (unsigned i = 0; i < 10; ++i)
-            if (b & kOrder[i]) out.padButtons.push_back(i + 1);
-        auto axis = [](SHORT v) { return std::max(-1.0f, v / 32767.0f); };
-        out.axes[0] = axis(st.lx);
-        out.axes[1] = -axis(st.ly);
-        out.axes[2] = (st.leftTrigger - st.rightTrigger) / 255.0f;
-        out.axes[3] = axis(st.rx);
-        out.axes[4] = -axis(st.ry);
-        out.axes[5] = 0;
-        for (int i = 0; i < 5; ++i) out.hasAxis[i] = true;
-        out.hasAxis[5] = false;
-        const bool u = b & 0x1, dn = b & 0x2, l = b & 0x4, r = b & 0x8;
-        out.hat = u && r ? 1 : dn && r ? 3 : dn && l ? 5 : u && l ? 7 : u ? 0 : r ? 2 : dn ? 4 : l ? 6 : -1;
-        return true;
+    const xusb::Device* pick = nullptr;
+    for (const xusb::Device& d : devices)
+        if (ids.count(d.instanceId)) { pick = &d; break; }
+    // The PC's own container (built-in and virtual devices all share it) tells nothing apart.
+    if (!pick && !containerId.empty() && _stricmp(containerId.c_str(), "{00000000-0000-0000-FFFF-FFFFFFFFFFFF}") != 0) {
+        int n = 0;
+        for (const xusb::Device& d : devices)
+            if (_stricmp(d.containerId.c_str(), containerId.c_str()) == 0) { pick = &d; ++n; }
+        if (n != 1) pick = nullptr;
     }
-    return false;
+    if (!pick) return false;
+    auto it = handles.find(pick->path);
+    if (it == handles.end()) {
+        const HANDLE h = xusb::Open(pick->path); // denied: another seat's (tried again next frame)
+        if (h == INVALID_HANDLE_VALUE) return false;
+        it = handles.emplace(pick->path, h).first;
+    }
+    xusb::State st;
+    if (!xusb::ReadState(it->second, st)) { CloseHandle(it->second); handles.erase(it); return false; }
+    auto axis = [](SHORT v) { return std::max(-1.0f, v / 32767.0f); };
+    out = Pad{};
+    out.buttons = st.buttons;
+    out.lx = axis(st.lx); out.ly = axis(st.ly);
+    out.rx = axis(st.rx); out.ry = axis(st.ry);
+    out.lt = st.leftTrigger / 255.0f;
+    out.rt = st.rightTrigger / 255.0f;
+    packet = st.packet;
+    return true;
+}
+
+// A HID controller's raw input as a Pad: buttons 1-10 = A B X Y LB RB View Menu LS RS (the usual
+// order); X/Y the left stick; then Z/Rz the right stick with Rx/Ry the triggers (most generic
+// pads, Splitseat's GameInput pad) or Rx/Ry the right stick with Z both triggers (Xbox's
+// DirectInput layout). The hat switch is the d-pad.
+Pad PadFromRaw(const RawDeviceStats& r)
+{
+    Pad p;
+    static const uint16_t kOrder[10] = { Pad::A, Pad::B, Pad::X, Pad::Y, Pad::LB, Pad::RB, Pad::Back, Pad::Start, Pad::LeftThumb, Pad::RightThumb };
+    for (unsigned b : r.padButtons)
+        if (b >= 1 && b <= 10) p.buttons |= kOrder[b - 1];
+    static const uint16_t kHat[8] = { Pad::Up, Pad::Up | Pad::Right, Pad::Right, Pad::Down | Pad::Right, Pad::Down, Pad::Down | Pad::Left, Pad::Left, Pad::Up | Pad::Left };
+    if (r.hat >= 0 && r.hat < 8) p.buttons |= kHat[r.hat];
+    p.lx = r.axes[0];
+    p.ly = -r.axes[1];
+    if (r.hasAxis[5]) {
+        p.rx = r.axes[2];
+        p.ry = -r.axes[5];
+        p.lt = r.hasAxis[3] ? (r.axes[3] + 1) * 0.5f : 0;
+        p.rt = r.hasAxis[4] ? (r.axes[4] + 1) * 0.5f : 0;
+    } else {
+        p.rx = r.axes[3];
+        p.ry = -r.axes[4];
+        p.lt = std::max(0.0f, r.axes[2]);
+        p.rt = std::max(0.0f, -r.axes[2]);
+    }
+    return p;
 }
 
 bool IsContainerKind(DeviceKind k) { return k == DeviceKind::Controller || k == DeviceKind::RootHub || k == DeviceKind::Hub; }
@@ -252,106 +285,62 @@ void App::DrawLiveView(int idx)
     }
 
     if (kinds & KindBit(DeviceKind::Gamepad)) {
-        const RawDeviceStats* pad = nullptr;
-        for (auto* st : raw)
-            if (!st->preparsed.empty()) pad = st;
         // An XInput controller (Windows' xinputhid or xusb22 runs it) sends no raw input: read it
-        // through XInput, in the same shape (DirectInput button numbers, Xbox-style axes).
-        static RawDeviceStats xpad;
-        bool viaXInput = false;
-        if (!pad) {
-            std::set<std::string> ids;
-            std::vector<int> stack{ idx };
-            while (!stack.empty()) {
-                const int i = stack.back();
-                stack.pop_back();
-                ids.insert(tree_.nodes[i].instanceId);
-                for (int c : tree_.nodes[i].children) stack.push_back(c);
-            }
-            if (ReadXusbPad(ids, xpad)) {
-                pad = &xpad;
-                viaXInput = true;
-            }
+        // from its own XUSB interface. Any other controller: its raw input.
+        std::set<std::string> ids;
+        std::vector<int> stack{ idx };
+        while (!stack.empty()) {
+            const int i = stack.back();
+            stack.pop_back();
+            ids.insert(tree_.nodes[i].instanceId);
+            for (int c : tree_.nodes[i].children) stack.push_back(c);
         }
-        // A controller drawn at its own proportions, centred in the panel.
+        Pad pad;
+        DWORD packet = 0;
+        const char* source = nullptr;
+        const RawDeviceStats* fromRaw = nullptr;
+        if (ReadXusbPad(ids, tree_.nodes[idx].containerId, pad, packet)) {
+            source = "XInput";
+        } else {
+            for (auto* st : raw)
+                if (!st->preparsed.empty() && (!fromRaw || st->lastEventTime > fromRaw->lastEventTime)) fromRaw = st;
+            if (fromRaw) { pad = PadFromRaw(*fromRaw); source = "raw input"; }
+        }
+        // Live while it changes: XInput's packet number, or raw input's last report.
+        static std::map<std::string, std::pair<DWORD, double>> lastPacket; // device -> (packet, when it changed)
+        const double now = ImGui::GetTime();
+        double changed = -100;
+        if (fromRaw) changed = fromRaw->lastEventTime;
+        else if (source) {
+            auto& lp = lastPacket[tree_.nodes[idx].instanceId];
+            if (lp.first != packet) lp = { packet, now };
+            changed = lp.second;
+        }
+        // The Xbox button shows its virtual pad number or its XInput player number.
+        char centre[8] = "";
+        if (const int v = VirtualPadNumber(idx); v > 0) snprintf(centre, sizeof(centre), "V%d", v);
+        else if (const int player = ControllerPlayer(tree_.nodes[idx].instanceId); player > 0) snprintf(centre, sizeof(centre), "%d", player);
         const float avail = ImGui::GetContentRegionAvail().x;
-        const float w = std::min(avail, fs * 20.0f), h = w * 0.62f, k = w / 20.0f; // k: one "unit" of the drawing
-        const ImVec2 a(ImGui::GetCursorScreenPos().x + (avail - w) * 0.5f, ImGui::GetCursorScreenPos().y);
-        auto P = [&](float x, float y) { return ImVec2(a.x + x * k, a.y + y * k); };
-        auto held = [&](unsigned b) { return pad && std::find(pad->padButtons.begin(), pad->padButtons.end(), b) != pad->padButtons.end(); };
-        // Axes. Xbox-style (X/Y left, Rx/Ry right, Z = both triggers: left one way, right the other)
-        // or DualShock-style (X/Y left, Z/Rz right, Rx/Ry the triggers).
-        float lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
-        if (pad) {
-            lx = pad->axes[0]; ly = pad->axes[1];
-            if (pad->hasAxis[5]) {
-                rx = pad->axes[2]; ry = pad->axes[5];
-                lt = pad->hasAxis[3] ? (pad->axes[3] + 1) * 0.5f : 0;
-                rt = pad->hasAxis[4] ? (pad->axes[4] + 1) * 0.5f : 0;
-            } else {
-                rx = pad->axes[3]; ry = pad->axes[4];
-                lt = std::max(0.0f, pad->axes[2]);
-                rt = std::max(0.0f, -pad->axes[2]);
-            }
-        }
-        // Triggers (fill = how far pressed) and bumpers above the body.
-        auto trigger = [&](float x, float v, const char* label) {
-            const ImVec2 t0 = P(x, 0.2f), t1 = P(x + 3.2f, 2.2f);
-            dl->AddRectFilled(t0, t1, Col(kKey), k * 0.5f);
-            if (v > 0.02f) dl->AddRectFilled(ImVec2(t0.x, t1.y - (t1.y - t0.y) * v), t1, Col(accent), k * 0.5f);
-            const ImVec2 ts = ImGui::CalcTextSize(label);
-            dl->AddText(ImVec2((t0.x + t1.x - ts.x) * 0.5f, (t0.y + t1.y - ts.y) * 0.5f), v > 0.5f ? IM_COL32(10, 10, 12, 255) : Col(kDim), label);
-        };
-        trigger(2.0f, lt, "LT");
-        trigger(14.8f, rt, "RT");
-        dl->AddRectFilled(P(1.6f, 2.6f), P(6.0f, 3.5f), Col(held(5) ? accent : kKey), k * 0.4f);   // LB
-        dl->AddRectFilled(P(14.0f, 2.6f), P(18.4f, 3.5f), Col(held(6) ? accent : kKey), k * 0.4f); // RB
-        // Body.
-        dl->AddRectFilled(P(0.6f, 3.6f), P(19.4f, 10.0f), Col(ImVec4(0.12f, 0.125f, 0.145f, 1)), k * 3.0f);
-        dl->AddCircleFilled(P(4.0f, 10.0f), k * 2.4f, Col(ImVec4(0.12f, 0.125f, 0.145f, 1)));  // grips
-        dl->AddCircleFilled(P(16.0f, 10.0f), k * 2.4f, Col(ImVec4(0.12f, 0.125f, 0.145f, 1)));
-        // Sticks (ring lit when clicked in: buttons 9 and 10).
-        auto stick = [&](ImVec2 c, float x, float y, bool click) {
-            const float r = k * 1.5f;
-            dl->AddCircleFilled(c, r, Col(kKey));
-            dl->AddCircle(c, r, Col(click ? accent : kDim, click ? 1.0f : 0.6f), 24, click ? 2.5f : 1.2f);
-            const bool moved = std::fabs(x) > 0.15f || std::fabs(y) > 0.15f;
-            dl->AddCircleFilled(ImVec2(c.x + x * r * 0.75f, c.y + y * r * 0.75f), k * 0.7f, Col(moved ? accent : ImVec4(0.42f, 0.43f, 0.47f, 1)));
-        };
-        stick(P(4.6f, 5.9f), lx, ly, held(9));
-        stick(P(12.6f, 8.6f), rx, ry, held(10));
-        // D-pad from the hat switch.
-        static const int kHatDir[8][2] = { { 0, -1 }, { 1, -1 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, { -1, 1 }, { -1, 0 }, { -1, -1 } };
-        const ImVec2 dc = P(7.4f, 8.6f);
-        for (int d = 0; d < 4; ++d) {
-            const int dx = d == 1 ? 1 : d == 3 ? -1 : 0, dy = d == 0 ? -1 : d == 2 ? 1 : 0;
-            bool on = false;
-            if (pad && pad->hat >= 0) on = (dx && kHatDir[pad->hat][0] == dx) || (dy && kHatDir[pad->hat][1] == dy);
-            const ImVec2 q(dc.x + dx * k * 0.8f, dc.y + dy * k * 0.8f);
-            dl->AddRectFilled(ImVec2(q.x - k * 0.42f, q.y - k * 0.42f), ImVec2(q.x + k * 0.42f, q.y + k * 0.42f), Col(on ? accent : kKey), k * 0.12f);
-        }
-        // Face buttons: A B X Y (buttons 1-4), View and Menu (7, 8).
-        struct F { unsigned b; const char* label; float x, y; };
-        static const F kFace[4] = { { 1, "A", 15.6f, 7.0f }, { 2, "B", 17.0f, 5.6f }, { 3, "X", 14.2f, 5.6f }, { 4, "Y", 15.6f, 4.2f } };
-        for (const F& fb : kFace) {
-            const bool on = held(fb.b);
-            dl->AddCircleFilled(P(fb.x, fb.y), k * 0.62f, Col(on ? accent : kKey));
-            const ImVec2 ts = ImGui::CalcTextSize(fb.label);
-            dl->AddText(ImVec2(P(fb.x, fb.y).x - ts.x * 0.5f, P(fb.x, fb.y).y - ts.y * 0.5f), on ? IM_COL32(10, 10, 12, 255) : Col(kDim), fb.label);
-        }
-        dl->AddRectFilled(P(8.4f, 5.4f), P(9.3f, 6.0f), Col(held(7) ? accent : kKey), k * 0.25f);   // View
-        dl->AddRectFilled(P(10.7f, 5.4f), P(11.6f, 6.0f), Col(held(8) ? accent : kKey), k * 0.25f);  // Menu
-        ImGui::Dummy(ImVec2(avail, h + k));
+        const float w = std::min(avail, fs * 22.0f);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - w) * 0.5f);
+        multiseat::paddraw::DrawPad(pad, w, centre, accent);
         // Anything else pressed (other buttons than an Xbox controller's).
         std::string other;
-        if (pad)
-            for (unsigned b : pad->padButtons)
+        if (fromRaw)
+            for (unsigned b : fromRaw->padButtons)
                 if (b > 10) other += (other.empty() ? "" : ", ") + std::to_string(b);
         if (!other.empty()) ImGui::TextColored(kDim, "Also held: button %s", other.c_str());
         if (const int player = ControllerPlayer(tree_.nodes[idx].instanceId); player > 0)
             ImGui::TextColored(kGood, "Player %d in %s", player, f.owner >= 0 ? seats_[f.owner].name.c_str() : "its seat");
-        if (viaXInput) ImGui::TextColored(kDim, "Read from its XInput interface (it sends no raw input).");
-        if (!pad) noInputNote("Press a button on it");
+        if (source) {
+            const bool touched = pad.buttons || std::fabs(pad.lx) > 0.12f || std::fabs(pad.ly) > 0.12f || std::fabs(pad.rx) > 0.12f ||
+                                 std::fabs(pad.ry) > 0.12f || pad.lt > 0.02f || pad.rt > 0.02f;
+            const bool live = touched || now - changed < 0.5;
+            ImGui::TextColored(live ? kInUse : kDim, "%s through %s%s", live ? "In use: read" : "Idle: read", source,
+                               fromRaw ? "" : " (from its own XUSB interface: XInput controllers send no raw input)");
+        } else {
+            noInputNote("Press a button on it");
+        }
     }
 
     // Sound: each output's and microphone's level.

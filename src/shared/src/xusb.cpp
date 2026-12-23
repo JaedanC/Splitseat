@@ -2,8 +2,11 @@
 
 #include <setupapi.h>
 #include <cfgmgr32.h>
+#include <initguid.h>
+#include <devpkey.h>
 
 #include <cctype>
+#include <cstdio>
 
 namespace multiseat::xusb {
 
@@ -37,6 +40,14 @@ std::vector<Device> Enumerate()
         d.path = detail->DevicePath;
         wchar_t inst[512] = {};
         if (SetupDiGetDeviceInstanceIdW(set, &dev, inst, 511, nullptr)) d.instanceId = UpperNarrow(inst);
+        GUID g{};
+        DEVPROPTYPE type = 0;
+        if (SetupDiGetDevicePropertyW(set, &dev, &DEVPKEY_Device_ContainerId, &type, (BYTE*)&g, sizeof(g), nullptr, 0) && type == DEVPROP_TYPE_GUID) {
+            char s[40];
+            snprintf(s, sizeof(s), "{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}", g.Data1, g.Data2, g.Data3, g.Data4[0], g.Data4[1],
+                     g.Data4[2], g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
+            d.containerId = s;
+        }
         out.push_back(std::move(d));
     }
     SetupDiDestroyDeviceInfoList(set);
