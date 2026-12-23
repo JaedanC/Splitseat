@@ -15,6 +15,7 @@ public:
         RECT view{};           // the view's rectangle on the desktop
         std::wstring title, body;
         COLORREF dot = RGB(90, 217, 102);
+        float alpha = 1;       // times Set's alpha (each fades on its own)
     };
     ~ViewNotices();
     // Once per frame while a notice is up: exactly these panels, at 'alpha' (0..1, for the fade).

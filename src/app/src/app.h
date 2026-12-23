@@ -114,6 +114,7 @@ private:
         std::string id;       // instance ID (the device may be unplugged: idx -1)
         int idx = -1;
         int seat = -1;
+        int desk = -1;        // in a shared desk (then seat is -1)
         int partOf = -1;      // shown on its own because it is in another seat than the device it is part of
     };
     std::vector<RoomTile> CollectRoomTiles() const;
@@ -122,6 +123,17 @@ private:
     void DrawDeviceTile(const RoomTile& t, float width);
     std::set<std::string> openTiles_;                  // tiles showing their parts
     void DropDevice(const std::string& id, int seat);  // a drop onto a seat (-1 = the tray): assign, or inherit again
+    // Shared desks (multiseat::DeskConfig): devices one seat at a time uses, switched by the
+    // next-seat shortcut on the desk's keyboard. Their devices are assigned to no seat.
+    std::vector<multiseat::DeskConfig> desks_;
+    std::map<std::string, int> deskOf_;                // device instance ID -> desk index
+    void PutInDesk(const std::string& id, int desk);   // takes it out of any seat
+    void RemoveDesk(int desk);
+    int DeskOfNode(int idx) const;                     // the desk the nearest assigned-or-desk node above (or at) idx is in, -1
+    int DeskTurn(int desk) const;                      // whose turn (0 = the Desktop, also while off)
+    void DrawDeskCard(int d, float width, const std::vector<RoomTile>& tiles);
+    void SyncDeskViews();                              // a view per seat of each desk with a screen (DisplayView::desk)
+    std::vector<int> desksSent_;                       // last desk turns sent to the compositor
     void UpdateActivity(double now);                   // which devices are in use now
     bool DeviceActive(int idx) const { return activeNodes_.count(idx) > 0; }
     std::unordered_map<std::string, double> activeAt_;   // instance ID -> last input or sound (ImGui time)
@@ -160,6 +172,7 @@ private:
     int PhysicalRoot(int idx) const;
     void Assign(const std::string& instanceId, int seat);
     void DeviceDropTarget(int seat);
+    void DeskDropTarget(int desk);
     std::string DisplayName(int idx) const;
     std::string DeviceLabel(const std::string& instanceId) const; // works for offline devices too
     std::string FunctionsText(int idx) const;
@@ -402,6 +415,7 @@ private:
     void DrawShortcutsPopup();
     void DrawViewsToast();                  // ImGui notice in this window when screens hide/show
     std::string hotkeyViews_ = multiseat::kDefaultHotkeyViews, hotkeyNext_ = multiseat::kDefaultHotkeyNext;
+    std::string hotkeyDesk_ = multiseat::kDefaultHotkeyDesk; // filter only (it needs to know the keyboard)
     std::string registeredViews_, registeredNext_;
     bool localHidden_ = false;              // without the service (compositor only)
     int hiddenSent_ = -1;                   // last hidden state sent to the compositor
@@ -413,13 +427,18 @@ private:
     // Notices on the seat screens (view_notice.h): where the keyboards and mice go after a KVM
     // switch, and the shortcuts when the screens appear.
     void UpdateViewNotices(double now);
+    void AddFocusNotices(std::vector<ViewNotices::Item>& items, double now);
     std::string FocusName(int focus) const; // "Each to its own seat", "All to Seat 2", ...
     ViewNotices viewNotices_;
     bool viewHints_ = true;                 // also when Multiseat turns on and the screens are shown again
     int noticeFocus_ = -2, noticeHidden_ = -1; // last seen (-2 = off)
     double noticeUntil_ = 0, noticeLength_ = 1;
+    // Shared desks: a notice on the seats a desk moved between.
+    std::vector<int> noticeDeskTurns_;      // last seen turns (empty = not yet)
+    struct DeskNotice { int desk, from, to; double until; };
+    std::vector<DeskNotice> deskNotices_;
     bool openShortcuts_ = false;
-    int capturing_ = -1;                    // shortcut being recorded: 0 = show/hide, 1 = next seat
+    int capturing_ = -1;                    // shortcut being recorded: 0 = show/hide, 1 = next seat, 2 = shared desk
     std::string captureError_;
     // Seat accounts and passwords (Seats window)
     void DrawSeatAccount(struct Seat& seat, int s);

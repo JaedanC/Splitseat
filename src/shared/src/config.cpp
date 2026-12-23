@@ -39,6 +39,7 @@ void Config::Reset()
     }
     hotkeyViews = kDefaultHotkeyViews;
     hotkeyNext = kDefaultHotkeyNext;
+    hotkeyDesk = kDefaultHotkeyDesk;
     steamPerSeat = true;
     audioLatencyMs = 250;
     signInTogether = true;
@@ -51,6 +52,8 @@ void Config::Reset()
     assigned.clear();
     policy.clear();
     records.clear();
+    desks.clear();
+    deskDevices.clear();
     display = DisplayLayout{};
 }
 
@@ -72,6 +75,7 @@ std::string SerializeConfig(const Config& c)
     o << "seats=" << c.seatCount << "\n";
     o << "hotkey_views=" << c.hotkeyViews << "\n";
     o << "hotkey_next=" << c.hotkeyNext << "\n";
+    o << "hotkey_desk=" << c.hotkeyDesk << "\n";
     o << "steam_per_seat=" << (c.steamPerSeat ? 1 : 0) << "\n";
     o << "audio_latency_ms=" << c.audioLatencyMs << "\n";
     o << "sign_in_together=" << (c.signInTogether ? 1 : 0) << "\n";
@@ -99,14 +103,23 @@ std::string SerializeConfig(const Config& c)
         o << "affinity=" << aff << "\n";
     }
 
-    // Every device with an assignment or a non-default policy, sorted for stable diffs.
+    for (size_t d = 0; d < c.desks.size() && d < (size_t)kMaxDesks; ++d) {
+        o << "\n[desk " << (d + 1) << "]\n";
+        o << "name=" << c.desks[d].name << "\n";
+        o << "seats=" << c.desks[d].seats << "\n";
+        if (!c.desks[d].monitor.empty()) o << "monitor=" << c.desks[d].monitor << "\n";
+    }
+
+    // Every device with an assignment, a desk or a non-default policy, sorted for stable diffs.
     std::map<std::string, int> ids;
     for (auto& [id, seat] : c.assigned) ids[id] = seat + 1;
+    for (auto& [id, desk] : c.deskDevices) ids.try_emplace(id, 0);
     for (auto& [id, pol] : c.policy)
         if (!pol.IsDefault()) ids.try_emplace(id, 0);
     for (auto& [id, seat1] : ids) {
         o << "\n[device " << id << "]\n";
         o << "seat=" << seat1 << "\n";
+        if (auto d = c.deskDevices.find(id); d != c.deskDevices.end() && !seat1) o << "desk=" << (d->second + 1) << "\n";
         if (auto r = c.records.find(id); r != c.records.end()) {
             o << "name=" << r->second.name << "\n";
             if (!r->second.kind.empty()) o << "kind=" << r->second.kind << "\n";
@@ -129,8 +142,8 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
     if (text.find("version=") == std::string::npos) { err = "Not a Splitseat config (no version line)."; return false; }
     c.Reset();
 
-    enum { None, SeatSec, DeviceSec, DisplaySec } section = None;
-    int seatIdx = -1;
+    enum { None, SeatSec, DeviceSec, DisplaySec, DeskSec } section = None;
+    int seatIdx = -1, deskIdx = -1;
     std::string dev;
     std::istringstream in(text);
     std::string line;
@@ -148,6 +161,11 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
                 dev = ToUpper(Trim(head.substr(7)));
             } else if (head == "display") {
                 section = DisplaySec;
+            } else if (head.rfind("desk ", 0) == 0) {
+                section = DeskSec;
+                deskIdx = atoi(head.c_str() + 5) - 1;
+                if (deskIdx < 0 || deskIdx >= kMaxDesks) section = None;
+                else if ((int)c.desks.size() <= deskIdx) c.desks.resize(deskIdx + 1);
             } else {
                 section = None; // unknown section: skip (newer file)
             }
@@ -163,6 +181,7 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             Hotkey h;
             if (key == "hotkey_views" && ParseHotkey(val, h)) c.hotkeyViews = FormatHotkey(h);
             if (key == "hotkey_next" && ParseHotkey(val, h)) c.hotkeyNext = FormatHotkey(h);
+            if (key == "hotkey_desk" && ParseHotkey(val, h)) c.hotkeyDesk = FormatHotkey(h);
             if (key == "steam_per_seat") c.steamPerSeat = val != "0";
             if (key == "audio_latency_ms") c.audioLatencyMs = std::clamp(atoi(val.c_str()), 60, 1000);
             if (key == "sign_in_together") c.signInTogether = val != "0";
@@ -184,6 +203,11 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             else if (key == "static_adapter") s.staticAdapter = val;
             else if (key == "dual_stack") s.dualStack = val != "0";
             else if (key == "affinity") s.affinity = strtoull(val.c_str(), nullptr, 0);
+        } else if (section == DeskSec) {
+            DeskConfig& d = c.desks[deskIdx];
+            if (key == "name") d.name = val;
+            else if (key == "seats") d.seats = strtoull(val.c_str(), nullptr, 10) & ((1ull << kMaxSeats) - 1);
+            else if (key == "monitor") d.monitor = ToUpper(val);
         } else if (section == DisplaySec) {
             ParseDisplayLine(key, val, c.display);
         } else if (section == DeviceSec && !dev.empty()) {
@@ -191,6 +215,10 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             if (key == "seat") {
                 const int s1 = atoi(val.c_str());
                 if (s1 >= 1 && s1 <= kMaxSeats) c.assigned[dev] = s1 - 1;
+            }
+            else if (key == "desk") {
+                const int d1 = atoi(val.c_str());
+                if (d1 >= 1 && d1 <= kMaxDesks) c.deskDevices[dev] = d1 - 1;
             }
             else if (key == "name") r.name = val;
             else if (key == "kind") r.kind = val;
@@ -205,6 +233,9 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             else if (key == "shared_seats") c.policy[dev].sharedSeats = strtoull(val.c_str(), nullptr, 10);
         }
     }
+    // A device is in one place: a seat wins over a desk; a desk that is not there frees it.
+    for (auto it = c.deskDevices.begin(); it != c.deskDevices.end();)
+        it = c.assigned.count(it->first) || it->second >= (int)c.desks.size() ? c.deskDevices.erase(it) : std::next(it);
     // The Desktop is this PC's own desktop: fixed name, no account, always there, and nothing
     // of its own to show on a monitor. Older files called the seats "Seat 1".."Seat 4" with the
     // desktop as "Seat 1": default names follow the new numbering.

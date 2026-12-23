@@ -417,6 +417,11 @@ void PolicyEngine::Stop()
         viewsHidden_ = false;
         baseRoutes_.clear();
         focusSeats_ = idle;
+        for (int& t : deskTurn_) {
+            if (t != 0) focusChanged = true;
+            t = 0;
+        }
+        deskInputs_.clear();
         for (auto& c : consoleInputs_) c.clear();
         for (auto& c : allInputs_) c.clear();
         focusInput_.Close(); // see ResetDrivers
@@ -436,6 +441,7 @@ void PolicyEngine::TakeHotkeys(const Config& c)
     std::lock_guard<std::mutex> lock(focusMu_);
     ParseHotkey(c.hotkeyNext, hotkeys_[MSIN_HOTKEY_NEXT_SEAT]) || ParseHotkey(kDefaultHotkeyNext, hotkeys_[MSIN_HOTKEY_NEXT_SEAT]);
     ParseHotkey(c.hotkeyViews, hotkeys_[MSIN_HOTKEY_VIEWS]) || ParseHotkey(kDefaultHotkeyViews, hotkeys_[MSIN_HOTKEY_VIEWS]);
+    ParseHotkey(c.hotkeyDesk, hotkeys_[MSIN_HOTKEY_DESK]) || ParseHotkey(kDefaultHotkeyDesk, hotkeys_[MSIN_HOTKEY_DESK]);
     hotkeysDirty_ = true;
 }
 
@@ -443,7 +449,18 @@ std::map<std::string, std::pair<ULONG, std::string>> PolicyEngine::FullRoutesLoc
 {
     const int f = focus_;
     if (f == kFocusAllDesktop) return {}; // no routes: every keyboard and mouse types into the Desktop
-    if (f <= 0 || f >= kMaxSeats) return baseRoutes_; // kFocusAssigned: each to its own seat
+    if (f <= 0 || f >= kMaxSeats) { // kFocusAssigned: each to its own seat, a shared desk's to the seat whose turn it is
+        auto routes = baseRoutes_;
+        for (size_t d = 0; d < deskInputs_.size() && d < deskTurn_.size(); ++d) {
+            const int t = deskTurn_[d];
+            if (t <= 0 || t >= kMaxSeats) continue; // the Desktop's turn: no route
+            for (int k = 0; k < 2; ++k)
+                for (auto& id : deskInputs_[d][k])
+                    routes[id] = focusTarget_[t][k].empty() ? std::make_pair((ULONG)MSIN_MODE_DROP, std::string())
+                                                            : std::make_pair((ULONG)MSIN_MODE_REDIRECT, focusTarget_[t][k]);
+        }
+        return routes;
+    }
     // Every keyboard and mouse to seat f, its own and the other seats' too.
     std::map<std::string, std::pair<ULONG, std::string>> routes;
     for (int k = 0; k < 2; ++k)
@@ -515,6 +532,51 @@ std::string PolicyEngine::SetFocus(int seat)
     return {};
 }
 
+int PolicyEngine::NextDeskSeatLocked(int desk) const
+{
+    // The next of the desk's seats after the current one that can take input (the Desktop always can).
+    const uint64_t seats = deskSeats_[desk];
+    const int cur = desk < (int)deskTurn_.size() ? deskTurn_[desk] : 0;
+    for (int k = 1; k <= kMaxSeats; ++k) {
+        const int s = (cur + k) % kMaxSeats;
+        if (!((seats >> s) & 1)) continue;
+        if (s == 0 || std::find(focusSeats_.begin(), focusSeats_.end(), s) != focusSeats_.end()) return s;
+    }
+    return -1;
+}
+
+std::string PolicyEngine::SetDeskSeat(int desk, int seat)
+{
+    {
+        std::lock_guard<std::mutex> lock(focusMu_);
+        if (desk < 0 || desk >= (int)deskSeats_.size()) return "no such shared desk";
+        if (seat < 0) {
+            seat = NextDeskSeatLocked(desk);
+            if (seat < 0) return "none of this desk's seats can take it now";
+        }
+        if (seat >= kMaxSeats || !((deskSeats_[desk] >> seat) & 1)) return SeatLabel(seat) + " is not one of this desk's seats";
+        if (seat != 0 && std::find(focusSeats_.begin(), focusSeats_.end(), seat) == focusSeats_.end())
+            return SeatLabel(seat) + " cannot take the desk: it has no session started by Splitseat";
+        if ((int)deskTurn_.size() <= desk) deskTurn_.resize(desk + 1, 0);
+        if (deskTurn_[desk] == seat) return {};
+        deskTurn_[desk] = seat;
+        if (!viewsHidden_) {
+            if (!focusInput_.IsOpen() && !focusInput_.Open()) return "input filter: " + focusInput_.LastError();
+            PushRoutesLocked(focusInput_, FullRoutesLocked(), false);
+        }
+    }
+    Log("Shared desk %d: %s's turn", desk + 1, SeatLabel(seat).c_str());
+    SetEvent(wake_); // its sound device follows (the next pass)
+    if (onFocus_) onFocus_();
+    return {};
+}
+
+std::vector<int> PolicyEngine::DeskTurns() const
+{
+    std::lock_guard<std::mutex> lock(focusMu_);
+    return deskTurn_;
+}
+
 void PolicyEngine::SetViewsHidden(int hidden)
 {
     {
@@ -536,13 +598,14 @@ void PolicyEngine::SetViewsHidden(int hidden)
 // shortcuts.
 void PolicyEngine::HotkeyLoop()
 {
-    ULONG last[2] = {};
+    constexpr int kSlots = 3;
+    ULONG last[kSlots] = {};
     bool baseline = false;
     ULONGLONG nextOpen = 0;
     while (WaitForSingleObject(stop_, 15) == WAIT_TIMEOUT) { // a shortcut takes effect within ~15 ms
-        std::string id[2];
-        std::string name[2];
-        bool fired[2] = {};
+        std::string id[kSlots];
+        std::string name[kSlots];
+        bool fired[kSlots] = {};
         {
             std::lock_guard<std::mutex> lock(focusMu_);
             if (!focusInput_.IsOpen()) {
@@ -553,7 +616,7 @@ void PolicyEngine::HotkeyLoop()
                 hotkeysDirty_ = true;
             }
             if (hotkeysDirty_) {
-                for (ULONG slot = 0; slot < 2; ++slot) {
+                for (ULONG slot = 0; slot < kSlots; ++slot) {
                     const Hotkey& h = hotkeys_[slot];
                     if (h.Valid() && !focusInput_.SetHotkey(slot, h.key->scan, h.mods, true))
                         Log("Shortcut %s not accepted by the input filter: %s", FormatHotkey(h).c_str(), focusInput_.LastError().c_str());
@@ -562,7 +625,7 @@ void PolicyEngine::HotkeyLoop()
             }
             MSIN_HOTKEY_STATUS st{};
             if (!focusInput_.HotkeyStatus(st)) { focusInput_.Close(); baseline = false; continue; }
-            for (int slot = 0; slot < 2; ++slot) {
+            for (int slot = 0; slot < kSlots; ++slot) {
                 if (baseline && st.Count[slot] != last[slot]) {
                     fired[slot] = true;
                     st.LastInstanceId[slot][MSIN_MAX_ID - 1] = 0;
@@ -585,6 +648,29 @@ void PolicyEngine::HotkeyLoop()
             if (!err.empty()) {
                 Log("%s: %s", name[0].c_str(), err.c_str());
                 if (onHotkeyError_) onHotkeyError_(name[0] + ": " + err);
+            }
+        }
+        if (fired[MSIN_HOTKEY_DESK]) {
+            // A shared desk's own shortcut, on its keyboard: that desk to its next seat. Only while
+            // each keyboard and mouse goes to its own seat (the desk's routes apply only then);
+            // pressed on any other keyboard it does nothing.
+            const std::string& who = name[MSIN_HOTKEY_DESK];
+            int desk = -1;
+            std::string back; // the shortcut that gets back to "each to its own seat"
+            {
+                std::lock_guard<std::mutex> lock(focusMu_);
+                for (size_t d = 0; d < deskInputs_.size() && desk < 0; ++d)
+                    if (deskInputs_[d][0].count(id[MSIN_HOTKEY_DESK])) desk = (int)d;
+                back = FormatHotkey(hotkeys_[viewsHidden_ ? MSIN_HOTKEY_VIEWS : MSIN_HOTKEY_NEXT_SEAT]);
+            }
+            std::string err;
+            if (desk < 0) Log("%s pressed on a keyboard that is in no shared desk: ignored", who.c_str());
+            else if (viewsHidden_ || focus_ != kFocusAssigned)
+                err = "a shared desk switches only while each keyboard and mouse goes to its own seat (" + back + " gets back there)";
+            else err = SetDeskSeat(desk, -1);
+            if (!err.empty()) {
+                Log("%s: %s", who.c_str(), err.c_str());
+                if (onHotkeyError_) onHotkeyError_(who + ": " + err);
             }
         }
     }
@@ -1144,6 +1230,10 @@ void PolicyEngine::ApplyOnce()
     }
 
     std::set<std::string> consoleIn[2]; // the Desktop's keyboard/mouse collections: unassigned or assigned to it
+    // Shared desks: their keyboard/mouse collections (devices below a desk device, assigned to no seat).
+    std::vector<std::array<std::set<std::string>, 2>> deskIn(std::min<size_t>(cfg.desks.size(), kMaxDesks));
+    std::unordered_map<std::string, int> deskOfUpper;
+    for (auto& [id, d] : cfg.deskDevices) deskOfUpper[ToUpper(id)] = d;
     std::set<std::string> allIn[2];     // every keyboard/mouse collection but the seats' own (KVM "all to")
 
     // ------------------------------------------------ 3b. physical devices the filters attach to
@@ -1176,6 +1266,12 @@ void PolicyEngine::ApplyOnce()
             const auto own = owners.find(node.instanceId);
             if (own != owners.end() && own->second.first.empty()) continue; // a seat's own virtual device
             allIn[k].insert(node.instanceId);
+            if (own == owners.end())
+                for (int a = (int)n; a >= 0; a = tree.nodes[a].parent)
+                    if (auto d = deskOfUpper.find(ToUpper(tree.nodes[a].instanceId)); d != deskOfUpper.end()) {
+                        if (d->second < (int)deskIn.size()) deskIn[d->second][k].insert(node.instanceId);
+                        break;
+                    }
             // Unassigned, or assigned to the Desktop: the Desktop's.
             if (own == owners.end() || own->second.second == 0) {
                 consoleIn[k].insert(node.instanceId);
@@ -1269,6 +1365,18 @@ void PolicyEngine::ApplyOnce()
     bool focusChanged = focusSeats != focusSeats_;
     focusSeats_ = focusSeats;
     for (int k = 0; k < 2; ++k) { consoleInputs_[k] = consoleIn[k]; allInputs_[k] = allIn[k]; }
+    deskInputs_ = deskIn;
+    deskSeats_.assign(deskIn.size(), 0);
+    deskTurn_.resize(deskIn.size(), 0);
+    for (size_t d = 0; d < deskIn.size(); ++d) {
+        deskSeats_[d] = cfg.desks[d].seats | 1ull; // the Desktop's turn is always there: off, everything is the Desktop's
+        const int t = deskTurn_[d];
+        if (t != 0 && (!((deskSeats_[d] >> t) & 1) || std::find(focusSeats.begin(), focusSeats.end(), t) == focusSeats.end())) {
+            Log("Shared desk %zu: %s can no longer take it; back to the Desktop", d + 1, SeatLabel(t).c_str());
+            deskTurn_[d] = 0;
+            focusChanged = true;
+        }
+    }
     for (int s = 0; s < kMaxSeats; ++s)
         for (int k = 0; k < 2; ++k) focusTarget_[s][k] = seatCollection[s][k] >= 0 ? tree.nodes[seatCollection[s][k]].instanceId : "";
     if (std::find(focusSeats.begin(), focusSeats.end(), focus_.load()) == focusSeats.end()) {

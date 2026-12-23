@@ -317,6 +317,7 @@ private:
     HWND editor_ = nullptr;   // the frontend's window: views stay below it
     bool hidden_ = false;     // every view hidden (the show/hide shortcut, through the frontend)
     int focus_ = -1;          // seat with the PC's keyboard and mouse; -1 = not told (show every view)
+    std::vector<int> deskTurns_; // shared desks: whose turn each is (CompositorDesks; not told = the Desktop's)
 public:
     HANDLE owner_ = nullptr;  // --owner: exit when this process exits
 private:
@@ -464,6 +465,15 @@ void Compositor::OnPipeMessage(const std::string& msg)
         SendStatus();
         break;
     }
+    case MsgType::CompositorDesks: {
+        std::vector<int> turns(r.u8());
+        for (auto& t : turns) t = r.u8();
+        if (!r.good()) return;
+        deskTurns_ = std::move(turns);
+        RestackAndShow();
+        SendStatus();
+        break;
+    }
     case MsgType::CompositorHideViews: {
         const bool hide = r.u8() != 0;
         if (!r.good()) return;
@@ -555,7 +565,9 @@ void Compositor::RestackAndShow()
     for (auto& v : views_) {
         if (!v->hwnd || v->state == ViewState::NoMonitor) continue;
         const int active = ActiveKvmView(layout_, v->cfg.kvmGroup);
-        v->shown = !hidden_ && v->cfg.seat > 0 && (v->cfg.kvmGroup == 0 || active == v->index) && (!v->cfg.focusOnly || focus_ < 0 || focus_ == v->cfg.seat);
+        const bool deskTurn = v->cfg.desk <= 0 || (v->cfg.desk <= (int)deskTurns_.size() && deskTurns_[v->cfg.desk - 1] == v->cfg.seat);
+        v->shown = !hidden_ && v->cfg.seat > 0 && (v->cfg.kvmGroup == 0 || active == v->index) &&
+                   (!v->cfg.focusOnly || focus_ < 0 || focus_ == v->cfg.seat) && deskTurn;
         if (!v->shown) ShowWindow(v->hwnd, SW_HIDE);
     }
     // With an editor registered, views go just below it (front to back, each one after the

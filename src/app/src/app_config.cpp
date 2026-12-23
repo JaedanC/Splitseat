@@ -121,9 +121,12 @@ multiseat::Config App::ToConfig() const
     c.assigned.insert(assigned_.begin(), assigned_.end());
     c.policy.insert(policy_.begin(), policy_.end());
     c.records.insert(records_.begin(), records_.end());
+    c.desks = desks_;
+    c.deskDevices.insert(deskOf_.begin(), deskOf_.end());
     c.display = layout_;
     c.hotkeyViews = hotkeyViews_;
     c.hotkeyNext = hotkeyNext_;
+    c.hotkeyDesk = hotkeyDesk_;
     c.steamPerSeat = steamPerSeat_;
     c.audioLatencyMs = audioLatencyMs_;
     c.signInTogether = signInTogether_;
@@ -157,9 +160,12 @@ void App::FromConfig(const multiseat::Config& c)
     assigned_ = { c.assigned.begin(), c.assigned.end() };
     policy_ = { c.policy.begin(), c.policy.end() };
     records_ = { c.records.begin(), c.records.end() };
+    desks_ = c.desks;
+    deskOf_ = { c.deskDevices.begin(), c.deskDevices.end() };
     layout_ = c.display;
     hotkeyViews_ = c.hotkeyViews;
     hotkeyNext_ = c.hotkeyNext;
+    hotkeyDesk_ = c.hotkeyDesk;
     steamPerSeat_ = c.steamPerSeat;
     audioLatencyMs_ = c.audioLatencyMs;
     signInTogether_ = c.signInTogether;
@@ -282,6 +288,7 @@ void App::NewConfig()
     seatCount_ = 2;
     hotkeyViews_ = multiseat::kDefaultHotkeyViews;
     hotkeyNext_ = multiseat::kDefaultHotkeyNext;
+    hotkeyDesk_ = multiseat::kDefaultHotkeyDesk;
     steamPerSeat_ = true;
     audioLatencyMs_ = 250;
     signInTogether_ = true;
@@ -294,6 +301,8 @@ void App::NewConfig()
     assigned_.clear();
     policy_.clear();
     records_.clear();
+    desks_.clear();
+    deskOf_.clear();
     selected_.clear();
     configPath_.clear();
     savedText_ = SerializeConfig();

@@ -138,7 +138,7 @@ void ServiceClient::Apply(const std::string& msg, double now)
     }
     case MsgType::ActiveState: {
         const uint8_t on = r.u8();
-        if (r.good()) { active = on ? 1 : 0; if (!on) { viewsHidden = false; focus = 0; } }
+        if (r.good()) { active = on ? 1 : 0; if (!on) { viewsHidden = false; focus = 0; deskTurns.clear(); } }
         break;
     }
     case MsgType::FocusState: {
@@ -147,6 +147,12 @@ void ServiceClient::Apply(const std::string& msg, double now)
         for (auto& s : seats) s = r.u8();
         const bool hidden = !r.atEnd() && r.u8() != 0;
         if (r.good() && !seats.empty()) { focus = f; focusSeats = std::move(seats); viewsHidden = hidden; }
+        break;
+    }
+    case MsgType::DeskState: {
+        std::vector<int> turns(r.u8());
+        for (auto& t : turns) t = r.u8();
+        if (r.good()) deskTurns = std::move(turns);
         break;
     }
     case MsgType::SeatAccounts: {
@@ -203,6 +209,15 @@ bool ServiceClient::SendViewsHidden(int hidden)
     if (!ch_) return false;
     Writer w(MsgType::SetViewsHidden);
     w.u8(hidden < 0 ? 0xFF : (uint8_t)(hidden ? 1 : 0));
+    return ch_->Write(w.data());
+}
+
+bool ServiceClient::SendDeskSeat(int desk, int seat)
+{
+    if (!ch_) return false;
+    Writer w(MsgType::SetDeskSeat);
+    w.u8((uint8_t)desk);
+    w.u8(seat < 0 ? 0xFF : (uint8_t)seat);
     return ch_->Write(w.data());
 }
 

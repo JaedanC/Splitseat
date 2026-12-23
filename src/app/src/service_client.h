@@ -39,6 +39,7 @@ public:
     bool SendConfig(const std::string& text);
     bool SendActive(bool on);    // Multiseat on/off
     bool SendFocus(int seat);    // KVM: this PC's keyboard and mouse to 'seat' (0 = the Desktop, -1 = next)
+    bool SendDeskSeat(int desk, int seat); // a shared desk to 'seat' (-1 = the next of its seats)
     bool SendViewsHidden(int hidden); // 0, 1, -1 = toggle
     bool SendSignOutSeats();     // only while Splitseat is off
     // Seat accounts. The password is only passed on (never kept); "" = forget.
@@ -63,6 +64,7 @@ public:
     int focus = 0;               // where the keyboards and mice go (multiseat::kFocusAssigned, a seat, kFocusAllDesktop)
     bool viewsHidden = false;    // seat screens hidden: everything types into the Desktop
     std::vector<int> focusSeats{ 0, 0xFE }; // the KVM cycle now (see protocol.h FocusState)
+    std::vector<int> deskTurns;  // shared desks: whose turn each is (DeskState; 0 = the Desktop)
     std::string lastError;       // last Error message from the service
     double lastErrorAt = -100;
     std::string lastAck;         // last Ack message (a request succeeded)

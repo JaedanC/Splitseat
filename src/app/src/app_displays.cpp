@@ -436,11 +436,23 @@ void App::PollCompositor()
         DisplayView& v = layout_.views[m.view];
         v.winX = m.x; v.winY = m.y; v.winW = m.w; v.winH = m.h;
     }
-    if (compositor_->TakeJustConnected()) { layoutSendPending_ = true; editorSent_ = (HWND)-1; focusSent_ = -1; hiddenSent_ = -1; }
+    if (compositor_->TakeJustConnected()) { layoutSendPending_ = true; editorSent_ = (HWND)-1; focusSent_ = -1; hiddenSent_ = -1; desksSent_.assign(1, -1); }
+    SyncDeskViews();
     if (compositor_->Connected() && (ViewsHidden() ? 1 : 0) != hiddenSent_) {
         multiseat::Writer w(multiseat::MsgType::CompositorHideViews);
         w.u8(ViewsHidden() ? 1 : 0);
         if (compositor_->Send(w.data())) hiddenSent_ = ViewsHidden() ? 1 : 0;
+    }
+    // Shared desks: whose turn each is (its views show only then).
+    if (compositor_->Connected()) {
+        std::vector<int> turns(desks_.size());
+        for (size_t d = 0; d < turns.size(); ++d) turns[d] = DeskTurn((int)d);
+        if (turns != desksSent_) {
+            multiseat::Writer w(multiseat::MsgType::CompositorDesks);
+            w.u8((uint8_t)turns.size());
+            for (int t : turns) w.u8((uint8_t)t);
+            if (compositor_->Send(w.data())) desksSent_ = turns;
+        }
     }
     // KVM: views of the seat that has the keyboard and mouse.
     if (compositor_->Connected() && Focus() != focusSent_) {
@@ -847,6 +859,8 @@ void App::UpdateViewNotices(double now)
         noticeFocus_ = -2;
         noticeHidden_ = -1;
         noticeUntil_ = 0;
+        noticeDeskTurns_.clear();
+        deskNotices_.clear();
         return;
     }
     const int focus = service_.focus, hidden = ViewsHidden() ? 1 : 0;
@@ -858,15 +872,71 @@ void App::UpdateViewNotices(double now)
     }
     noticeFocus_ = focus;
     noticeHidden_ = hidden;
-    if (hidden || now >= noticeUntil_) { viewNotices_.Clear(); return; }
 
+    // Shared desks: a turn that moved (not the first look) shows on the two seats' screens.
+    std::vector<int> turns(desks_.size());
+    for (size_t d = 0; d < turns.size(); ++d) turns[d] = DeskTurn((int)d);
+    if (noticeDeskTurns_.size() == turns.size())
+        for (size_t d = 0; d < turns.size(); ++d)
+            if (turns[d] != noticeDeskTurns_[d]) {
+                std::erase_if(deskNotices_, [&](const DeskNotice& n) { return n.desk == (int)d; });
+                deskNotices_.push_back({ (int)d, noticeDeskTurns_[d], turns[d], now + 4.0 });
+            }
+    noticeDeskTurns_ = turns;
+    std::erase_if(deskNotices_, [&](const DeskNotice& n) { return now >= n.until || n.desk >= (int)desks_.size(); });
+
+    std::vector<ViewNotices::Item> items;
+    if (hidden) { viewNotices_.Clear(); return; }
+    const auto status = compositor_->Status();
+    auto colour = [](const ImVec4& c) { return RGB((int)(c.x * 255), (int)(c.y * 255), (int)(c.z * 255)); };
+    if (now < noticeUntil_) AddFocusNotices(items, now);
+    for (const DeskNotice& n : deskNotices_) {
+        const multiseat::DeskConfig& desk = desks_[n.desk];
+        const float alpha = (float)std::clamp((n.until - now) / 0.6, 0.0, 1.0);
+        // The seat after this one, for the shortcut line.
+        int next = n.to;
+        for (int k = 1; k <= multiseat::kMaxSeats; ++k) {
+            const int s = (n.to + k) % multiseat::kMaxSeats;
+            if (s < seatCount_ && ((desk.seats >> s) & 1)) { next = s; break; }
+        }
+        auto who = [&](int s) { return (s == 0 ? "the " : "") + seats_[s].name; }; // "the Desktop", "Seat 2"
+        const std::wstring body = Wide("Its keyboard and mouse type into " + who(n.to) + " now.\n" + hotkeyDesk_ +
+                                       " on the desk's keyboard:  " + who(next) + "'s turn");
+        auto add = [&](const RECT& rc, int seat) {
+            ViewNotices::Item item;
+            item.view = rc;
+            item.title = Wide(seat == n.to ? desk.name + ": your turn (" + seats_[n.to].name + ")"
+                                           : desk.name + ": moved to " + who(n.to));
+            item.body = body;
+            item.dot = colour(seats_[n.to].color);
+            item.alpha = alpha;
+            items.push_back(std::move(item));
+        };
+        for (size_t i = 0; i < layout_.views.size() && i < status.size(); ++i) {
+            const DisplayView& v = layout_.views[i];
+            FRect r;
+            if (!status[i].shown || v.seat <= 0 || v.seat >= seatCount_ || (v.seat != n.from && v.seat != n.to) ||
+                !ViewDesktopRect(v, monitors_, r))
+                continue;
+            add({ (LONG)r.x0, (LONG)r.y0, (LONG)r.x1, (LONG)r.y1 }, v.seat);
+        }
+        if (n.to == 0) // the Desktop's turn: its screen shows the Desktop again
+            if (const MonitorInfo* m = FindMonitor(monitors_, desk.monitor)) add(m->rect, 0);
+    }
+    viewNotices_.Set(items, 1.0f, now);
+}
+
+// The KVM notice on every shown seat screen: where all the keyboards and mice go now.
+void App::AddFocusNotices(std::vector<ViewNotices::Item>& items, double now)
+{
+    const int focus = service_.focus;
     const auto& cycle = service_.focusSeats;
     const auto at = std::find(cycle.begin(), cycle.end(), focus);
     const int next = cycle.empty() ? multiseat::kFocusAssigned : cycle[at == cycle.end() ? 0 : (size_t)(at - cycle.begin() + 1) % cycle.size()];
     auto colour = [](const ImVec4& c) { return RGB((int)(c.x * 255), (int)(c.y * 255), (int)(c.z * 255)); };
+    const float alpha = (float)std::clamp((noticeUntil_ - now) / 0.6, 0.0, 1.0);
     const std::wstring body = Wide(hotkeyNext_ + ":  " + FocusName(next) + "\n" + hotkeyViews_ + ":  hide the seat screens, everything to the " + seats_[0].name);
     const auto status = compositor_->Status();
-    std::vector<ViewNotices::Item> items;
     for (size_t i = 0; i < layout_.views.size() && i < status.size(); ++i) {
         const DisplayView& v = layout_.views[i];
         FRect r;
@@ -886,10 +956,9 @@ void App::UpdateViewNotices(double now)
         }
         item.title = Wide(title);
         item.body = body;
+        item.alpha = alpha;
         items.push_back(std::move(item));
     }
-    const float alpha = (float)std::clamp((noticeUntil_ - now) / 0.6, 0.0, 1.0);
-    viewNotices_.Set(items, alpha, now);
 }
 
 void App::DrawShortcutsPopup()
@@ -900,12 +969,14 @@ void App::DrawShortcutsPopup()
     ImGui::TextUnformatted("and on this PC's other keyboards while this window runs.");
     ImGui::Spacing();
     struct Row { const char* what; const char* help; std::string* value; const char* def; };
-    Row rows[2] = {
+    constexpr int kRows = 3;
+    Row rows[kRows] = {
         { "Show / hide the seat screens", "Hidden: you see the Desktop and every keyboard and mouse types into it.", &hotkeyViews_, multiseat::kDefaultHotkeyViews },
-        { "Keyboards + mice: next step (KVM)", "Each to its own seat > all to Seat 1 > all to Seat 2 ... > all to the Desktop > ...", &hotkeyNext_, multiseat::kDefaultHotkeyNext },
+        { "All keyboards + mice: next step", "Each to its own seat > all to Seat 1 > all to Seat 2 ... > all to the Desktop > ...", &hotkeyNext_, multiseat::kDefaultHotkeyNext },
+        { "Shared desk: next seat (KVM)", "On a shared desk's own keyboard, while each keyboard and mouse goes to its own seat.", &hotkeyDesk_, multiseat::kDefaultHotkeyDesk },
     };
     if (ImGui::BeginTable("keys", 3, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg)) {
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < kRows; ++i) {
             ImGui::PushID(i);
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -949,10 +1020,12 @@ void App::DrawShortcutsPopup()
             if ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) h.mods |= multiseat::kHotkeyWin;
             const std::string problem = multiseat::HotkeyProblem(h);
             const std::string text = multiseat::FormatHotkey(h);
-            const std::string& other = capturing_ == 0 ? hotkeyNext_ : hotkeyViews_;
+            std::string taken;
+            for (int r = 0; r < kRows; ++r)
+                if (r != capturing_ && *rows[r].value == text) taken = rows[r].what;
             if (!problem.empty()) captureError_ = text + ": " + problem + ".";
-            else if (text == other) captureError_ = text + " is already the other shortcut.";
-            else { (capturing_ == 0 ? hotkeyViews_ : hotkeyNext_) = text; capturing_ = -1; captureError_.clear(); }
+            else if (!taken.empty()) captureError_ = text + " is already \"" + taken + "\".";
+            else { *rows[capturing_].value = text; capturing_ = -1; captureError_.clear(); }
             break;
         }
     }
@@ -960,7 +1033,8 @@ void App::DrawShortcutsPopup()
     ImGui::TextColored(kDim, "Saved with the config; Splitseat uses them as soon as the config is applied (switching on applies it).");
     ImGui::Checkbox("Show a small \"seat screens hidden\" notice at the top of the screen while they are hidden", &notice_.enabled);
     ImGui::Checkbox("Remind the players of these shortcuts on their screens when Splitseat starts", &viewHints_);
-    ImGui::TextColored(kDim, "A KVM switch, and the screens coming back, always show a short notice on every seat screen.");
+    ImGui::TextColored(kDim, "A KVM switch, and the screens coming back, always show a short notice on every seat screen;\n"
+                             "a shared desk's switch shows one on the screens of the seats it moved between.");
     if (ImGui::Button("Close")) { capturing_ = -1; ImGui::CloseCurrentPopup(); }
     ImGui::EndPopup();
 }

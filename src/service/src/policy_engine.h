@@ -85,8 +85,13 @@ public:
     bool ViewsHidden() const { return viewsHidden_; }
     int Focus() const { return focus_; }
     std::vector<int> FocusSeats() const; // the KVM cycle now: kFocusAssigned, seats, kFocusAllDesktop
-    // Called (on any thread) when the focus or the list of seats it can move to changes.
+    // Called (on any thread) when the focus or the list of seats it can move to changes, or a
+    // shared desk changes seats.
     void SetFocusCallback(std::function<void()> cb) { onFocus_ = std::move(cb); }
+    // Shared desks (Config::desks): give desk 'desk' to 'seat' (-1 = the next of its seats). The
+    // seat must be one of the desk's and able to take input (or the Desktop). "" on success.
+    std::string SetDeskSeat(int desk, int seat);
+    std::vector<int> DeskTurns() const; // the seat whose turn each desk is (0 = the Desktop)
     // Called when Ctrl+Alt+PageDown could not switch (why), so the person at the PC can be told.
     void SetHotkeyErrorCallback(std::function<void(const std::string&)> cb) { onHotkeyError_ = std::move(cb); }
 
@@ -154,7 +159,7 @@ private:
     std::map<std::string, std::pair<ULONG, std::string>> FullRoutesLocked() const; // base + KVM focus
     bool PushRoutesLocked(multiseat::InputClient& in, const std::map<std::string, std::pair<ULONG, std::string>>& want, bool log);
     // Shortcuts from the config, given to the input filter by HotkeyLoop.
-    multiseat::Hotkey hotkeys_[2]; // [MSIN_HOTKEY_NEXT_SEAT, MSIN_HOTKEY_VIEWS], under focusMu_
+    multiseat::Hotkey hotkeys_[3]; // [MSIN_HOTKEY_NEXT_SEAT, MSIN_HOTKEY_VIEWS, MSIN_HOTKEY_DESK], under focusMu_
     bool hotkeysDirty_ = true;
     void TakeHotkeys(const multiseat::Config& c);
     // The KVM cycle: kFocusAssigned, the seats that can take input, kFocusAllDesktop.
@@ -173,4 +178,12 @@ private:
     std::thread hotkeyThread_;
     std::function<void()> onFocus_;
     std::function<void(const std::string&)> onHotkeyError_;
+    // Shared desks, under focusMu_: the seats each takes turns between, its keyboard/mouse
+    // collections ([keyboard, mouse]), and whose turn it is. Its devices are assigned to no seat,
+    // so the Desktop's turn needs no route; another seat's turn routes them to that seat's virtual
+    // keyboard and mouse (FullRoutesLocked).
+    std::vector<uint64_t> deskSeats_;
+    std::vector<std::array<std::set<std::string>, 2>> deskInputs_;
+    std::vector<int> deskTurn_;
+    int NextDeskSeatLocked(int desk) const; // -1: none can take it
 };

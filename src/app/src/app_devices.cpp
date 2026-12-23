@@ -345,6 +345,7 @@ void App::RememberDevice(const std::string& instanceId)
 
 void App::Assign(const std::string& instanceId, int seat)
 {
+    deskOf_.erase(instanceId); // in one place at a time: a seat, a shared desk, or neither
     if (seat < 0) {
         assigned_.erase(instanceId);
         records_.erase(instanceId);

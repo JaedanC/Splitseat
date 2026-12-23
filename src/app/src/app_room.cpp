@@ -478,7 +478,7 @@ void App::RetileMonitor(const std::string& monitorId)
 {
     std::vector<int> here;
     for (int i = 0; i < (int)layout_.views.size(); ++i)
-        if (layout_.views[i].monitor == monitorId) here.push_back(i);
+        if (layout_.views[i].monitor == monitorId && layout_.views[i].desk == 0) here.push_back(i); // a desk's views fill the screen
     // Keep their order on screen: top to bottom, then left to right.
     std::stable_sort(here.begin(), here.end(), [&](int a, int b) {
         const auto& va = layout_.views[a];
@@ -572,12 +572,13 @@ float App::DrawRoomScreens(ImVec2 at, float maxW, float maxH)
             if (v.IsWindow() || v.monitor != id || v.seat < 0 || v.seat >= seatCount_) continue;
             const float iw = b.x - a.x - gap * 2, ih = b.y - a.y - gap * 2;
             const ImVec2 va(a.x + gap + v.x * iw, a.y + gap + v.y * ih), vb(va.x + v.w * iw, va.y + v.h * ih);
-            const bool part = v.focusOnly || v.kvmGroup != 0; // shown only some of the time
+            const bool part = v.focusOnly || v.kvmGroup != 0 || v.desk > 0; // shown only some of the time
             dl->AddRectFilled(ImVec2(va.x + 1, va.y + 1), ImVec2(vb.x - 1, vb.y - 1), Col(seats_[v.seat].color, part ? 0.45f : 0.9f), fs * 0.15f);
             if (v.x < 0.05f && v.y < 0.05f) desktopLabel = false;
             dl->PushClipRect(va, vb, true);
             dl->AddText(ImVec2(va.x + fs * 0.35f, va.y + fs * 0.2f), IM_COL32_WHITE, seats_[v.seat].name.c_str());
-            if (part) dl->AddText(ImVec2(va.x + fs * 0.35f, va.y + fs * 1.2f), IM_COL32(255, 255, 255, 200), v.focusOnly ? "on focus" : "KVM");
+            if (part) dl->AddText(ImVec2(va.x + fs * 0.35f, va.y + fs * 1.2f), IM_COL32(255, 255, 255, 200),
+                                  v.desk > 0 ? "shared desk" : v.focusOnly ? "on focus" : "KVM");
             dl->PopClipRect();
         }
         dl->PushClipRect(a, b, true);
@@ -816,6 +817,24 @@ void App::DrawRoom()
         DrawSeatColumn(s, colW, tiles);
     }
 
+    // ---- shared desks (KVM): devices the seats take turns at, in the same grid
+    ImGui::Dummy(ImVec2(0, fs * 0.3f));
+    for (int d = 0; d < (int)desks_.size(); ++d) {
+        if (d % perRow) ImGui::SameLine(0, gap);
+        DrawDeskCard(d, colW, tiles);
+        if (d >= (int)desks_.size()) break; // removed
+    }
+    if ((int)desks_.size() < multiseat::kMaxDesks) {
+        if (ImGui::SmallButton("+ Shared desk (KVM)")) {
+            multiseat::DeskConfig desk;
+            desk.name = "Shared desk " + std::to_string(desks_.size() + 1);
+            desk.seats = 1ull | (seatCount_ > 1 ? 2ull : 0ull); // the Desktop and Seat 1 to start with
+            desks_.push_back(desk);
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(kDim, "A keyboard, mouse, headset and screen that several seats take turns at, like a KVM switch.");
+    }
+
     // ---- not assigned
     ImGui::Dummy(ImVec2(0, fs * 0.3f));
     const ImGuiPayload* dragging = ImGui::GetDragDropPayload();
@@ -834,7 +853,7 @@ void App::DrawRoom()
     const float tileW = (tw - gap * (perLine - 1)) / perLine;
     int n = 0;
     for (const RoomTile& t : tiles) {
-        if (t.seat >= 0) continue;
+        if (t.seat >= 0 || t.desk >= 0) continue;
         if (n++ % perLine) ImGui::SameLine(0, gap); // a row is as tall as its tallest tile
         ImGui::BeginGroup();
         DrawDeviceTile(t, tileW);

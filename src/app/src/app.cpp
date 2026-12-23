@@ -183,7 +183,7 @@ void App::DrawMenuBar()
         ImGui::SetItemTooltip(off ? "Signs every seat session out (closing whatever runs in them)."
                                   : "Turn Splitseat off first.");
         ImGui::Separator();
-        if (ImGui::MenuItem("Clear all assignments")) { assigned_.clear(); records_.clear(); }
+        if (ImGui::MenuItem("Clear all assignments")) { assigned_.clear(); records_.clear(); deskOf_.clear(); }
         ImGui::EndMenu();
     }
     DrawServiceMenu();

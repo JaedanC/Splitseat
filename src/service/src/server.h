@@ -74,6 +74,7 @@ private:
     void SignOutSeats(bool force = true);
     std::string ActiveMessage() const;
     std::string FocusMessage() const;
+    std::string DeskMessage() const; // DeskState
     std::string SeatAccountsMessage();
     bool ConsoleOrAdmin(const ClientPtr& c);       // elevated administrator, or anyone in the console session
     bool AdminAtConsoleOrElevated(const ClientPtr& c); // also an administrator's UAC-filtered token at the console

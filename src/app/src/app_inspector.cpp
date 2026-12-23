@@ -430,7 +430,9 @@ void App::DrawDevicePanel(bool details)
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted(active ? "In use now" : "Quiet");
         ImGui::SameLine();
-        const std::string current = f.owner >= 0 ? seats_[f.owner].name + (f.inherited ? " (via " + DeviceLabel(f.fromId) + ")" : "") : "Not assigned";
+        const int desk = f.owner < 0 ? DeskOfNode(idx) : -1;
+        const std::string current = f.owner >= 0 ? seats_[f.owner].name + (f.inherited ? " (via " + DeviceLabel(f.fromId) + ")" : "")
+                                  : desk >= 0 ? desks_[desk].name : "Not assigned";
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (f.owner >= 0) ImGui::PushStyleColor(ImGuiCol_Text, seats_[f.owner].color);
         const bool combo = ImGui::BeginCombo("##seat", current.c_str());
@@ -441,7 +443,9 @@ void App::DrawDevicePanel(bool details)
                 if (ImGui::Selectable(seats_[s].name.c_str(), f.owner == s)) DropDevice(n.instanceId, s);
                 ImGui::PopStyleColor();
             }
-            if (ImGui::Selectable("Not assigned: every seat can use it", f.owner < 0)) Assign(n.instanceId, -1);
+            for (int d = 0; d < (int)desks_.size(); ++d)
+                if (ImGui::Selectable((desks_[d].name + " (shared desk)").c_str(), desk == d)) PutInDesk(n.instanceId, d);
+            if (ImGui::Selectable("Not assigned: every seat can use it", f.owner < 0 && desk < 0)) Assign(n.instanceId, -1);
             ImGui::EndCombo();
         }
         ImGui::SetItemTooltip("Which seat this device belongs to. Or drag its tile onto a seat.");

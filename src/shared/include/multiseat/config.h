@@ -76,15 +76,30 @@ struct DeviceRecord {
     bool hasSerial = false;
 };
 
+// A shared desk (KVM): a keyboard, mouse, sound device and screen that one seat at a time uses.
+// Its devices belong to no seat (so while it is the Desktop's turn they simply work here); the
+// service routes them to the seat whose turn it is, and the compositor shows that seat on the
+// desk's screen. The "next seat" shortcut pressed on the desk's own keyboard moves the desk on
+// (docs/design-notes.md, "Shared desks").
+struct DeskConfig {
+    std::string name;
+    uint64_t seats = 0;    // the seats it takes turns between (bit = seat index, 0 = the Desktop)
+    std::string monitor;   // the desk's screen: monitor instance ID (upper-case), empty = none
+};
+inline constexpr int kMaxDesks = 8;
+
 struct Config {
     int seatCount = 2;                            // the Desktop + seatCount - 1 seats
     std::array<SeatConfig, kMaxSeats> seats;
     std::map<std::string, int> assigned;          // instance ID (upper-case) -> seat index
     std::map<std::string, DevicePolicy> policy;
-    std::map<std::string, DeviceRecord> records;  // for assigned devices
+    std::map<std::string, DeviceRecord> records;  // for assigned devices (and desk devices)
+    std::vector<DeskConfig> desks;                // at most kMaxDesks
+    std::map<std::string, int> deskDevices;       // instance ID (upper-case) -> desk index; never also in 'assigned'
     DisplayLayout display;                        // where seats' screens appear
     std::string hotkeyViews = kDefaultHotkeyViews; // show/hide every seat screen (everything types into the Desktop while hidden)
     std::string hotkeyNext = kDefaultHotkeyNext;   // this PC's keyboard and mouse to the next seat
+    std::string hotkeyDesk = kDefaultHotkeyDesk;   // on a shared desk's keyboard: the desk to its next seat
     // Applications: let each seat run its own Steam. Steam signs out the Steam of every other
     // Windows session when it starts (through its machine-wide event, see service/src/steam_guard.h);
     // while Multiseat is on, the service stops that.

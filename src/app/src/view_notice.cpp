@@ -44,7 +44,6 @@ void ViewNotices::Set(const std::vector<Item>& items, float alpha, double now)
         panels_.pop_back();
     }
     while (panels_.size() < items.size()) panels_.push_back(std::make_unique<Panel>());
-    const BYTE a = (BYTE)std::clamp((int)(alpha * 235.0f), 0, 235);
     const bool raise = now - raisedAt_ > 0.5; // seat screens are topmost too: stay above them
     if (raise) raisedAt_ = now;
     for (size_t i = 0; i < items.size(); ++i) {
@@ -67,6 +66,7 @@ void ViewNotices::Set(const std::vector<Item>& items, float alpha, double now)
             Place(p);
             InvalidateRect(p.hwnd, nullptr, TRUE);
         }
+        const BYTE a = (BYTE)std::clamp((int)(alpha * items[i].alpha * 235.0f), 0, 235);
         if (created || a != p.alpha) {
             p.alpha = a;
             SetLayeredWindowAttributes(p.hwnd, 0, a, LWA_ALPHA);

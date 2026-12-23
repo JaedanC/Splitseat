@@ -28,7 +28,7 @@ bool SameView(const DisplayView& a, const DisplayView& b)
     return a.seat == b.seat && a.monitor == b.monitor && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h && a.winX == b.winX &&
            a.winY == b.winY && a.winW == b.winW && a.winH == b.winH && a.fit == b.fit && a.kvmGroup == b.kvmGroup &&
            a.seatMonitor == b.seatMonitor && a.native == b.native && a.resW == b.resW && a.resH == b.resH &&
-           a.focusOnly == b.focusOnly && a.hz == b.hz && a.keepAspect == b.keepAspect;
+           a.focusOnly == b.focusOnly && a.hz == b.hz && a.keepAspect == b.keepAspect && a.desk == b.desk;
 }
 
 } // namespace
@@ -45,6 +45,7 @@ bool DisplayLayout::operator==(const DisplayLayout& o) const
 //      | "focus" (shown only while the seat has the keyboard and mouse) or "always"
 //      | refresh rate in Hz, or "monitor" (the physical monitor's)
 //      | "keep-aspect" (resizing keeps the fixed resolution's aspect ratio) or "free"
+//      | "desk N" (a shared desk's view: shown only during the seat's turn there) or "-"
 std::string SerializeDisplayLayout(const DisplayLayout& l)
 {
     std::ostringstream o;
@@ -60,6 +61,7 @@ std::string SerializeDisplayLayout(const DisplayLayout& l)
         if (v.hz > 0) o << v.hz;
         else o << "monitor";
         o << " | " << (v.keepAspect ? "keep-aspect" : "free");
+        if (v.desk > 0) o << " | desk " << v.desk;
         o << "\n";
     }
     for (auto& [group, view] : l.kvmActive) o << "kvm=" << group << " " << view << "\n";
@@ -98,6 +100,7 @@ void ParseDisplayLine(const std::string& key, const std::string& value, DisplayL
     if (f.size() > 9 && f[9] != "monitor") v.hz = std::clamp(atoi(f[9].c_str()), 0, kMaxSeatHz);
     if (v.hz && v.hz < kMinSeatHz) v.hz = kMinSeatHz;
     if (f.size() > 10) v.keepAspect = f[10] == "keep-aspect";
+    if (f.size() > 11 && f[11].rfind("desk ", 0) == 0) v.desk = std::max(0, atoi(f[11].c_str() + 5));
     v.w = std::clamp(v.w, 0.01f, 1.0f);
     v.h = std::clamp(v.h, 0.01f, 1.0f);
     v.winW = std::max(v.winW, 64);

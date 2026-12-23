@@ -10,6 +10,7 @@ add_executable(multiseat_frontend WIN32
   src/app_vinput.cpp
   src/app_applications.cpp
   src/app_room.cpp
+  src/app_desks.cpp
   src/app_tiles.cpp
   src/app_inspector.cpp
   src/app_about.cpp

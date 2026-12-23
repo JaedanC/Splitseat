@@ -63,6 +63,7 @@
 #define MSIN_MAX_HOTKEYS      4
 #define MSIN_HOTKEY_NEXT_SEAT 0   /* default Ctrl+Alt+PageDown */
 #define MSIN_HOTKEY_VIEWS     1   /* default Ctrl+Alt+PageUp */
+#define MSIN_HOTKEY_DESK      2   /* default Ctrl+Alt+Insert: a shared desk's next seat (set by the service) */
 
 #define MSIN_HOTKEY_MOD_CTRL  1   /* either side; the held set must match exactly */
 #define MSIN_HOTKEY_MOD_ALT   2

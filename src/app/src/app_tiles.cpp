@@ -174,6 +174,7 @@ std::vector<App::RoomTile> App::CollectRoomTiles() const
         t.idx = idx;
         t.id = tree_.nodes[idx].instanceId;
         t.seat = EffectiveFeed(idx).owner;
+        if (t.seat < 0) t.desk = DeskOfNode(idx);
         t.partOf = partOf;
         out.push_back(t);
     };
@@ -189,6 +190,12 @@ std::vector<App::RoomTile> App::CollectRoomTiles() const
         if ((k == DeviceKind::Hid || k == DeviceKind::UsbDevice) && !direct) continue; // vendor and storage devices: when assigned
         const int above = assignedAbove(idx);
         if (above >= 0 && !direct) continue;                                           // a part of its hub's tile
+        if (!direct && !deskOf_.count(id))                                             // a part of its desk hub's tile
+            if (const int d = DeskOfNode(idx); d >= 0) {
+                bool deskAbove = false;
+                for (int p = tree_.nodes[idx].parent; p >= 0 && !deskAbove; p = tree_.nodes[p].parent) deskAbove = deskOf_.count(tree_.nodes[p].instanceId) > 0;
+                if (deskAbove) continue;
+            }
         add(idx, above >= 0 && EffectiveFeed(above).owner != EffectiveFeed(idx).owner ? above : -1);
     }
     for (const auto& [id, seat] : assigned_) {
@@ -207,6 +214,16 @@ std::vector<App::RoomTile> App::CollectRoomTiles() const
             if (functions_.count(p) || assigned_.count(tree_.nodes[p].instanceId)) parent = p;
         if (parent >= 0 && EffectiveFeed(parent).owner == seat && !IsContainerKind(tree_.nodes[idx].kind)) continue;
         add(idx, parent >= 0 && !IsContainerKind(tree_.nodes[idx].kind) ? parent : -1);
+    }
+    for (const auto& [id, desk] : deskOf_) { // desk devices that are unplugged: still shown in their desk
+        if (tree_.Find(id) >= 0) {
+            if (const int idx = tree_.Find(id); !listed.count(idx) && !IsContainerKind(tree_.nodes[idx].kind)) add(idx, -1);
+            continue;
+        }
+        RoomTile t;
+        t.id = id;
+        t.desk = desk;
+        out.push_back(t);
     }
     std::sort(out.begin(), out.end(), [&](const RoomTile& a, const RoomTile& b) {
         auto rank = [&](const RoomTile& t) {

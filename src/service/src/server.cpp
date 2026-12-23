@@ -250,7 +250,10 @@ bool Server::Start(std::string& err)
         report.Write(w);
         BroadcastToFrontends(w.data());
     });
-    engine_->SetFocusCallback([this] { BroadcastToFrontends(FocusMessage()); });
+    engine_->SetFocusCallback([this] {
+        BroadcastToFrontends(FocusMessage());
+        BroadcastToFrontends(DeskMessage());
+    });
     engine_->SetHotkeyErrorCallback([this](const std::string& why) { BroadcastToFrontends(ErrorMessage(why)); });
     // Seats nobody is signed in to: start their session through the protocol provider.
     engine_->SetSeatStarter([this](int seat) {
@@ -451,6 +454,7 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
             SendTo(c, DriverStatusMessage());
             SendTo(c, ActiveMessage());
             SendTo(c, FocusMessage());
+            SendTo(c, DeskMessage());
         }
         return true;
     }
@@ -790,6 +794,16 @@ bool Server::Handle(const ClientPtr& c, const std::string& msg)
         if (!error.empty()) SendTo(c, ErrorMessage(error));
         return true;
     }
+    case MsgType::SetDeskSeat: {
+        const int desk = r.u8(), seat = r.u8();
+        if (!r.good()) return false;
+        std::string error;
+        if (!ConsoleOrAdmin(c)) error = "only an administrator or the person at this PC may switch a shared desk";
+        else if (!active_ || !engine_) error = "Splitseat is off";
+        else error = engine_->SetDeskSeat(desk, seat == 0xFF ? -1 : seat);
+        if (!error.empty()) SendTo(c, ErrorMessage(error));
+        return true;
+    }
     case MsgType::SetViewsHidden: {
         const int hidden = r.u8();
         if (!r.good()) return false;
@@ -975,6 +989,15 @@ std::string Server::SeatAccountsMessage()
         w.str(stored ? Utf8(account) : std::string());
     }
     w.str(AccountRightsProblem(consoleMode_));
+    return w.data();
+}
+
+std::string Server::DeskMessage() const
+{
+    Writer w(MsgType::DeskState);
+    const std::vector<int> turns = engine_ ? engine_->DeskTurns() : std::vector<int>{};
+    w.u8((uint8_t)std::min<size_t>(turns.size(), kMaxDesks));
+    for (size_t d = 0; d < turns.size() && d < (size_t)kMaxDesks; ++d) w.u8((uint8_t)turns[d]);
     return w.data();
 }
 

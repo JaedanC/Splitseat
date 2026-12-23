@@ -105,6 +105,11 @@ enum class MsgType : uint16_t {
     // The credential provider in a session's LogonUI (lock screen): u32 session. The service
     // checks that the caller is LogonUI in that session, and answers SeatUnlockReply.
     SeatUnlock = 44,
+    // Shared desks (Config::desks): give desk u8 desk to seat u8 seat (0xFF = the next of its
+    // seats, like its keyboard's shortcut). Only seats that can take input (signed in by
+    // Splitseat) and the Desktop. Administrators, or anyone in the console session.
+    // Nothing on success (DeskState to frontends), Error otherwise.
+    SetDeskSeat = 45,
 
     // service -> client
     Welcome = 100,    // u32 protocolVersion, str serviceBuild, u8 consoleMode, u32 serviceSession, str configPath
@@ -139,6 +144,9 @@ enum class MsgType : uint16_t {
     // carrying its XUSB interface). Sent every ~100 ms while any is in use. The service reads every
     // controller; a frontend cannot read another seat's.
     PadActivity = 174,
+    // service -> frontends: u8 n, n x u8 the seat whose turn each shared desk is (Config::desks
+    // order; 0 = the Desktop, also while Splitseat is off). After Welcome and whenever it changes.
+    DeskState = 175,
 
     // Compositor control pipe (CompositorPipeName(): frontend <-> MultiseatCompositor in the
     // same session; not the service pipe).
@@ -150,6 +158,8 @@ enum class MsgType : uint16_t {
                                //   the editor can never end up hidden behind them
     CompositorHideViews = 204, // u8 hidden (also toggled by Ctrl+Alt+End)
     CompositorFocus = 205,     // u8 seat that has this PC's keyboard and mouse (0 = this PC)
+    CompositorDesks = 206,     // u8 n, n x u8 the seat whose turn each shared desk is: a view with
+                               //   desk d is shown only while it is its seat's turn at desk d
     // compositor -> frontend
     CompositorStatus = 210,    // u32 count, then per view: u32 index, u8 ViewState, u32 session,
                                //   u32 width, u32 height, u32 fps*10, u32 latency avg us,

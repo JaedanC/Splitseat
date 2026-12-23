@@ -25,6 +25,7 @@ struct Hotkey {
 
 inline constexpr char kDefaultHotkeyViews[] = "Ctrl+Alt+PageUp";    // show/hide every seat screen (go to the Desktop)
 inline constexpr char kDefaultHotkeyNext[] = "Ctrl+Alt+PageDown"; // this PC's keyboard and mouse to the next seat
+inline constexpr char kDefaultHotkeyDesk[] = "Ctrl+Alt+Insert";   // a shared desk's keyboard: that desk to its next seat
 
 // Keys a shortcut may use (letters, digits, F1-F12, navigation keys); count in 'n'.
 const HotkeyKey* HotkeyKeys(size_t& n);
