@@ -32,7 +32,7 @@ HANDLE OpenControl()
     return h;
 }
 
-const char* ModeName(ULONG m) { return m == MSIN_MODE_DROP ? "drop" : m == MSIN_MODE_REDIRECT ? "redirect" : "pass"; }
+const char* ModeName(ULONG m) { return m == MSIN_MODE_DROP ? "drop" : m == MSIN_MODE_REDIRECT ? "redirect" : m == MSIN_MODE_COPY ? "also" : "pass"; }
 const char* KindName(ULONG k) { return k == MSIN_KIND_KEYBOARD ? "keyboard" : k == MSIN_KIND_MOUSE ? "mouse" : "(not connected)"; }
 
 std::wstring Label(const std::wstring& instance)
@@ -69,8 +69,8 @@ int Status(HANDLE h)
     printf("Routes: %lu\n", st->RouteCount);
     for (ULONG i = 0; i < st->RouteCount; ++i) {
         const auto& r = st->Routes[i];
-        printf("  %ls -> %s%s%ls\n", Label(r.InstanceId).c_str(), ModeName(r.Mode), r.Mode == MSIN_MODE_REDIRECT ? " " : "",
-               r.Mode == MSIN_MODE_REDIRECT ? Label(r.TargetInstanceId).c_str() : L"");
+        printf("  %ls -> %s%s%ls\n", Label(r.InstanceId).c_str(), ModeName(r.Mode), r.Mode == MSIN_MODE_REDIRECT || r.Mode == MSIN_MODE_COPY ? " " : "",
+               r.Mode == MSIN_MODE_REDIRECT || r.Mode == MSIN_MODE_COPY ? Label(r.TargetInstanceId).c_str() : L"");
     }
     free(st);
     return 0;

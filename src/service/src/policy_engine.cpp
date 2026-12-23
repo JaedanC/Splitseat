@@ -470,16 +470,30 @@ std::map<std::string, std::pair<ULONG, std::string>> PolicyEngine::FullRoutesLoc
     return routes;
 }
 
-// Makes the filter's routes exactly 'want' (devices it is not attached to are skipped).
-bool PolicyEngine::PushRoutesLocked(InputClient& client, const std::map<std::string, std::pair<ULONG, std::string>>& want, bool log)
+PolicyEngine::CopySet PolicyEngine::FullCopiesLocked() const
+{
+    const int f = focus_;
+    if (f == kFocusAllDesktop || (f > 0 && f < kMaxSeats)) return {}; // all to one seat: no Broadcast
+    // A shared desk's device is assigned to no seat, so it has no copies to leave out.
+    return baseCopies_;
+}
+
+// Makes the filter's routes exactly 'want' and its copies exactly 'copies' (devices it is not
+// attached to are skipped).
+bool PolicyEngine::PushRoutesLocked(InputClient& client, const std::map<std::string, std::pair<ULONG, std::string>>& want,
+                                    const CopySet& copies, bool log)
 {
     std::unique_ptr<MSIN_STATUS> st = client.Query();
     if (!st) return false;
     std::set<std::string> attached;
     for (ULONG i = 0; i < st->DeviceCount; ++i) attached.insert(WideToUtf8Upper(st->Devices[i].InstanceId));
     std::map<std::string, std::pair<ULONG, std::string>> current;
-    for (ULONG i = 0; i < st->RouteCount; ++i)
-        current[WideToUtf8Upper(st->Routes[i].InstanceId)] = { st->Routes[i].Mode, WideToUtf8Upper(st->Routes[i].TargetInstanceId) };
+    CopySet currentCopies;
+    for (ULONG i = 0; i < st->RouteCount && i < MSIN_MAX_ROUTES; ++i) {
+        const std::string inst = WideToUtf8Upper(st->Routes[i].InstanceId), target = WideToUtf8Upper(st->Routes[i].TargetInstanceId);
+        if (st->Routes[i].Mode == MSIN_MODE_COPY) currentCopies.insert({ inst, target });
+        else current[inst] = { st->Routes[i].Mode, target };
+    }
     for (auto& [inst, r] : want) {
         if (!attached.count(inst)) continue;
         auto c = current.find(inst);
@@ -489,6 +503,14 @@ bool PolicyEngine::PushRoutesLocked(InputClient& client, const std::map<std::str
     }
     for (auto& [inst, r] : current)
         if (!want.count(inst) && client.ClearRoute(inst) && log) Log("Route %s cleared", inst.c_str());
+    if (!copies.empty() || !currentCopies.empty()) {
+        if (client.Version() < 2) return true; // an older driver: no copies (the device panel says so)
+        for (auto& c : copies)
+            if (attached.count(c.first) && !currentCopies.count(c) && client.SetCopy(c.first, c.second) && log)
+                Log("Route %s -> also %s", c.first.c_str(), c.second.c_str());
+        for (auto& c : currentCopies)
+            if (!copies.count(c) && client.ClearCopy(c.first, c.second) && log) Log("Route %s: copy to %s cleared", c.first.c_str(), c.second.c_str());
+    }
     return true;
 }
 
@@ -522,7 +544,7 @@ std::string PolicyEngine::SetFocus(int seat)
         // they are shown again.
         if (!viewsHidden_) {
             if (!focusInput_.IsOpen() && !focusInput_.Open()) return "input filter: " + focusInput_.LastError();
-            PushRoutesLocked(focusInput_, FullRoutesLocked(), false);
+            PushRoutesLocked(focusInput_, FullRoutesLocked(), FullCopiesLocked(), false);
         }
     }
     Log("Keyboards and mice: %s", seat == kFocusAssigned    ? "each to the seat it is assigned to"
@@ -562,7 +584,7 @@ std::string PolicyEngine::SetDeskSeat(int desk, int seat)
         deskTurn_[desk] = seat;
         if (!viewsHidden_) {
             if (!focusInput_.IsOpen() && !focusInput_.Open()) return "input filter: " + focusInput_.LastError();
-            PushRoutesLocked(focusInput_, FullRoutesLocked(), false);
+            PushRoutesLocked(focusInput_, FullRoutesLocked(), FullCopiesLocked(), false);
         }
     }
     Log("Shared desk %d: %s's turn", desk + 1, SeatLabel(seat).c_str());
@@ -587,7 +609,7 @@ void PolicyEngine::SetViewsHidden(int hidden)
         if (!want) focus_ = kFocusAssigned; // screens back: each keyboard and mouse to its own seat again
         if (focusInput_.IsOpen() || focusInput_.Open()) {
             if (want) focusInput_.ClearRoute(""); // every keyboard and mouse: the Desktop
-            else PushRoutesLocked(focusInput_, FullRoutesLocked(), false);
+            else PushRoutesLocked(focusInput_, FullRoutesLocked(), FullCopiesLocked(), false);
         }
     }
     Log("Seat screens %s", viewsHidden_ ? "hidden: every keyboard and mouse types into the Desktop" : "shown again");
@@ -966,6 +988,7 @@ void PolicyEngine::ApplyOnce()
 
     // Desired driver state.
     std::map<std::string, std::pair<ULONG, std::string>> routes; // collection -> (mode, target)
+    CopySet copies;                                              // Broadcast: (collection, also into)
     std::map<std::string, uint64_t> policies;                    // instance -> allowed sessions
     std::map<std::string, std::pair<std::string, int>> owners;   // instance -> (config key, seat)
     std::map<std::string, std::string> labels;
@@ -1084,20 +1107,35 @@ void PolicyEngine::ApplyOnce()
         const bool enabled = seatEnabled(seat);
         const auto pol = cfg.policy.find(id);
         const SharingMode mode = pol != cfg.policy.end() ? pol->second.mode : SharingMode::Exclusive;
-        if (mode != SharingMode::Exclusive && mode != SharingMode::Passthrough)
+        if (mode != SharingMode::Exclusive && mode != SharingMode::Passthrough && mode != SharingMode::Mix && mode != SharingMode::Broadcast)
             rep.notes.push_back(name + ": " + kModeNames[(int)mode] + " is not implemented yet; treated as Exclusive");
+        const uint64_t shared = pol != cfg.policy.end() ? pol->second.sharedSeats : 0;
+        // Broadcast: where a copy of a keyboard/mouse collection goes for seat s ("" = nowhere: off,
+        // not signed in, or its virtual devices still feed the console). The Desktop: the device's own stream.
+        auto copyTarget = [&](int s, const DeviceNode& node, int k) -> std::string {
+            if (s == 0) return node.instanceId;
+            if (!seatEnabled(s) || seatSession[s] < 0 || ((DWORD)seatSession[s] != consoleSession && inputSession_[s] != seatSession[s]))
+                return {};
+            return seatCollection[s][k] >= 0 ? tree.nodes[seatCollection[s][k]].instanceId : std::string();
+        };
         std::vector<int> nodes;
         Subtree(tree, idx, nodes);
         for (int n : nodes) {
             const DeviceNode& node = tree.nodes[n];
             owners[node.instanceId] = { id, seat };
             labels[node.instanceId] = name;
+            const bool keyboard = node.kind == DeviceKind::Keyboard, mouse = node.kind == DeviceKind::Mouse;
+            if (mode == SharingMode::Broadcast && (keyboard || mouse) && (seat == 0 || enabled))
+                for (int s = 0; s < cfg.seatCount && s < kMaxSeats; ++s) {
+                    if (s == seat || !((shared >> s) & 1)) continue;
+                    const std::string t = copyTarget(s, node, keyboard ? 0 : 1);
+                    if (!t.empty()) copies.insert({ node.instanceId, t });
+                }
             // The Desktop: its keyboards and mice type into it (no route), and only the Desktop's
             // session may open its devices (an unassigned gamepad, say, is usable from every seat;
             // one assigned to the Desktop only there).
             if (seat == 0) { policies[node.instanceId] = seatMask(0); continue; }
             policies[node.instanceId] = enabled ? seatMask(seat) : 1ull; // disabled seat: services only
-            const bool keyboard = node.kind == DeviceKind::Keyboard, mouse = node.kind == DeviceKind::Mouse;
             if (!keyboard && !mouse) continue;
             if (!enabled) {
                 routes[node.instanceId] = { MSIN_MODE_DROP, "" }; // assigned to a disabled seat: nobody gets it
@@ -1385,28 +1423,20 @@ void PolicyEngine::ApplyOnce()
         focusChanged = true;
     }
     baseRoutes_ = routes;
+    baseCopies_ = copies;
     padAccess_ = padAccess;
     routes = FullRoutesLocked();
-    if (viewsHidden_) routes.clear(); // screens hidden: everything types into the Desktop
+    copies = FullCopiesLocked();
+    if (viewsHidden_) { routes.clear(); copies.clear(); } // screens hidden: everything types into the Desktop
     rep.inputOk = input_.Open();
     std::unique_ptr<MSIN_STATUS> in = rep.inputOk ? input_.Query() : nullptr;
     if (rep.inputOk && !in) { rep.inputOk = false; input_.Close(); } // stale handle: reopen next time
     if (!rep.inputOk) rep.inputError = input_.LastError();
+    rep.inputVersion = (uint8_t)std::min<ULONG>(input_.Version(), 255);
+    if (in && rep.inputVersion < 2 && !baseCopies_.empty())
+        rep.notes.push_back("Broadcast needs the updated input driver (python scripts/setup.py install); until then only each device's own seat gets its input");
     if (in) {
-        std::set<std::string> attached;
-        for (ULONG i = 0; i < in->DeviceCount; ++i) attached.insert(WideToUtf8Upper(in->Devices[i].InstanceId));
-        std::map<std::string, std::pair<ULONG, std::string>> current;
-        for (ULONG i = 0; i < in->RouteCount; ++i)
-            current[WideToUtf8Upper(in->Routes[i].InstanceId)] = { in->Routes[i].Mode, WideToUtf8Upper(in->Routes[i].TargetInstanceId) };
-        for (auto& [inst, r] : routes) {
-            if (!attached.count(inst)) continue;
-            auto c = current.find(inst);
-            if (c != current.end() && c->second == r) continue;
-            if (input_.SetRoute(inst, r.first, r.second))
-                Log("Route %s -> %s %s", inst.c_str(), r.first == MSIN_MODE_DROP ? "drop" : "redirect", r.second.c_str());
-        }
-        for (auto& [inst, r] : current)
-            if (!routes.count(inst) && input_.ClearRoute(inst)) Log("Route %s cleared", inst.c_str());
+        PushRoutesLocked(input_, routes, copies, true);
         in = input_.Query(); // counters after the changes
     }
     focusLock.unlock();

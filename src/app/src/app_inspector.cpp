@@ -494,53 +494,83 @@ void App::DrawDevicePanel(bool details)
             const uint32_t kinds = DeviceKinds(idx);
             float lastRight = -1; // right edge of the previous button: the next one joins its line if it fits
             const float lineEnd = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+            // Every mode that fits this kind of device; the ones not built (yet) are greyed out with why.
+            // Broadcast also needs the input driver that can copy (MSIN_VERSION 2), when the service can tell.
+            const auto& rep = service_.driverReport;
+            const bool oldDriver = service_.Connected() && service_.hasDriverReport && rep.inputOk && rep.inputVersion < 2;
+            auto unavailable = [&](int m) -> std::string {
+                if (!(kModes[m].works & kinds)) return kModes[m].why;
+                if (m == (int)SharingMode::Broadcast && oldDriver)
+                    return "The installed input driver (or service) is older than this app and cannot copy input: run "
+                           "python scripts/setup.py install.";
+                return {};
+            };
             for (int m = 0; m < IM_ARRAYSIZE(kModes); ++m) {
                 if (!(kModes[m].kinds & kinds) && m != (int)pol.mode) continue;
                 const bool on = (int)pol.mode == m;
+                const std::string why = unavailable(m);
                 const float w = ImGui::CalcTextSize(kModes[m].name).x + fs * (m ? 2.4f : 1.2f);
                 if (lastRight >= 0 && lastRight + ImGui::GetStyle().ItemSpacing.x + w <= lineEnd) ImGui::SameLine();
                 ImGui::PushID(m);
                 ImGui::PushStyleColor(ImGuiCol_Button, on ? ImVec4(seats_[f.owner].color.x * 0.4f, seats_[f.owner].color.y * 0.4f, seats_[f.owner].color.z * 0.4f, 1)
                                                          : ImVec4(0.15f, 0.16f, 0.19f, 1));
                 const ImVec2 p = ImGui::GetCursorScreenPos();
+                ImGui::BeginDisabled(!why.empty() && !on);
                 if (ImGui::Button("##mode", ImVec2(w, ImGui::GetFrameHeight()))) pol.mode = (SharingMode)m;
+                ImGui::EndDisabled();
                 ImGui::PopStyleColor();
+                const ImU32 ink = !why.empty() ? Col(ImVec4(kDim.x, kDim.y, kDim.z, 0.45f)) : on ? IM_COL32_WHITE : Col(kDim);
                 float tx = p.x + fs * 0.6f;
                 if (m) {
-                    ModeIcon(ImGui::GetWindowDrawList(), (SharingMode)m, ImVec2(p.x + fs * 0.9f, p.y + ImGui::GetFrameHeight() * 0.5f), fs * 0.85f, IM_COL32_WHITE);
+                    ModeIcon(ImGui::GetWindowDrawList(), (SharingMode)m, ImVec2(p.x + fs * 0.9f, p.y + ImGui::GetFrameHeight() * 0.5f), fs * 0.85f,
+                             why.empty() ? IM_COL32_WHITE : ink);
                     tx = p.x + fs * 1.8f;
                 }
-                ImGui::GetWindowDrawList()->AddText(ImVec2(tx, p.y + ImGui::GetStyle().FramePadding.y), Col(on ? ImVec4(1, 1, 1, 1) : kDim), kModes[m].name);
+                ImGui::GetWindowDrawList()->AddText(ImVec2(tx, p.y + ImGui::GetStyle().FramePadding.y), ink, kModes[m].name);
                 lastRight = ImGui::GetItemRectMax().x;
                 if (ImGui::BeginItemTooltip()) {
                     ImGui::PushTextWrapPos(fs * 26);
                     ImGui::TextUnformatted(kModes[m].summary);
+                    if (!why.empty()) ImGui::TextColored(kWarn, "Not available: %s", why.c_str());
                     ImGui::PopTextWrapPos();
                     ImGui::EndTooltip();
                 }
                 ImGui::PopID();
             }
             const ModeInfo& mi = kModes[(int)pol.mode];
-            if (mi.shares) {
-                ImGui::TextUnformatted("Also feeds:");
+            if (!unavailable((int)pol.mode).empty()) {
+                ImGui::TextColored(kWarn, "%s does not work for this device yet: it works as Exclusive.", mi.name);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Use Exclusive")) { pol.mode = SharingMode::Exclusive; pol.sharedSeats = 0; }
+            } else if (mi.shares) {
+                // The Desktop plays on Windows' default output itself: speakers cannot mix it in.
+                const bool desktopToo = pol.mode != SharingMode::Mix;
+                ImGui::TextUnformatted(pol.mode == SharingMode::Mix ? "Also plays the sound of:" : "Also feeds:");
                 int picked = 0;
-                for (int s = 0; s < seatCount_; ++s) {
+                float right = -1;
+                for (int s = desktopToo ? 0 : 1; s < seatCount_; ++s) {
                     if (s == f.owner) continue;
-                    ImGui::SameLine();
-                    bool on = (pol.sharedSeats >> s) & 1;
+                    const float w = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(seats_[s].name.c_str()).x;
+                    if (right < 0 || right + ImGui::GetStyle().ItemSpacing.x + w <= lineEnd) ImGui::SameLine();
+                    bool on = (pol.sharedSeats >> s) & 1ull;
                     picked += on;
                     ImGui::PushStyleColor(ImGuiCol_CheckMark, seats_[s].color);
-                    if (ImGui::Checkbox(seats_[s].name.c_str(), &on)) pol.sharedSeats = (uint8_t)(on ? pol.sharedSeats | (1 << s) : pol.sharedSeats & ~(1 << s));
+                    if (ImGui::Checkbox(seats_[s].name.c_str(), &on)) pol.sharedSeats = on ? pol.sharedSeats | (1ull << s) : pol.sharedSeats & ~(1ull << s);
                     ImGui::PopStyleColor();
+                    right = ImGui::GetItemRectMax().x;
                 }
                 if (!picked) ImGui::TextColored(kWarn, "Pick at least one other seat; until then it behaves like Exclusive.");
-                if (pol.mode == SharingMode::SplitKeys) ImGui::TextColored(kDim, "The key map editor is not built yet; until then every key goes to the owner.");
+                else if (pol.mode == SharingMode::Mix)
+                    ImGui::TextColored(kDim, "Each seat's volume and balance on it: under the seat's sound, in its card.");
             }
         }
     }
 
     // ---- monitors: show the number
     if (n.kind == DeviceKind::Monitor) {
+        ImGui::TextColored(kDim, "Several seats on this screen (split-screen, or taking turns): Displays page.");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Displays")) page_ = kPageScreens;
         ImGui::Spacing();
         DrawIdentifyControls(idx);
     }

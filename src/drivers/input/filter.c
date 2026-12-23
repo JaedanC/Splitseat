@@ -98,12 +98,13 @@ static BOOLEAN MsinMultiSzMatches(_In_reads_bytes_(bytes) const WCHAR* multiSz, 
     return FALSE;
 }
 
-/* Caller holds g_Lock. */
+/* The device's own route (not a copy). Caller holds g_Lock. */
 static const MSIN_ROUTE* MsinFindRouteLocked(_In_z_ const WCHAR* instanceId)
 {
     ULONG i;
     for (i = 0; i < MSIN_MAX_ROUTES; ++i)
-        if (g_Routes[i].Used && wcscmp(g_Routes[i].Route.InstanceId, instanceId) == 0) return &g_Routes[i].Route;
+        if (g_Routes[i].Used && g_Routes[i].Route.Mode != MSIN_MODE_COPY && wcscmp(g_Routes[i].Route.InstanceId, instanceId) == 0)
+            return &g_Routes[i].Route;
     return NULL;
 }
 
@@ -194,14 +195,50 @@ static ULONG MsinModifierReleases(_In_ const MSIN_FILTER_CONTEXT* src, _In_ USHO
     return n;
 }
 
+#define MSIN_MAX_DESTS 40 /* the route's target plus every seat a Broadcast copy can feed */
+
+/* Every class callback 'src' feeds: the route's ('primary', may be NULL) first, then each COPY
+ * target that is connected and of the same kind, each at most once. Caller holds g_Lock. */
+static ULONG MsinDestsLocked(_In_ PMSIN_FILTER_CONTEXT src, _In_opt_ const CONNECT_DATA* primary,
+                             _Out_writes_(MSIN_MAX_DESTS) const CONNECT_DATA** dests)
+{
+    ULONG n = 0, i, j;
+    if (primary) dests[n++] = primary;
+    for (i = 0; i < MSIN_MAX_ROUTES && n < MSIN_MAX_DESTS; ++i) {
+        const MSIN_ROUTE* r = &g_Routes[i].Route;
+        PMSIN_FILTER_CONTEXT target;
+        const CONNECT_DATA* cd;
+        BOOLEAN dup = FALSE;
+        if (!g_Routes[i].Used || r->Mode != MSIN_MODE_COPY || wcscmp(r->InstanceId, src->InstanceId) != 0) continue;
+        target = wcscmp(r->TargetInstanceId, src->InstanceId) == 0 ? src : MsinFindDeviceLocked(r->TargetInstanceId);
+        if (!target || !target->Connected || target->Kind != src->Kind) continue;
+        cd = &target->UpperConnect;
+        for (j = 0; j < n; ++j)
+            if (dests[j] == cd) dup = TRUE;
+        if (!dup) dests[n++] = cd;
+    }
+    return n;
+}
+
+static VOID MsinCallAll(_In_reads_(n) const CONNECT_DATA* const* dests, _In_ ULONG n, _In_ PVOID start, _In_ PVOID end)
+{
+    ULONG i;
+    for (i = 0; i < n; ++i) {
+        ULONG took = 0;
+        MsinCallClass(dests[i], start, end, &took);
+    }
+}
+
 /* The routing decision for one batch of packets (DISPATCH_LEVEL). */
 static VOID MsinRoute(_In_ PMSIN_FILTER_CONTEXT src, _In_ PVOID start, _In_ PVOID end, _In_ ULONG elementSize, _Inout_ PULONG consumed)
 {
     const ULONG count = (ULONG)(((PUCHAR)end - (PUCHAR)start) / elementSize);
     const MSIN_ROUTE* route;
     const CONNECT_DATA* dst = NULL; /* NULL = nobody gets the input */
+    const CONNECT_DATA* dests[MSIN_MAX_DESTS];
+    ULONG ndests;
     volatile LONG* counter;
-    ULONG swallowed = 0, used = 0;
+    ULONG swallowed = 0;
     KIRQL irql;
 
     InterlockedAdd(&src->Packets, (LONG)count);
@@ -223,25 +260,25 @@ static VOID MsinRoute(_In_ PMSIN_FILTER_CONTEXT src, _In_ PVOID start, _In_ PVOI
     } else {
         counter = &src->Dropped;
     }
+    ndests = MsinDestsLocked(src, dst, dests); /* plus the Broadcast copies */
     if (src->Kind == MSIN_KIND_KEYBOARD) {
         /* Deliver the packets in runs, leaving out the hotkey's own. */
         PUCHAR run = (PUCHAR)start, p;
         for (p = (PUCHAR)start; p < (PUCHAR)end; p += elementSize) {
             BOOLEAN fired;
             if (!MsinHotkeyFilter(src, (const KEYBOARD_INPUT_DATA*)p, &fired)) continue;
-            if (dst && p > run) MsinCallClass(dst, run, p, &used);
-            if (fired && dst) {
+            if (p > run) MsinCallAll(dests, ndests, run, p);
+            if (fired && ndests) {
                 KEYBOARD_INPUT_DATA releases[8];
                 const ULONG n = MsinModifierReleases(src, ((const KEYBOARD_INPUT_DATA*)p)->UnitId, releases);
-                ULONG took = 0;
-                if (n) MsinCallClass(dst, releases, releases + n, &took);
+                if (n) MsinCallAll(dests, ndests, releases, releases + n);
             }
             run = p + elementSize;
             ++swallowed;
         }
-        if (dst && run < (PUCHAR)end) MsinCallClass(dst, run, end, &used);
-    } else if (dst) {
-        MsinCallClass(dst, start, end, &used);
+        if (run < (PUCHAR)end) MsinCallAll(dests, ndests, run, end);
+    } else {
+        MsinCallAll(dests, ndests, start, end);
     }
     KeReleaseSpinLock(&g_Lock, irql);
     InterlockedAdd(counter, (LONG)(count - swallowed));
@@ -470,14 +507,22 @@ VOID MsinEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
         in->TargetInstanceId[MSIN_MAX_ID - 1] = 0;
         MsinUpcase(in->InstanceId, MSIN_MAX_ID);
         MsinUpcase(in->TargetInstanceId, MSIN_MAX_ID);
-        if (!in->InstanceId[0] || in->Mode > MSIN_MODE_REDIRECT || (in->Mode == MSIN_MODE_REDIRECT && !in->TargetInstanceId[0])) {
+        if (!in->InstanceId[0] || in->Mode > MSIN_MODE_COPY ||
+            ((in->Mode == MSIN_MODE_REDIRECT || in->Mode == MSIN_MODE_COPY) && !in->TargetInstanceId[0])) {
             status = STATUS_INVALID_PARAMETER;
             break;
         }
         status = STATUS_INSUFFICIENT_RESOURCES;
         KeAcquireSpinLock(&g_Lock, &irql);
         for (i = 0; i < MSIN_MAX_ROUTES; ++i) {
-            if (g_Routes[i].Used && wcscmp(g_Routes[i].Route.InstanceId, in->InstanceId) == 0) { slot = (LONG)i; break; }
+            /* The same slot: the device's route, or for a copy the same (device, target). */
+            const MSIN_ROUTE* r = &g_Routes[i].Route;
+            if (g_Routes[i].Used && wcscmp(r->InstanceId, in->InstanceId) == 0 &&
+                (r->Mode == MSIN_MODE_COPY) == (in->Mode == MSIN_MODE_COPY) &&
+                (in->Mode != MSIN_MODE_COPY || wcscmp(r->TargetInstanceId, in->TargetInstanceId) == 0)) {
+                slot = (LONG)i;
+                break;
+            }
             if (!g_Routes[i].Used && slot < 0) slot = (LONG)i;
         }
         if (slot >= 0) {
@@ -493,11 +538,19 @@ VOID MsinEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
         status = WdfRequestRetrieveInputBuffer(Request, sizeof(*in), (PVOID*)&in, NULL);
         if (!NT_SUCCESS(status)) break;
         in->InstanceId[MSIN_MAX_ID - 1] = 0;
+        in->TargetInstanceId[MSIN_MAX_ID - 1] = 0;
         MsinUpcase(in->InstanceId, MSIN_MAX_ID);
+        MsinUpcase(in->TargetInstanceId, MSIN_MAX_ID);
         KeAcquireSpinLock(&g_Lock, &irql);
-        for (i = 0; i < MSIN_MAX_ROUTES; ++i)
-            if (g_Routes[i].Used && (!in->InstanceId[0] || wcscmp(g_Routes[i].Route.InstanceId, in->InstanceId) == 0))
+        for (i = 0; i < MSIN_MAX_ROUTES; ++i) {
+            const MSIN_ROUTE* r = &g_Routes[i].Route;
+            if (!g_Routes[i].Used) continue;
+            if (!in->InstanceId[0]) { g_Routes[i].Used = FALSE; continue; } /* everything */
+            if (wcscmp(r->InstanceId, in->InstanceId) != 0) continue;
+            if (in->Mode == MSIN_MODE_COPY ? (r->Mode == MSIN_MODE_COPY && wcscmp(r->TargetInstanceId, in->TargetInstanceId) == 0)
+                                           : r->Mode != MSIN_MODE_COPY)
                 g_Routes[i].Used = FALSE;
+        }
         KeReleaseSpinLock(&g_Lock, irql);
         status = STATUS_SUCCESS;
         break;
@@ -547,6 +600,14 @@ VOID MsinEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
         KeAcquireSpinLock(&g_Lock, &irql);
         g_Hotkeys[in->Slot] = *in;
         KeReleaseSpinLock(&g_Lock, irql);
+        break;
+    }
+    case IOCTL_MSIN_VERSION: {
+        ULONG* out;
+        status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*out), (PVOID*)&out, NULL);
+        if (!NT_SUCCESS(status)) break;
+        *out = MSIN_VERSION;
+        information = sizeof(*out);
         break;
     }
     case IOCTL_MSIN_HOTKEY_STATUS: {

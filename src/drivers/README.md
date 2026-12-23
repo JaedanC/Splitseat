@@ -205,6 +205,13 @@ device that produced it, and a per-device route decides:
 | drop | delivered to nobody |
 | redirect → device | delivered through another device's class callback, so it appears to come from that device (a physical device feeding a seat's virtual device) |
 
+On top of that route, **copy** routes (`MSIN_MODE_COPY`, driver version 2, `IOCTL_MSIN_VERSION`)
+deliver the same packets into more devices' class callbacks too, one per (device, target); a
+copy to the device itself means its own stream as well. That is Broadcast: one keyboard typing
+into several seats. Each target gets a packet once, shortcuts are swallowed before any of them,
+and a shortcut's modifier releases go to all of them. Clearing a device's route keeps its copies
+(clear a copy by device + target; "" clears everything).
+
 Redirects are same-kind only and fail closed (dropped, counted) if the
 target is missing or a different kind; they call the target's class
 callback directly, so routes cannot loop. Routes are in memory until the service pushes

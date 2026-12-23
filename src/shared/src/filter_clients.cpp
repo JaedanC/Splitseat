@@ -121,6 +121,25 @@ bool InputClient::ClearRoute(const std::string& instanceId)
     return Ioctl(IOCTL_MSIN_CLEAR_ROUTE, &r, sizeof(r), nullptr, 0);
 }
 
+bool InputClient::ClearCopy(const std::string& instanceId, const std::string& target)
+{
+    if (instanceId.empty() || target.empty()) return false; // "" would clear everything
+    MSIN_ROUTE r{};
+    CopyId(r.InstanceId, instanceId);
+    r.Mode = MSIN_MODE_COPY;
+    CopyId(r.TargetInstanceId, target);
+    return Ioctl(IOCTL_MSIN_CLEAR_ROUTE, &r, sizeof(r), nullptr, 0);
+}
+
+ULONG InputClient::Version()
+{
+    if (!IsOpen()) return 0;
+    ULONG v = 0;
+    const std::string keep = error_;
+    if (!Ioctl(IOCTL_MSIN_VERSION, nullptr, 0, &v, sizeof(v))) { error_ = keep; return 1; } // older driver: no such IOCTL
+    return v;
+}
+
 std::unique_ptr<MSIN_STATUS> InputClient::Query()
 {
     auto s = std::make_unique<MSIN_STATUS>();

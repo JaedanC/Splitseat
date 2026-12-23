@@ -157,7 +157,14 @@ private:
     // screens are shown.
     std::map<std::string, std::pair<ULONG, std::string>> baseRoutes_;
     std::map<std::string, std::pair<ULONG, std::string>> FullRoutesLocked() const; // base + KVM focus
-    bool PushRoutesLocked(multiseat::InputClient& in, const std::map<std::string, std::pair<ULONG, std::string>>& want, bool log);
+    // Broadcast: (collection, target) copies (MSIN_MODE_COPY), from the config; they apply while
+    // each keyboard and mouse goes to its own seat (FullCopiesLocked).
+    using CopySet = std::set<std::pair<std::string, std::string>>;
+    CopySet baseCopies_;
+    CopySet FullCopiesLocked() const;
+    // Makes the filter's routes and copies exactly these (copies only with a version 2+ driver).
+    bool PushRoutesLocked(multiseat::InputClient& in, const std::map<std::string, std::pair<ULONG, std::string>>& want,
+                          const CopySet& copies, bool log);
     // Shortcuts from the config, given to the input filter by HotkeyLoop.
     multiseat::Hotkey hotkeys_[3]; // [MSIN_HOTKEY_NEXT_SEAT, MSIN_HOTKEY_VIEWS, MSIN_HOTKEY_DESK], under focusMu_
     bool hotkeysDirty_ = true;

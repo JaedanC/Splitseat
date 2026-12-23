@@ -38,6 +38,7 @@ struct FilteredDevice {
 
 struct DriverReport {
     bool vinputOk = false, accessOk = false, inputOk = false;
+    uint8_t inputVersion = 0;           // the input filter's MSIN_VERSION (2+: Broadcast copies); 0 = not loaded / unknown
     bool accessSeatBits = false;        // allowedSessions masks: bit 0 session 0, bit 1+s seat s (else bit n = session n)
     std::string vinputError, accessError, inputError;
     uint64_t configRevision = 0;

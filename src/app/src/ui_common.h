@@ -65,38 +65,48 @@ struct ModeInfo {
     const char* summary;
     uint32_t kinds;  // DeviceKind bits the mode applies to
     bool shares;     // feeds extra seats besides the owner
+    uint32_t works;  // DeviceKind bits it is built for; the others show it greyed out (docs/design-notes.md)
+    const char* why; // why it is greyed out where it is not built
 };
 inline constexpr uint32_t kInputKinds = KindBit(DeviceKind::Keyboard) | KindBit(DeviceKind::Mouse) | KindBit(DeviceKind::Gamepad) | KindBit(DeviceKind::Hid);
 inline const ModeInfo kModes[] = {
     { "Exclusive",
-      "Only the owning seat gets this device; every other seat cannot see it at all. The seat talks to a virtual device, "
-      "so the device can be moved to another seat without games noticing an unplug.",
-      ~0u, false },
+      "Only the owning seat can use this device; the other seats cannot open it. Keyboards and mice type into the seat "
+      "through its own virtual keyboard and mouse, so moving them to another seat does not look like an unplug.",
+      ~0u, false, ~0u, "" },
     { "Broadcast",
-      "Every input is copied to the owning seat and to each seat it also feeds, all at the same time. "
-      "Example: one keyboard typing into every seat at once.",
-      kInputKinds, true },
+      "Everything typed or moved goes to its own seat and to each seat it also feeds, all at the same time. "
+      "Example: one keyboard typing into every seat at once. While all keyboards and mice go to one seat (the top "
+      "bar's KVM step) it feeds only that seat.",
+      kInputKinds, true, KindBit(DeviceKind::Keyboard) | KindBit(DeviceKind::Mouse),
+      "Not built for controllers yet: keyboards and mice only (a controller already works in its own seat)." },
     { "KVM",
       "Feeds one seat at a time; a hotkey switches which seat receives it. On a monitor it shows one seat at a time.",
-      kInputKinds | KindBit(DeviceKind::Monitor), true },
+      kInputKinds | KindBit(DeviceKind::Monitor), true, 0,
+      "Use a shared desk instead: \"+ Shared desk (KVM)\" under the seats on the Room page. For a screen alone, the "
+      "Screens page's KVM groups." },
     { "Split keys",
       "Different keys go to different seats, e.g. WASD to Seat 1 and the arrow keys to Seat 2, so two players share one keyboard.",
-      KindBit(DeviceKind::Keyboard), true },
+      KindBit(DeviceKind::Keyboard), true, 0, "Not built yet." },
     { "Split-screen",
       "The compositor tiles the seats onto this one monitor: two side by side or stacked, or a 2x2 grid.",
-      KindBit(DeviceKind::Monitor), true },
+      KindBit(DeviceKind::Monitor), true, 0,
+      "Set on the Screens page instead: drag several seats onto this monitor's picture." },
     { "Mix",
-      "Speakers or headset: the seats' sound is mixed into this one device, with per-seat volume and optional panning "
-      "(e.g. Seat 1 left, Seat 2 right).",
-      KindBit(DeviceKind::Audio), true },
+      "Speakers or headset: the sound of every seat it also feeds plays on it too, mixed together. Each seat sets its own "
+      "volume and balance under its sound (e.g. Seat 1 left, Seat 2 right). A seat with its own headphones or speakers "
+      "plays on those instead.",
+      KindBit(DeviceKind::Audio), true, KindBit(DeviceKind::Audio), "" },
     { "Fan-out",
       "Microphone: the one capture is copied to every seat's virtual microphone, so each seat hears the same mic.",
-      KindBit(DeviceKind::Audio), true },
+      KindBit(DeviceKind::Audio), true, 0, "Not built yet: the seats have no microphones of their own yet." },
     { "Passthrough",
       "The owning seat gets the real device instead of a virtual one, and every other seat is blocked from opening it. "
       "Needed for force feedback, RGB/vendor tools and anti-cheat that rejects virtual devices. "
       "Moving it to another seat looks like an unplug to the game.",
-      kInputKinds | KindBit(DeviceKind::Audio) | KindBit(DeviceKind::UsbDevice) | KindBit(DeviceKind::Other), false },
+      kInputKinds | KindBit(DeviceKind::Audio) | KindBit(DeviceKind::UsbDevice) | KindBit(DeviceKind::Other), false, 0,
+      "Not needed here: Exclusive already gives controllers, sound and USB devices to the seat as the real device. "
+      "Not built for keyboards and mice (they always go through the seat's virtual keyboard and mouse)." },
 };
 
 inline bool ContainsI(const std::string& hay, const char* needle)

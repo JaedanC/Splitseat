@@ -13,6 +13,10 @@
  *   REDIRECT  deliver into another filtered device's stream of the same kind,
  *             so the input appears to come from that device (e.g. a physical
  *             keyboard feeding a seat's virtual keyboard)
+ * On top of that one route, COPY routes (driver version 2) deliver the same input into more
+ * devices' streams as well, one route per (device, target): Broadcast, one keyboard typing into
+ * several seats. A COPY whose target is the device itself means "its own stream too" (the
+ * Desktop). Every target gets the input at most once; hotkeys are caught once, before any.
  * It attaches to Multiseat's virtual devices (hardware ID contains VID_1209)
  * and to the physical devices the service lists (attach_list.h). Control device: \\.\MultiseatInput,
  * SYSTEM and Administrators only, present while any device is attached.
@@ -43,11 +47,14 @@
 
 #define MSIN_MAX_ID      200
 #define MSIN_MAX_DEVICES 192 /* keyboard/mouse collections: 32 seats' virtual ones plus the PC's own */
-#define MSIN_MAX_ROUTES  192
+#define MSIN_MAX_ROUTES  384 /* the devices' routes plus Broadcast copies */
 
 #define MSIN_MODE_PASS     0
 #define MSIN_MODE_DROP     1
 #define MSIN_MODE_REDIRECT 2
+#define MSIN_MODE_COPY     3   /* also deliver into TargetInstanceId (version 2) */
+
+#define MSIN_VERSION       2   /* IOCTL_MSIN_VERSION; a driver without it is version 1 (no COPY) */
 
 #define MSIN_KIND_UNKNOWN  0   /* attached, class driver not connected yet */
 #define MSIN_KIND_KEYBOARD 1
@@ -59,6 +66,10 @@
 #define IOCTL_MSIN_QUERY       MSIN_IOCTL(2, FILE_READ_ACCESS)  /* out MSIN_STATUS                      */
 #define IOCTL_MSIN_SET_HOTKEY  MSIN_IOCTL(3, FILE_WRITE_ACCESS) /* in MSIN_HOTKEY                       */
 #define IOCTL_MSIN_HOTKEY_STATUS MSIN_IOCTL(4, FILE_READ_ACCESS) /* out MSIN_HOTKEY_STATUS              */
+#define IOCTL_MSIN_VERSION     MSIN_IOCTL(5, FILE_READ_ACCESS)  /* out ULONG MSIN_VERSION                */
+/* SET_ROUTE: Mode PASS/DROP/REDIRECT replaces the device's route; Mode COPY adds (or keeps) the
+ * copy into TargetInstanceId. CLEAR_ROUTE: InstanceId "" clears every route and copy; Mode COPY
+ * with a target clears that copy; any other mode clears the device's route (its copies stay). */
 
 #define MSIN_MAX_HOTKEYS      4
 #define MSIN_HOTKEY_NEXT_SEAT 0   /* default Ctrl+Alt+PageDown */

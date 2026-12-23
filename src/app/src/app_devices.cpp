@@ -272,8 +272,13 @@ Feed App::FeedFor(const std::string& assignedId) const
     f.seats = 1ull << f.owner;
     if (auto p = policy_.find(assignedId); p != policy_.end()) {
         f.mode = p->second.mode;
-        if (kModes[(int)f.mode].shares) {
-            const uint8_t inUse = (uint8_t)((1u << seatCount_) - 1);
+        // Only a mode that is built shares (the others work as Exclusive); Mix never feeds the
+        // Desktop, which plays on Windows' default output itself.
+        const int idx = tree_.Find(assignedId);
+        const ModeInfo& mi = kModes[(int)f.mode];
+        if (mi.shares && idx >= 0 && (mi.works & DeviceKinds(idx))) {
+            uint64_t inUse = (1ull << seatCount_) - 1;
+            if (f.mode == multiseat::SharingMode::Mix) inUse &= ~1ull;
             f.seats |= p->second.sharedSeats & inUse;
         }
     }

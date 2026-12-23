@@ -50,7 +50,11 @@ class InputClient : public FilterClient {
 public:
     InputClient() : FilterClient(MSIN_USER_PATH) {}
     bool SetRoute(const std::string& instanceId, ULONG mode, const std::string& targetInstanceId = {});
-    bool ClearRoute(const std::string& instanceId);    // "" = all
+    bool ClearRoute(const std::string& instanceId);    // the device's route ("" = every route and copy)
+    // Broadcast copies (driver version 2): also deliver the device's input into 'target'.
+    bool SetCopy(const std::string& instanceId, const std::string& target) { return SetRoute(instanceId, MSIN_MODE_COPY, target); }
+    bool ClearCopy(const std::string& instanceId, const std::string& target);
+    ULONG Version();                                   // MSIN_VERSION of the loaded driver (1: no copies; 0: not open)
     std::unique_ptr<MSIN_STATUS> Query();
     bool SetHotkey(ULONG slot, ULONG makeCode, ULONG modifiers, bool enabled);
     bool HotkeyStatus(MSIN_HOTKEY_STATUS& out);

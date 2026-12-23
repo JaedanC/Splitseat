@@ -50,6 +50,7 @@ void DriverReport::Write(Writer& w) const
         w.u32(n.binds); w.u32(n.connects); w.u32(n.errors);
     }
     w.str(netError);
+    w.u8(inputVersion);
 }
 
 bool DriverReport::Read(Reader& r)
@@ -104,6 +105,7 @@ bool DriverReport::Read(Reader& r)
         }
         netError = r.str();
     }
+    if (!r.atEnd()) inputVersion = r.u8(); // older services: unknown
     return r.good();
 }
 
