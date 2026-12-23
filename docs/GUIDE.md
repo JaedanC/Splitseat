@@ -95,19 +95,40 @@ Internet > Network Connections), plus **Turn Windows features on or off** or
 ### Sharing modes
 
 A device is **owned** by one seat. Its sharing mode decides whether it also
-feeds other seats. Set it in the Device Inspector; only modes that fit the
-device are offered. A hub's mode applies to everything plugged into it.
+feeds other seats. Set it in the device panel (How it is shared): every mode that fits the
+device is shown, and the ones not built for it yet are greyed out with the reason in their
+tooltip. A hub's mode applies to everything plugged into it.
 
-| Mode | Devices | What it does |
-| --- | --- | --- |
-| Exclusive | any | Only the owner sees it, through a virtual device, so it can be moved between seats without games seeing an unplug. |
-| Broadcast | keyboard, mouse, gamepad | Input goes to the owner and every shared seat at the same time. |
-| KVM | input, monitor | One seat at a time; a hotkey switches which. |
-| Split keys | keyboard | Key subsets go to different seats (e.g. WASD vs arrows). |
-| Split-screen | monitor | The compositor tiles the seats onto one monitor. |
-| Mix | speakers / headset | The seats' audio is mixed into one device, with per-seat volume and panning. |
-| Fan-out | microphone | One capture is copied to each seat's virtual mic. |
-| Passthrough | input, audio, USB | The owner gets the real device; other seats are blocked. For force feedback, vendor tools and anti-cheat. Moving it looks like an unplug. |
+| Mode | Devices | What it does | Built |
+| --- | --- | --- | --- |
+| Exclusive | any | Only the owner can use it. Keyboards and mice reach the seat through its virtual keyboard and mouse, so moving them does not look like an unplug. | yes |
+| Mix | speakers / headset | Also plays the sound of every seat it also feeds, mixed. Each seat sets its own volume and balance under its sound row. A seat with its own outputs plays there instead. | yes |
+| Broadcast | keyboard, mouse | Everything typed or moved goes to the owner and every seat it also feeds (the Desktop too) at the same time; the shortcuts are still caught once. While all keyboards and mice go to one seat (the top bar's step) it feeds only that seat. Needs the input driver from this version (`setup.py install`). | yes (controllers: no) |
+| Split keys | keyboard | Key subsets go to different seats (e.g. WASD vs arrows). | no |
+| Fan-out | microphone | One capture is copied to each seat's microphone (needs seat microphones first). | no |
+| Passthrough | input, audio, USB | The owner gets the real device; other seats are blocked. | no (for controllers, sound and USB devices Exclusive already works this way) |
+
+Split-screen and one-at-a-time monitors are set on the Screens page (views and KVM groups),
+not as a device's mode. Taking turns at one keyboard, mouse, headset and screen is a
+**shared desk** (below).
+
+### Shared desks (KVM)
+
+A shared desk is a keyboard, mouse, sound device and screen that several seats take turns at,
+like a KVM switch: **+ Shared desk (KVM)** under the seats adds one. Drag its devices onto it,
+pick its screen, and tick the seats that share it (the Desktop included).
+
+- Its devices belong to no seat: while it is the Desktop's turn, and while Splitseat is off,
+  they work on this PC as normal.
+- **Ctrl+Alt+Insert on the desk's own keyboard** moves the desk to the next of its seats, while
+  the keyboards and mice go each to its own seat (pressed on another keyboard it does nothing;
+  change it in Options > Shortcuts). Ctrl+Alt+PageDown stays the "all keyboards and mice" step on
+  every keyboard, the desk's too. The seat buttons on the desk's card switch it as well.
+- After a switch, a short notice shows on the screens of the seat that got the desk and the
+  seat that lost it (on the desk's screen when it is the Desktop's turn).
+- During a seat's turn, the desk's keyboard and mouse type into that seat, its screen shows
+  that seat full screen (mirroring the seat's main screen), and its sound device plays that
+  seat's sound ahead of the seat's own outputs.
 
 A shared device's tile shows the sharing mode's icon and a coloured bar for each other seat it
 feeds; those seats' columns list it too. The tree's Seat column shows the owner badge plus a
