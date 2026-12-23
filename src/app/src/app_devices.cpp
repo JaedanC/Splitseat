@@ -179,12 +179,15 @@ std::string App::DisplayName(int idx) const
 {
     const DeviceNode& n = tree_.nodes[idx];
     if (n.kind == DeviceKind::RootHub) return "Root hub";
-    // Multiseat's own virtual devices: VHF\HID_DEVICE_SYSTEM_VHF\...&KBD01 / &MOU01.
+    // Multiseat's own virtual devices: VHF\HID_DEVICE_SYSTEM_VHF\...&KBD01 / &MOU01,
+    // VHF\VID_045E&PID_02FF&IG_00\...&XPD01 (XInput pad), ...&GPD01 (GameInput pad).
     if (StartsWith(n.instanceId, "VHF\\")) {
         const size_t amp = n.instanceId.find_last_of('&');
         const std::string tag = amp == std::string::npos ? n.instanceId : n.instanceId.substr(amp + 1);
         if (tag.size() == 5 && StartsWith(tag, "KBD")) return "Splitseat virtual keyboard " + tag.substr(3);
         if (tag.size() == 5 && StartsWith(tag, "MOU")) return "Splitseat virtual mouse " + tag.substr(3);
+        if (tag.size() == 5 && StartsWith(tag, "XPD")) return "Virtual XInput pad " + std::to_string(atoi(tag.c_str() + 3));
+        if (tag.size() == 5 && StartsWith(tag, "GPD")) return "Virtual GameInput pad " + std::to_string(atoi(tag.c_str() + 3));
         return "Virtual HID device (" + tag + ")";
     }
     std::string base = !n.product.empty() && !IsGenericName(n.product) ? n.product : n.name;
@@ -563,6 +566,11 @@ void App::DrawPhysicalNode(int idx, int depth)
         else ImGui::TextDisabled("empty");
     } else {
         ImGui::TextUnformatted(FunctionsText(idx).c_str());
+        if (const int number = VirtualPadNumber(idx); number > 0) {
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(0.75f, 0.85f, 1.0f, 1), "V%d", number);
+            ImGui::SetItemTooltip("Virtual pad %d (Virtual Input window): the number on its Xbox button.", number);
+        }
         if (const int player = ControllerPlayer(n.instanceId); player > 0) {
             ImGui::SameLine();
             ImGui::TextColored(kGood, "P%d", player);

@@ -4,9 +4,10 @@
  *
  * The filter is a class upper filter (Keyboard, Mouse, HIDClass) that only
  * attaches to devices whose hardware IDs contain one of its target strings
- * (v1: Multiseat's own virtual devices, VID_1209). On each attached stack it
+ * (Multiseat's own virtual devices, VID_1209; every game controller collection,
+ * HID_DEVICE_SYSTEM_GAME; the service's attach list). On each attached stack it
  * checks every user-mode IRP_MJ_CREATE: the opener must be allowed by the
- * device's mask: bit 0 = session 0, bit 1+s = seat s, where the service tells
+ * device's mask (game controllers: every read, write and IOCTL too): bit 0 = session 0, bit 1+s = seat s, where the service tells
  * the filter which sessions are which seat's (IOCTL_MSAC_SET_SESSION_MAP). Seat
  * bits, not session bits: session IDs keep growing with every sign-in, seats
  * do not (a session-bit mask stopped working at session 62). Devices without a policy are not restricted

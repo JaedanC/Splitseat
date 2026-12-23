@@ -79,8 +79,12 @@ static void DecodeController(HANDLE dev, RawDeviceStats& st, const RAWHID& hid)
         for (int a = 0; a < 6; ++a)
             if (u == kAxes[a]) {
                 // Unsigned ranges (0..65535) and signed ones (-32768..32767) both become -1..1.
+                // HidP_GetUsageValue does not sign-extend: a signed field comes back as its raw bits.
                 const double span = hi > lo ? (double)hi - lo : 65535.0;
-                const double v = lo < 0 ? (double)(LONG)value : (double)value;
+                LONG sv = (LONG)value;
+                if (lo < 0 && vc[i].BitSize > 0 && vc[i].BitSize < 32 && (value & (1ul << (vc[i].BitSize - 1))))
+                    sv = (LONG)(value | ~((1ul << vc[i].BitSize) - 1));
+                const double v = lo < 0 ? (double)sv : (double)value;
                 st.axes[a] = (float)std::clamp((v - lo) / span * 2.0 - 1.0, -1.0, 1.0);
                 st.hasAxis[a] = true;
             }

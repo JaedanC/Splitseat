@@ -31,6 +31,7 @@ DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD MsacEvtDeviceAdd;
 EVT_WDF_OBJECT_CONTEXT_CLEANUP MsacEvtFilterCleanup;
 EVT_WDFDEVICE_WDM_IRP_PREPROCESS MsacEvtCreatePreprocess;
+EVT_WDFDEVICE_WDM_IRP_PREPROCESS MsacEvtIoPreprocess;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL MsacEvtControlIoctl;
 EVT_WDF_IO_IN_CALLER_CONTEXT MsacEvtControlInCallerContext;
 EVT_WDF_DEVICE_SURPRISE_REMOVAL MsacEvtSurpriseRemoval;
@@ -38,6 +39,11 @@ EVT_WDF_DEVICE_D0_EXIT MsacEvtD0Exit;
 
 typedef struct _MSAC_FILTER_CONTEXT {
     WCHAR InstanceId[MSAC_MAX_ID];
+    /* A game controller (HID game pad / joystick collection): every read, write and IOCTL is
+     * checked against its policy *now*, so a controller given to another seat (or held back by
+     * the focus) stops reaching the old one at once, open handles included. */
+    BOOLEAN IsPad;
+    volatile LONG IoDenied;   /* reads/writes/IOCTLs failed since attach */
     /* Attached because its parent is listed (a controller that connected while Multiseat is on):
      * without a policy of its own, its parent's applies, and without that only session 0 may
      * open it until the service sets one (fail closed: no other seat gets a handle first). */
@@ -78,8 +84,8 @@ static VOID MsacUpcase(_Inout_updates_z_(cch) PWCHAR s, _In_ size_t cch)
     for (i = 0; i < cch && s[i]; ++i) s[i] = RtlUpcaseUnicodeChar(s[i]);
 }
 
-/* TRUE if any string in the REG_MULTI_SZ contains MSAC_ATTACH_MATCH (case-insensitive). */
-static BOOLEAN MsacMultiSzMatches(_In_reads_bytes_(bytes) const WCHAR* multiSz, _In_ size_t bytes)
+/* TRUE if any string in the REG_MULTI_SZ contains 'match' (upper-case; compared case-insensitively). */
+static BOOLEAN MsacMultiSzContains(_In_reads_bytes_(bytes) const WCHAR* multiSz, _In_ size_t bytes, _In_z_ const WCHAR* match)
 {
     WCHAR buf[MSAC_MAX_ID];
     const WCHAR* p = multiSz;
@@ -89,7 +95,7 @@ static BOOLEAN MsacMultiSzMatches(_In_reads_bytes_(bytes) const WCHAR* multiSz, 
         while (p + len < end && p[len]) ++len;
         if (NT_SUCCESS(RtlStringCchCopyNW(buf, MSAC_MAX_ID, p, len))) {
             MsacUpcase(buf, MSAC_MAX_ID);
-            if (wcsstr(buf, MSAC_ATTACH_MATCH)) return TRUE;
+            if (wcsstr(buf, match)) return TRUE;
         }
         p += len + 1;
     }
@@ -136,6 +142,109 @@ static BOOLEAN MsacLookupPolicy(_In_z_ const WCHAR* instanceId, _Out_ ULONGLONG*
     }
     KeReleaseSpinLock(&g_PolicyLock, irql);
     return found;
+}
+
+/* The device's policy now: its own, else (attached through its parent) the parent's, else only
+ * the Multiseat service (fail closed). FALSE: no policy, nothing is restricted. */
+static BOOLEAN MsacEffectivePolicy(_In_ PMSAC_FILTER_CONTEXT ctx, _Out_ ULONGLONG* allowed)
+{
+    if (MsacLookupPolicy(ctx->InstanceId, allowed)) return TRUE;
+    if (ctx->ByParent) {
+        if (!MsacLookupPolicy(ctx->ParentId, allowed)) *allowed = 1 | MSAC_POLICY_SESSION0_SERVICE_ONLY;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* May this opener use a device with this mask? User-mode openers always count; kernel-mode ones
+ * (win32k's raw input, in csrss of a session) only with MSAC_POLICY_INCLUDE_KERNEL; openers
+ * without a session (the System process) always pass. */
+static BOOLEAN MsacOpenerAllowed(_In_ ULONGLONG allowed, _In_ BOOLEAN hasSession, _In_ ULONG session, _In_ BOOLEAN user, _In_ ULONG pid)
+{
+    BOOLEAN ok;
+    if (!hasSession || !(user || (allowed & MSAC_POLICY_INCLUDE_KERNEL))) return TRUE;
+    ok = MsacSessionAllowed(session, allowed);
+    if (ok && session == 0 && (allowed & MSAC_POLICY_SESSION0_SERVICE_ONLY) && user && (LONG)pid != g_PolicyOwnerPid) ok = FALSE;
+    return ok;
+}
+
+/* HID and XInput (XUSB) device interfaces of a controller. */
+static const GUID kHidInterface = { 0x4d1e55b2, 0xf16f, 0x11cf, { 0x88, 0xcb, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30 } };
+static const GUID kXusbInterface = { 0xec87f1e3, 0xc13b, 0x4100, { 0xb5, 0xf7, 0x8b, 0x84, 0xd5, 0x42, 0x60, 0xcb } };
+
+/* A controller's policy changed: switch its device interfaces off and on again (PASSIVE_LEVEL).
+ * Programs in every session (XInput, raw input, GameInput, browsers) see it leave and arrive,
+ * close their handles and open it again, and the opens are checked against the new policy. So a
+ * controller moves to another seat without being unplugged or restarted.
+ * instanceId: one device, or "" for every controller. */
+static VOID MsacReannounce(_In_z_ const WCHAR* instanceId)
+{
+    WDFDEVICE devices[16];
+    ULONG count = 0, i, n, g;
+    WdfWaitLockAcquire(g_DevicesLock, NULL);
+    n = WdfCollectionGetCount(g_Devices);
+    for (i = 0; i < n && count < RTL_NUMBER_OF(devices); ++i) {
+        WDFDEVICE d = (WDFDEVICE)WdfCollectionGetItem(g_Devices, i);
+        PMSAC_FILTER_CONTEXT c = MsacGetFilterContext(d);
+        if (c->IsPad && !c->Removed && (!instanceId[0] || wcscmp(c->InstanceId, instanceId) == 0)) {
+            WdfObjectReference(d);
+            devices[count++] = d;
+        }
+    }
+    WdfWaitLockRelease(g_DevicesLock);
+    for (i = 0; i < count; ++i) {
+        PDEVICE_OBJECT pdo = WdfDeviceWdmGetPhysicalDevice(devices[i]);
+        for (g = 0; g < 2; ++g) {
+            PWSTR list = NULL, p;
+            if (!NT_SUCCESS(IoGetDeviceInterfaces(g ? &kXusbInterface : &kHidInterface, pdo, 0, &list)) || !list) continue;
+            for (p = list; *p; p += wcslen(p) + 1) {
+                UNICODE_STRING link;
+                RtlInitUnicodeString(&link, p);
+                IoSetDeviceInterfaceState(&link, FALSE);
+            }
+            /* Disabling completes asynchronously: enabling before it has would be a no-op (still
+             * enabled), and then the disable lands and the controller stays hidden. Wait until
+             * the interfaces are gone (2 s at most), then enable them. */
+            {
+                ULONG tries;
+                for (tries = 0; tries < 100; ++tries) {
+                    PWSTR now = NULL;
+                    BOOLEAN gone = !NT_SUCCESS(IoGetDeviceInterfaces(g ? &kXusbInterface : &kHidInterface, pdo, 0, &now)) || !now || !*now;
+                    if (now) ExFreePool(now);
+                    if (gone) break;
+                    {
+                        LARGE_INTEGER wait;
+                        wait.QuadPart = -20 * 10000; /* 20 ms */
+                        KeDelayExecutionThread(KernelMode, FALSE, &wait);
+                    }
+                }
+            }
+            {
+                /* Enable, and make sure it took (again every 100 ms, 2 s at most): a controller
+                 * left disabled would be invisible to every seat. */
+                ULONG tries;
+                for (tries = 0; tries < 20; ++tries) {
+                    PWSTR now = NULL;
+                    BOOLEAN back;
+                    for (p = list; *p; p += wcslen(p) + 1) {
+                        UNICODE_STRING link;
+                        RtlInitUnicodeString(&link, p);
+                        IoSetDeviceInterfaceState(&link, TRUE);
+                    }
+                    back = NT_SUCCESS(IoGetDeviceInterfaces(g ? &kXusbInterface : &kHidInterface, pdo, 0, &now)) && now && *now;
+                    if (now) ExFreePool(now);
+                    if (back) break;
+                    {
+                        LARGE_INTEGER wait;
+                        wait.QuadPart = -100 * 10000; /* 100 ms */
+                        KeDelayExecutionThread(KernelMode, FALSE, &wait);
+                    }
+                }
+            }
+            ExFreePool(list);
+        }
+        WdfObjectDereference(devices[i]);
+    }
 }
 
 /* ------------------------------------------------------------------ driver */
@@ -207,7 +316,7 @@ NTSTATUS MsacEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
     WDFDEVICE device;
     PMSAC_FILTER_CONTEXT ctx;
     size_t bytes = 0;
-    BOOLEAN attach = FALSE, byParent = FALSE;
+    BOOLEAN attach = FALSE, byParent = FALSE, pad = FALSE;
     WCHAR parentId[MSAC_MAX_ID];
     NTSTATUS status;
 
@@ -217,7 +326,12 @@ NTSTATUS MsacEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
     status = WdfFdoInitAllocAndQueryProperty(DeviceInit, DevicePropertyHardwareID, NonPagedPoolNx, WDF_NO_OBJECT_ATTRIBUTES, &hwids);
     if (NT_SUCCESS(status)) {
         const WCHAR* data = (const WCHAR*)WdfMemoryGetBuffer(hwids, &bytes);
-        attach = MsacMultiSzMatches(data, bytes);
+        attach = MsacMultiSzContains(data, bytes, MSAC_ATTACH_MATCH);
+        /* Every game controller (HID game pad or joystick collection), always: then a controller
+         * is already filtered when it connects or is given to another seat, with no restart.
+         * Without a policy (Splitseat off) nothing is restricted. */
+        pad = MsacMultiSzContains(data, bytes, L"HID_DEVICE_SYSTEM_GAME");
+        attach = attach || pad;
         WdfObjectDelete(hwids);
     }
     WDF_DEVICE_PROPERTY_DATA_INIT(&prop, &DEVPKEY_Device_InstanceId);
@@ -250,6 +364,14 @@ NTSTATUS MsacEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
     WdfFdoInitSetFilter(DeviceInit);
     status = WdfDeviceInitAssignWdmIrpPreprocessCallback(DeviceInit, MsacEvtCreatePreprocess, IRP_MJ_CREATE, NULL, 0);
     if (!NT_SUCCESS(status)) { WdfObjectDelete(instance); return status; }
+    if (pad) {
+        static const UCHAR kChecked[] = { IRP_MJ_READ, IRP_MJ_WRITE, IRP_MJ_DEVICE_CONTROL, IRP_MJ_INTERNAL_DEVICE_CONTROL };
+        ULONG k;
+        for (k = 0; k < RTL_NUMBER_OF(kChecked); ++k) {
+            status = WdfDeviceInitAssignWdmIrpPreprocessCallback(DeviceInit, MsacEvtIoPreprocess, kChecked[k], NULL, 0);
+            if (!NT_SUCCESS(status)) { WdfObjectDelete(instance); return status; }
+        }
+    }
     {
         /* A removed stack stays in g_Devices until its last handle closes: mark it, so
          * IOCTL_MSAC_OPEN_DEVICE never picks it over the live stack with the same ID. */
@@ -275,6 +397,7 @@ NTSTATUS MsacEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
     WdfObjectDelete(instance);
     ctx->ByParent = byParent;
     RtlStringCchCopyW(ctx->ParentId, MSAC_MAX_ID, parentId);
+    ctx->IsPad = pad;
 
     /* Session tag: DEVPKEY_Device_SessionId on the PDO before the stack starts. */
     {
@@ -328,33 +451,51 @@ NTSTATUS MsacEvtCreatePreprocess(_In_ WDFDEVICE Device, _Inout_ PIRP Irp)
     PMSAC_FILTER_CONTEXT ctx = MsacGetFilterContext(Device);
     ULONG session = 0;
     ULONGLONG allowed = 0;
-    BOOLEAN hasPolicy = MsacLookupPolicy(ctx->InstanceId, &allowed);
-
     /* Attached through its parent (a controller that has just connected): the parent's policy,
      * else only the Multiseat service until it sets one (fail closed). */
-    if (!hasPolicy && ctx->ByParent) {
-        if (!MsacLookupPolicy(ctx->ParentId, &allowed)) allowed = 1 | MSAC_POLICY_SESSION0_SERVICE_ONLY;
-        hasPolicy = TRUE;
-    }
+    const BOOLEAN hasPolicy = MsacEffectivePolicy(ctx, &allowed);
+    const BOOLEAN hasSession = NT_SUCCESS(IoGetRequestorSessionId(Irp, &session));
+    const BOOLEAN user = Irp->RequestorMode == UserMode;
+    const ULONG pid = IoGetRequestorProcessId(Irp);
+
     /* User-mode opens are always checked; kernel-mode opens only with MSAC_POLICY_INCLUDE_KERNEL
      * (and only when they come from a process with a session, e.g. win32k in csrss). */
-    if (NT_SUCCESS(IoGetRequestorSessionId(Irp, &session)) && hasPolicy &&
-        (Irp->RequestorMode == UserMode || (allowed & MSAC_POLICY_INCLUDE_KERNEL))) {
-        BOOLEAN ok = MsacSessionAllowed(session, allowed);
-        if (ok && session == 0 && (allowed & MSAC_POLICY_SESSION0_SERVICE_ONLY) && Irp->RequestorMode == UserMode &&
-            (LONG)IoGetRequestorProcessId(Irp) != g_PolicyOwnerPid)
-            ok = FALSE;
-        if (!ok) {
-            InterlockedIncrement(&ctx->Denied);
+    if (hasPolicy && !MsacOpenerAllowed(allowed, hasSession, session, user, pid)) {
+        InterlockedIncrement(&ctx->Denied);
+        InterlockedExchange(&ctx->LastDeniedSession, (LONG)session);
+        InterlockedExchange(&ctx->LastDeniedProcessId, (LONG)pid);
+        Irp->IoStatus.Status = STATUS_ACCESS_DENIED;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_ACCESS_DENIED;
+    }
+    if (user) InterlockedIncrement(&ctx->Allowed);
+    IoSkipCurrentIrpStackLocation(Irp);
+    return WdfDeviceWdmDispatchPreprocessedIrp(Device, Irp);
+}
+
+/* Game controllers: a read, write or IOCTL from a session that may not use the controller now
+ * fails as if it were unplugged. Checked by the request's own thread (the caller of ReadFile /
+ * DeviceIoControl, or win32k's raw input thread in csrss of its session), like the open. Requests
+ * without a thread (built by a driver) pass. */
+NTSTATUS MsacEvtIoPreprocess(_In_ WDFDEVICE Device, _Inout_ PIRP Irp)
+{
+    PMSAC_FILTER_CONTEXT ctx = MsacGetFilterContext(Device);
+    ULONG session = 0;
+    ULONGLONG allowed = 0;
+    if (MsacEffectivePolicy(ctx, &allowed)) {
+        const BOOLEAN hasSession = Irp->Tail.Overlay.Thread && NT_SUCCESS(IoGetRequestorSessionId(Irp, &session));
+        const ULONG pid = hasSession ? IoGetRequestorProcessId(Irp) : 0;
+        if (!MsacOpenerAllowed(allowed, hasSession, session, Irp->RequestorMode == UserMode, pid)) {
+            InterlockedIncrement(&ctx->IoDenied);
             InterlockedExchange(&ctx->LastDeniedSession, (LONG)session);
-            InterlockedExchange(&ctx->LastDeniedProcessId, (LONG)IoGetRequestorProcessId(Irp));
-            Irp->IoStatus.Status = STATUS_ACCESS_DENIED;
+            InterlockedExchange(&ctx->LastDeniedProcessId, (LONG)pid);
+            Irp->IoStatus.Status = STATUS_DEVICE_NOT_CONNECTED;
             Irp->IoStatus.Information = 0;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
-            return STATUS_ACCESS_DENIED;
+            return STATUS_DEVICE_NOT_CONNECTED;
         }
     }
-    if (Irp->RequestorMode == UserMode) InterlockedIncrement(&ctx->Allowed);
     IoSkipCurrentIrpStackLocation(Irp);
     return WdfDeviceWdmDispatchPreprocessedIrp(Device, Irp);
 }
@@ -460,6 +601,7 @@ VOID MsacEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
     case IOCTL_MSAC_SET_POLICY: {
         MSAC_POLICY* in;
         LONG freeSlot = -1;
+        BOOLEAN changed = TRUE;
         status = WdfRequestRetrieveInputBuffer(Request, sizeof(*in), (PVOID*)&in, NULL);
         if (!NT_SUCCESS(status)) break;
         in->InstanceId[MSAC_MAX_ID - 1] = 0;
@@ -472,6 +614,7 @@ VOID MsacEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
             if (!g_Policies[i].Used && freeSlot < 0) freeSlot = (LONG)i;
         }
         if (freeSlot >= 0) {
+            changed = !g_Policies[freeSlot].Used || g_Policies[freeSlot].Policy.AllowedSessions != in->AllowedSessions;
             g_Policies[freeSlot].Used = TRUE;
             g_Policies[freeSlot].Policy = *in;
             status = STATUS_SUCCESS;
@@ -480,20 +623,26 @@ VOID MsacEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
         /* The process that sets policies is the Multiseat service (the control device is
          * SYSTEM/Administrators only): MSAC_POLICY_SESSION0_SERVICE_ONLY admits it. */
         InterlockedExchange(&g_PolicyOwnerPid, (LONG)IoGetRequestorProcessId(WdfRequestWdmGetIrp(Request)));
+        if (NT_SUCCESS(status) && changed) MsacReannounce(in->InstanceId); /* a controller: to its new seat */
         break;
     }
     case IOCTL_MSAC_CLEAR_POLICY: {
         MSAC_POLICY* in;
+        BOOLEAN removed = FALSE;
         status = WdfRequestRetrieveInputBuffer(Request, sizeof(*in), (PVOID*)&in, NULL);
         if (!NT_SUCCESS(status)) break;
         in->InstanceId[MSAC_MAX_ID - 1] = 0;
         MsacUpcase(in->InstanceId, MSAC_MAX_ID);
         KeAcquireSpinLock(&g_PolicyLock, &irql);
         for (i = 0; i < MSAC_MAX_POLICIES; ++i)
-            if (g_Policies[i].Used && (!in->InstanceId[0] || wcscmp(g_Policies[i].Policy.InstanceId, in->InstanceId) == 0))
+            if (g_Policies[i].Used && (!in->InstanceId[0] || wcscmp(g_Policies[i].Policy.InstanceId, in->InstanceId) == 0)) {
                 g_Policies[i].Used = FALSE;
+                removed = TRUE;
+            }
         KeReleaseSpinLock(&g_PolicyLock, irql);
         status = STATUS_SUCCESS;
+        /* Controllers free again (Splitseat off): every session may find them now. */
+        if (removed) MsacReannounce(in->InstanceId);
         break;
     }
     case IOCTL_MSAC_SET_SESSION_TAG: {
@@ -548,7 +697,7 @@ VOID MsacEvtControlIoctl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size
             MSAC_DEVICE_STATUS* d = &out->Devices[out->DeviceCount++];
             RtlStringCchCopyW(d->InstanceId, MSAC_MAX_ID, ctx->InstanceId);
             d->Allowed = (ULONG)ctx->Allowed;
-            d->Denied = (ULONG)ctx->Denied;
+            d->Denied = (ULONG)ctx->Denied + (ULONG)ctx->IoDenied; /* opens + controller requests */
             d->LastDeniedSession = (ULONG)ctx->LastDeniedSession;
             d->LastDeniedProcessId = (ULONG)ctx->LastDeniedProcessId;
             d->HasPolicy = MsacLookupPolicy(ctx->InstanceId, &d->AllowedSessions);

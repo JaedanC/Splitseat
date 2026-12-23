@@ -48,6 +48,7 @@ WINDIR = Path(os.environ.get("SystemRoot", r"C:\Windows"))
 START_MENU_DIR = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / r"Microsoft\Windows\Start Menu\Programs"
 START_MENU_LINK = START_MENU_DIR / "Splitseat.lnk"
 OLD_START_MENU_LINK = START_MENU_DIR / "Multiseat.lnk"  # before the app was called Splitseat
+PAD_VIEW_LINK = START_MENU_DIR / "Splitseat Controller Test.lnk"  # for every user: each seat checks its controllers
 
 TS = r"HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server"
 WINSTATION = TS + r"\WinStations\Multiseat"
@@ -744,6 +745,11 @@ def start_menu_link() -> None:
     ps(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{START_MENU_LINK}'); "
        f"$s.TargetPath = '{INSTALL_DIR / 'MultiseatFrontend.exe'}'; $s.WorkingDirectory = '{INSTALL_DIR}'; "
        f"$s.Description = 'Splitseat: one PC, several players'; $s.Save()")
+    if (INSTALL_DIR / "MultiseatPadView.exe").exists():
+        add_journal({"kind": "file", "path": str(PAD_VIEW_LINK)})
+        ps(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{PAD_VIEW_LINK}'); "
+           f"$s.TargetPath = '{INSTALL_DIR / 'MultiseatPadView.exe'}'; $s.WorkingDirectory = '{INSTALL_DIR}'; "
+           f"$s.Description = 'What game controllers this seat sees'; $s.Save()")
 
 
 def update(args, pkg: Path) -> None:
@@ -994,6 +1000,7 @@ def cmd_uninstall(args) -> int:
     step("Files")
     START_MENU_LINK.unlink(missing_ok=True)
     OLD_START_MENU_LINK.unlink(missing_ok=True)
+    PAD_VIEW_LINK.unlink(missing_ok=True)
     if INSTALL_DIR.exists():
         shutil.rmtree(INSTALL_DIR, ignore_errors=True)
         if INSTALL_DIR.exists():

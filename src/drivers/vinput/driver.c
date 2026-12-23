@@ -1,5 +1,7 @@
 /* MultiseatVInput: root-enumerated KMDF driver that creates virtual HID
- * keyboards and mice on request, using the Virtual HID Framework (VHF).
+ * keyboards, mice and game pads on request, using the Virtual HID Framework
+ * (VHF). Keyboards and mice have their descriptors here; a pad's descriptor
+ * and hardware IDs come from the client (IOCTL_MSVI_CREATE_HID).
  *
  * Today it is a test instrument: it gives a VM (where USB passthrough is
  * awkward) any number of distinct keyboards and mice to pin to seats. Later
@@ -21,12 +23,26 @@ EVT_WDF_DRIVER_DEVICE_ADD MsviEvtDeviceAdd;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL MsviEvtIoDeviceControl;
 EVT_WDF_OBJECT_CONTEXT_CLEANUP MsviEvtDeviceCleanup;
 
+/* A pad's own data: its descriptor and IDs (kept alive for the device's
+ * lifetime) and what Windows last sent it. */
+typedef struct _MSVI_PAD {
+    UCHAR Descriptor[MSVI_MAX_DESCRIPTOR];
+    USHORT DescriptorLength;
+    WCHAR HardwareIds[MSVI_MAX_HWIDS];
+    ULONG InputReportLength;
+    KSPIN_LOCK Lock;        /* guards Output: VHF calls back at <= DISPATCH_LEVEL */
+    MSVI_OUTPUT_OUT Output;
+} MSVI_PAD;
+
 typedef struct _MSVI_SLOT {
     VHFHANDLE Vhf;          /* NULL = free */
     ULONG Kind;
     ULONG Index;
     WCHAR InstanceId[16];   /* kept alive for the device's lifetime */
+    MSVI_PAD* Pad;          /* pads only */
 } MSVI_SLOT;
+
+#define MSVI_POOL_TAG 'dPVM'
 
 typedef struct _MSVI_CONTEXT {
     WDFDEVICE Device;
@@ -134,9 +150,54 @@ NTSTATUS MsviEvtDeviceAdd(_In_ WDFDRIVER Driver, _Inout_ PWDFDEVICE_INIT DeviceI
 static VOID MsviDestroySlot(_Inout_ MSVI_SLOT* slot)
 {
     if (slot->Vhf) {
-        VhfDelete(slot->Vhf, TRUE); /* waits until the HID child is gone */
+        VhfDelete(slot->Vhf, TRUE); /* waits until the HID child (and its callbacks) are gone */
+        if (slot->Pad) ExFreePoolWithTag(slot->Pad, MSVI_POOL_TAG);
         RtlZeroMemory(slot, sizeof(*slot));
     }
+}
+
+static BOOLEAN MsviIsPad(_In_ ULONG kind) { return kind == MSVI_KIND_XINPUT_PAD || kind == MSVI_KIND_GAMEINPUT_PAD; }
+
+/* Output reports (rumble, player LEDs): remember the last one, accept it. */
+static VOID MsviEvtWriteReport(_In_ PVOID clientContext, _In_ VHFOPERATIONHANDLE op, _In_opt_ PVOID opContext,
+                               _In_ PHID_XFER_PACKET packet)
+{
+    MSVI_SLOT* slot = (MSVI_SLOT*)clientContext;
+    KIRQL irql;
+    UNREFERENCED_PARAMETER(opContext);
+    KeAcquireSpinLock(&slot->Pad->Lock, &irql);
+    slot->Pad->Output.Writes++;
+    slot->Pad->Output.Length = min(packet->reportBufferLen, (ULONG)sizeof(slot->Pad->Output.Data));
+    RtlCopyMemory(slot->Pad->Output.Data, packet->reportBuffer, slot->Pad->Output.Length);
+    KeReleaseSpinLock(&slot->Pad->Lock, irql);
+    VhfAsyncOperationComplete(op, STATUS_SUCCESS);
+}
+
+/* Feature reports: none are declared; count them so a client can see what was asked. */
+static VOID MsviEvtFeature(_In_ PVOID clientContext, _In_ VHFOPERATIONHANDLE op, _In_ PHID_XFER_PACKET packet, _In_ BOOLEAN get)
+{
+    MSVI_SLOT* slot = (MSVI_SLOT*)clientContext;
+    KIRQL irql;
+    KeAcquireSpinLock(&slot->Pad->Lock, &irql);
+    if (get) slot->Pad->Output.FeatureGets++;
+    else slot->Pad->Output.FeatureSets++;
+    slot->Pad->Output.LastFeatureId = packet->reportId;
+    KeReleaseSpinLock(&slot->Pad->Lock, irql);
+    VhfAsyncOperationComplete(op, get ? STATUS_NOT_SUPPORTED : STATUS_SUCCESS);
+}
+
+static VOID MsviEvtGetFeature(_In_ PVOID clientContext, _In_ VHFOPERATIONHANDLE op, _In_opt_ PVOID opContext,
+                              _In_ PHID_XFER_PACKET packet)
+{
+    UNREFERENCED_PARAMETER(opContext);
+    MsviEvtFeature(clientContext, op, packet, TRUE);
+}
+
+static VOID MsviEvtSetFeature(_In_ PVOID clientContext, _In_ VHFOPERATIONHANDLE op, _In_opt_ PVOID opContext,
+                              _In_ PHID_XFER_PACKET packet)
+{
+    UNREFERENCED_PARAMETER(opContext);
+    MsviEvtFeature(clientContext, op, packet, FALSE);
 }
 
 VOID MsviEvtDeviceCleanup(_In_ WDFOBJECT Object)
@@ -146,21 +207,47 @@ VOID MsviEvtDeviceCleanup(_In_ WDFOBJECT Object)
     for (i = 0; i < MSVI_MAX_DEVICES; ++i) MsviDestroySlot(&ctx->Slots[i]);
 }
 
-static NTSTATUS MsviCreateSlot(_In_ PMSVI_CONTEXT ctx, _Inout_ MSVI_SLOT* slot, _In_ ULONG kind, _In_ ULONG index)
+/* hid/pad: NULL for keyboards and mice. For a pad, the filled-in MSVI_PAD,
+ * which the slot then owns (freed here on failure). */
+static NTSTATUS MsviCreateSlot(_In_ PMSVI_CONTEXT ctx, _Inout_ MSVI_SLOT* slot, _In_ ULONG kind, _In_ ULONG index,
+                               _In_opt_ MSVI_PAD* pad, _In_opt_ const MSVI_CREATE_HID_IN* hid)
 {
     VHF_CONFIG config;
     NTSTATUS status;
     const BOOLEAN keyboard = kind == MSVI_KIND_KEYBOARD;
+    const WCHAR* prefix = keyboard ? L"KBD" : kind == MSVI_KIND_MOUSE ? L"MOU" : kind == MSVI_KIND_XINPUT_PAD ? L"XPD" : L"GPD";
+    size_t hwidChars = 0;
 
-    status = RtlStringCbPrintfW(slot->InstanceId, sizeof(slot->InstanceId), L"%s%02lu", keyboard ? L"KBD" : L"MOU", index);
-    if (!NT_SUCCESS(status)) return status;
+    slot->Pad = pad;
+    status = RtlStringCbPrintfW(slot->InstanceId, sizeof(slot->InstanceId), L"%s%02lu", prefix, index);
+    if (!NT_SUCCESS(status)) goto fail;
 
-    VHF_CONFIG_INIT(&config, WdfDeviceWdmGetDeviceObject(ctx->Device),
-                    keyboard ? (USHORT)sizeof(g_KeyboardDescriptor) : (USHORT)sizeof(g_MouseDescriptor),
-                    keyboard ? g_KeyboardDescriptor : g_MouseDescriptor);
-    config.VendorID = MSVI_VENDOR_ID;
-    config.ProductID = keyboard ? MSVI_PRODUCT_KEYBOARD : MSVI_PRODUCT_MOUSE;
-    config.VersionNumber = (USHORT)index;
+    if (pad && hid) {
+        VHF_CONFIG_INIT(&config, WdfDeviceWdmGetDeviceObject(ctx->Device), pad->DescriptorLength, pad->Descriptor);
+        config.VendorID = hid->VendorId;
+        config.ProductID = hid->ProductId;
+        config.VersionNumber = hid->Version;
+        config.VhfClientContext = slot;
+        config.EvtVhfAsyncOperationWriteReport = MsviEvtWriteReport;
+        config.EvtVhfAsyncOperationGetFeature = MsviEvtGetFeature;
+        config.EvtVhfAsyncOperationSetFeature = MsviEvtSetFeature;
+        /* REG_MULTI_SZ: strings up to the empty one; the length counts the final NUL too. */
+        while (hwidChars + 1 < MSVI_MAX_HWIDS && pad->HardwareIds[hwidChars]) {
+            while (hwidChars + 1 < MSVI_MAX_HWIDS && pad->HardwareIds[hwidChars]) ++hwidChars;
+            ++hwidChars; /* the string's own NUL */
+        }
+        if (hwidChars) {
+            config.HardwareIDs = pad->HardwareIds;
+            config.HardwareIDsLength = (USHORT)((hwidChars + 1) * sizeof(WCHAR));
+        }
+    } else {
+        VHF_CONFIG_INIT(&config, WdfDeviceWdmGetDeviceObject(ctx->Device),
+                        keyboard ? (USHORT)sizeof(g_KeyboardDescriptor) : (USHORT)sizeof(g_MouseDescriptor),
+                        keyboard ? g_KeyboardDescriptor : g_MouseDescriptor);
+        config.VendorID = MSVI_VENDOR_ID;
+        config.ProductID = keyboard ? MSVI_PRODUCT_KEYBOARD : MSVI_PRODUCT_MOUSE;
+        config.VersionNumber = (USHORT)index;
+    }
     /* Every VHF child has the same device ID (VHF\HID_DEVICE_SYSTEM_VHF), so
      * this instance ID is the only thing keeping siblings apart: two equal
      * ones are a duplicate PDO, which PnP treats as fatal (bugcheck 0xCA).
@@ -173,17 +260,33 @@ static NTSTATUS MsviCreateSlot(_In_ PMSVI_CONTEXT ctx, _Inout_ MSVI_SLOT* slot, 
     status = VhfCreate(&config, &slot->Vhf);
     if (!NT_SUCCESS(status)) {
         slot->Vhf = NULL;
-        return status;
-    }
-    status = VhfStart(slot->Vhf);
-    if (!NT_SUCCESS(status)) {
-        VhfDelete(slot->Vhf, TRUE);
-        slot->Vhf = NULL;
-        return status;
+        goto fail;
     }
     slot->Kind = kind;
     slot->Index = index;
+    status = VhfStart(slot->Vhf);
+    if (!NT_SUCCESS(status)) goto fail;
     return STATUS_SUCCESS;
+
+fail:
+    if (slot->Vhf) VhfDelete(slot->Vhf, TRUE);
+    if (pad) ExFreePoolWithTag(pad, MSVI_POOL_TAG);
+    RtlZeroMemory(slot, sizeof(*slot));
+    return status;
+}
+
+/* Kind + index define the instance ID, so a repeat would be a duplicate PDO
+ * (bugcheck 0xCA). Refuse it; it also keeps each virtual device's identity
+ * stable across re-creation, which seat pinning relies on. Then: the first free slot. */
+static NTSTATUS MsviFindFreeSlot(_In_ PMSVI_CONTEXT ctx, _In_ ULONG kind, _In_ ULONG index, _Out_ ULONG* slotIndex)
+{
+    ULONG i;
+    *slotIndex = 0;
+    for (i = 0; i < MSVI_MAX_DEVICES; ++i)
+        if (ctx->Slots[i].Vhf && ctx->Slots[i].Kind == kind && ctx->Slots[i].Index == index) return STATUS_OBJECT_NAME_COLLISION;
+    for (i = 0; i < MSVI_MAX_DEVICES; ++i)
+        if (!ctx->Slots[i].Vhf) { *slotIndex = i; return STATUS_SUCCESS; }
+    return STATUS_INSUFFICIENT_RESOURCES;
 }
 
 static MSVI_SLOT* MsviSlotFromId(_In_ PMSVI_CONTEXT ctx, _In_ ULONG id)
@@ -215,24 +318,61 @@ VOID MsviEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ s
             status = STATUS_INVALID_PARAMETER;
             break;
         }
-        /* Kind + index define the instance ID, so a repeat would be a duplicate
-         * PDO (bugcheck 0xCA). Refuse it; it also keeps each virtual device's
-         * identity stable across re-creation, which seat pinning relies on. */
-        status = STATUS_SUCCESS;
-        for (i = 0; i < MSVI_MAX_DEVICES; ++i)
-            if (ctx->Slots[i].Vhf && ctx->Slots[i].Kind == in->Kind && ctx->Slots[i].Index == in->Index)
-                status = STATUS_OBJECT_NAME_COLLISION;
+        status = MsviFindFreeSlot(ctx, in->Kind, in->Index, &i);
         if (!NT_SUCCESS(status)) break;
-        status = STATUS_INSUFFICIENT_RESOURCES;
-        for (i = 0; i < MSVI_MAX_DEVICES; ++i) {
-            if (ctx->Slots[i].Vhf) continue;
-            status = MsviCreateSlot(ctx, &ctx->Slots[i], in->Kind, in->Index);
-            if (NT_SUCCESS(status)) {
-                *out = i + 1;
-                information = sizeof(*out);
-            }
+        status = MsviCreateSlot(ctx, &ctx->Slots[i], in->Kind, in->Index, NULL, NULL);
+        if (NT_SUCCESS(status)) {
+            *out = i + 1;
+            information = sizeof(*out);
+        }
+        break;
+    }
+    case IOCTL_MSVI_CREATE_HID: {
+        MSVI_CREATE_HID_IN* in;
+        ULONG* out;
+        MSVI_PAD* pad;
+        status = WdfRequestRetrieveInputBuffer(Request, sizeof(*in), (PVOID*)&in, NULL);
+        if (!NT_SUCCESS(status)) break;
+        status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*out), (PVOID*)&out, NULL);
+        if (!NT_SUCCESS(status)) break;
+        if (!MsviIsPad(in->Kind) || in->Index > 999 || in->DescriptorLength == 0 || in->DescriptorLength > MSVI_MAX_DESCRIPTOR ||
+            in->InputReportLength == 0 || in->InputReportLength > sizeof(((MSVI_REPORT_IN*)0)->Data)) {
+            status = STATUS_INVALID_PARAMETER;
             break;
         }
+        status = MsviFindFreeSlot(ctx, in->Kind, in->Index, &i);
+        if (!NT_SUCCESS(status)) break;
+        pad = (MSVI_PAD*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(MSVI_PAD), MSVI_POOL_TAG);
+        if (!pad) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+        RtlCopyMemory(pad->Descriptor, in->Descriptor, in->DescriptorLength);
+        pad->DescriptorLength = in->DescriptorLength;
+        RtlCopyMemory(pad->HardwareIds, in->HardwareIds, sizeof(pad->HardwareIds));
+        pad->HardwareIds[MSVI_MAX_HWIDS - 2] = 0; /* always ends in an empty string */
+        pad->HardwareIds[MSVI_MAX_HWIDS - 1] = 0;
+        pad->InputReportLength = in->InputReportLength;
+        KeInitializeSpinLock(&pad->Lock);
+        status = MsviCreateSlot(ctx, &ctx->Slots[i], in->Kind, in->Index, pad, in); /* owns pad now */
+        if (NT_SUCCESS(status)) {
+            *out = i + 1;
+            information = sizeof(*out);
+        }
+        break;
+    }
+    case IOCTL_MSVI_OUTPUT: {
+        MSVI_DESTROY_IN* in;
+        MSVI_OUTPUT_OUT* out;
+        MSVI_SLOT* slot;
+        KIRQL irql;
+        status = WdfRequestRetrieveInputBuffer(Request, sizeof(*in), (PVOID*)&in, NULL);
+        if (!NT_SUCCESS(status)) break;
+        status = WdfRequestRetrieveOutputBuffer(Request, sizeof(*out), (PVOID*)&out, NULL);
+        if (!NT_SUCCESS(status)) break;
+        slot = MsviSlotFromId(ctx, in->Id);
+        if (!slot || !slot->Pad) { status = STATUS_NOT_FOUND; break; }
+        KeAcquireSpinLock(&slot->Pad->Lock, &irql);
+        *out = slot->Pad->Output;
+        KeReleaseSpinLock(&slot->Pad->Lock, irql);
+        information = sizeof(*out);
         break;
     }
     case IOCTL_MSVI_DESTROY: {
@@ -256,15 +396,25 @@ VOID MsviEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ s
         MSVI_SLOT* slot;
         HID_XFER_PACKET packet;
         ULONG expected;
-        status = WdfRequestRetrieveInputBuffer(Request, sizeof(*in), (PVOID*)&in, NULL);
+        size_t inLen = 0;
+        /* Only the header is required: older clients send a shorter Data. */
+        status = WdfRequestRetrieveInputBuffer(Request, MSVI_REPORT_HEADER + 1, (PVOID*)&in, &inLen);
         if (!NT_SUCCESS(status)) break;
         slot = MsviSlotFromId(ctx, in->Id);
         if (!slot) { status = STATUS_NOT_FOUND; break; }
-        expected = slot->Kind == MSVI_KIND_KEYBOARD ? MSVI_KEYBOARD_REPORT_LEN : MSVI_MOUSE_REPORT_LEN;
-        if (in->Length != expected ||
-            in->Data[0] != (slot->Kind == MSVI_KIND_KEYBOARD ? MSVI_REPORT_ID_KEYBOARD : MSVI_REPORT_ID_MOUSE)) {
-            status = STATUS_INVALID_PARAMETER;
-            break;
+        if (slot->Pad) {
+            /* The pad's layout is the client's: the length is all there is to check. */
+            if (in->Length != slot->Pad->InputReportLength || inLen < MSVI_REPORT_HEADER + in->Length) {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+        } else {
+            expected = slot->Kind == MSVI_KIND_KEYBOARD ? MSVI_KEYBOARD_REPORT_LEN : MSVI_MOUSE_REPORT_LEN;
+            if (in->Length != expected || inLen < MSVI_REPORT_HEADER + expected ||
+                in->Data[0] != (slot->Kind == MSVI_KIND_KEYBOARD ? MSVI_REPORT_ID_KEYBOARD : MSVI_REPORT_ID_MOUSE)) {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
         }
         packet.reportBuffer = in->Data; /* VHF copies the report into its own queue */
         packet.reportBufferLen = in->Length;

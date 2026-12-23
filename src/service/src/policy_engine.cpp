@@ -475,6 +475,19 @@ bool PolicyEngine::PushRoutesLocked(InputClient& client, const std::map<std::str
     return true;
 }
 
+// A controller works in its own seat whatever the keyboard/mouse focus (the user's choice,
+// 2026-12-23: moving controllers with the KVM focus was dropped). Kept as one place to decide.
+uint64_t PolicyEngine::PadMaskLocked(const PadAccess& p) const
+{
+    return p.active;
+}
+
+void PolicyEngine::PushPadPoliciesLocked(AccessClient& client)
+{
+    if (padAccess_.empty() || (!client.IsOpen() && !client.Open())) return;
+    for (const auto& [inst, p] : padAccess_) client.SetPolicy(inst, PadMaskLocked(p)); // unchanged ones: the filter ignores them
+}
+
 std::string PolicyEngine::SetFocus(int seat)
 {
     {
@@ -736,6 +749,11 @@ void PolicyEngine::ReleasePhysicalDevices()
 void PolicyEngine::ResetDrivers()
 {
     if (input_.Open()) input_.ClearRoute("");
+    {
+        std::lock_guard<std::mutex> lock(focusMu_);
+        padAccess_.clear(); // controllers: free for every session again (the filter re-announces them)
+        focusAccess_.Close();
+    }
     if (access_.Open()) access_.ClearPolicy("");
     // Let go of the filters' control devices: a filter deletes its control device when its last
     // device goes away, and an open handle would keep the name taken, so the next On could not
@@ -1063,9 +1081,10 @@ void PolicyEngine::ApplyOnce()
                 mark(pad.hidInstance);
                 for (const std::string& a : pad.ancestors) mark(a);
             }
-            if (WirelessDepth(tree, pad) >= 0) {
-                if (owner && !pad.ancestors.empty()) {
-                    wirelessPads[pad.hidInstance] = owner->first;
+            if (WirelessDepth(tree, pad) >= 0 && !pad.ancestors.empty()) {
+                // Every wireless controller, assigned or not (an unassigned one is the Desktop's).
+                wirelessPads[pad.hidInstance] = owner ? owner->first : pad.hidInstance;
+                if (owner) {
                     auto& remember = padAttach_[owner->first];
                     remember.insert(pad.ancestors[0]); // the HID collection's parent
                     if (const std::string any = anySlot(pad.ancestors[0]); !any.empty()) remember.insert(any);
@@ -1091,6 +1110,37 @@ void PolicyEngine::ApplyOnce()
         }
         for (auto it = padSession_.begin(); it != padSession_.end();)
             it = present.count(it->first) ? std::next(it) : padSession_.erase(it);
+    }
+
+    // ------------------------------------------------ 3a'. every controller's access
+    // Every game controller collection (XInput ones and plain HID game pads alike) gets a policy:
+    // a controller nobody has assigned is the Desktop's, like one assigned to it, and works only
+    // there; a seat's works only in that seat (PadMaskLocked).
+    // Kernel opens count too: win32k's raw input in another seat's session must not read it.
+    // Session 0: Windows' GameInput service may read the Desktop's controllers (it serves the
+    // Desktop), not a seat's (it would hand their input to whatever has the focus).
+    std::map<std::string, PadAccess> padAccess;
+    {
+        std::set<std::string> collections;
+        for (const gamepads::Pad& pad : pads) collections.insert(pad.hidInstance);
+        for (const DeviceNode& node : tree.nodes)
+            if (node.kind == DeviceKind::Gamepad && StartsWith(node.instanceId, "HID\\")) collections.insert(node.instanceId);
+        const uint64_t seatOnly = MSAC_POLICY_SESSION0_SERVICE_ONLY | MSAC_POLICY_INCLUDE_KERNEL;
+        for (const std::string& inst : collections) {
+            PadAccess p;
+            for (int n = tree.Find(inst); n >= 0; n = tree.nodes[n].parent)
+                if (auto o = owners.find(tree.nodes[n].instanceId); o != owners.end() && !o->second.first.empty()) {
+                    p.seat = o->second.second;
+                    break;
+                }
+            if (p.seat == 0) {
+                p.active = p.inactive = seatMask(0) | MSAC_POLICY_INCLUDE_KERNEL;
+            } else {
+                p.inactive = 1ull | seatOnly; // nobody but the Multiseat service
+                p.active = seatEnabled(p.seat) ? seatMask(p.seat) | seatOnly : p.inactive;
+            }
+            padAccess[inst] = p;
+        }
     }
 
     std::set<std::string> consoleIn[2]; // the Desktop's keyboard/mouse collections: unassigned or assigned to it
@@ -1142,9 +1192,39 @@ void PolicyEngine::ApplyOnce()
                 if (hasFilteredBelow(child)) return true;
             return false;
         };
+        // Controllers need no listing: the access filter takes every game controller collection
+        // built while on, and their access follows the policy without a restart. Listing them
+        // (or the USB device they hang off) would restart them on every assignment. Unless a
+        // keyboard or mouse is below the same device: that one does need the filters.
+        std::set<std::string> padRelated;
+        for (const auto& [inst, p] : padAccess)
+            for (int n = tree.Find(inst); n >= 0; n = tree.nodes[n].parent) padRelated.insert(tree.nodes[n].instanceId);
+        std::function<bool(int)> hasKeyboardOrMouseBelow = [&](int n) {
+            if (tree.nodes[n].kind == DeviceKind::Keyboard || tree.nodes[n].kind == DeviceKind::Mouse) return true;
+            for (int child : tree.nodes[n].children)
+                if (hasKeyboardOrMouseBelow(child)) return true;
+            return false;
+        };
+        // Only the stacks the filters sit on themselves, the innermost ones (a keyboard's or a
+        // controller's HID collection), never the USB or Bluetooth device above them. Restarting a
+        // keyboard's whole USB composite device restarts every part of it, and any program holding
+        // one part open can refuse that (TeamSpeak, for its push-to-talk keys): Windows then leaves
+        // the keyboard stopped until it is plugged in again. A refused restart of one collection
+        // leaves that collection running as it was.
+        auto filteredClass = [&](int n) {
+            const std::string& c = tree.nodes[n].className;
+            return EqualsI(c, "Keyboard") || EqualsI(c, "Mouse") || EqualsI(c, "HIDClass");
+        };
+        auto filteredLeaf = [&](int n) {
+            if (!filteredClass(n)) return false;
+            for (int child : tree.nodes[n].children)
+                if (hasFilteredBelow(child)) return false;
+            return true;
+        };
         for (auto& [inst, owner] : owners) {
             if (owner.first.empty()) continue;
-            if (const int at = tree.Find(inst); at < 0 || !hasFilteredBelow(at)) continue;
+            if (const int at = tree.Find(inst); at < 0 || !filteredLeaf(at)) continue;
+            if (padRelated.count(inst) && !hasKeyboardOrMouseBelow(tree.Find(inst))) continue;
             // Assigned virtual devices too (the frontend's test keyboards/mice, VID_1209): the
             // filters always attach to them, but only to a stack started while they were listed in
             // UpperFilters (Multiseat on). Listing them here restarts one made while it was off,
@@ -1197,6 +1277,7 @@ void PolicyEngine::ApplyOnce()
         focusChanged = true;
     }
     baseRoutes_ = routes;
+    padAccess_ = padAccess;
     routes = FullRoutesLocked();
     if (viewsHidden_) routes.clear(); // screens hidden: everything types into the Desktop
     rep.inputOk = input_.Open();
@@ -1223,6 +1304,10 @@ void PolicyEngine::ApplyOnce()
     focusLock.unlock();
     if (focusChanged && onFocus_) onFocus_();
 
+    // Controllers by the focus now; under focusMu_ so a focus switch (PushPadPoliciesLocked) and
+    // this pass never undo each other.
+    std::unique_lock<std::mutex> padLock(focusMu_);
+    for (const auto& [inst, p] : padAccess_) policies[inst] = PadMaskLocked(p);
     rep.accessOk = access_.Open();
     std::unique_ptr<MSAC_STATUS> ac = rep.accessOk ? access_.Query() : nullptr;
     if (rep.accessOk && !ac) { rep.accessOk = false; access_.Close(); }
@@ -1242,6 +1327,7 @@ void PolicyEngine::ApplyOnce()
             if (!policies.count(inst) && access_.ClearPolicy(inst)) Log("Policy %s cleared", inst.c_str());
         ac = access_.Query();
     }
+    padLock.unlock();
 
     // ------------------------------------------------ 5. report
     std::map<std::string, FilteredDevice> devices;
@@ -1278,13 +1364,36 @@ void PolicyEngine::ApplyOnce()
         }
     for (auto& [inst, d] : devices) rep.devices.push_back(d);
 
-    // Assigned wireless controllers that were connected before the filters were listed: switch
-    // each off once (per On), so it gets the filters when it connects again; where a controller
-    // cannot be switched off from here, its seat card asks for it.
+    // Controllers connected before Splitseat turned on have no filter yet (it only sits on stacks
+    // built while on), so their policy would do nothing: every seat could read them. Rebuild each
+    // one's HID collection once per On; only that stack, not the USB or Bluetooth device above it
+    // (restarting those disconnects a wireless controller).
+    std::set<std::string> restartFailed;
+    for (const auto& [inst, p] : padAccess) {
+        auto d = devices.find(inst);
+        if (d != devices.end() && d->second.accessFiltered) continue;
+        if (!poweredOff_.insert("restart:" + inst).second) continue;
+        const std::string err = RestartDevice(inst);
+        const int idx = tree.Find(inst);
+        const std::string name = idx >= 0 && !tree.nodes[idx].name.empty() ? tree.nodes[idx].name : inst;
+        Log("Controller %s (%s) restarted so the filter is on it%s%s", name.c_str(), inst.c_str(), err.empty() ? "" : ": ", err.c_str());
+        if (!err.empty()) {
+            restartFailed.insert(inst);
+            // Some program has it open and refused (Chrome, Game Bar, TeamSpeak...: Windows' event
+            // log, Kernel-PnP event 225, names it). Until it reconnects, every seat can read it.
+            if (!wirelessPads.count(inst))
+                rep.notes.push_back(name + ": a program has it open, so Splitseat cannot give it to one seat yet; "
+                                           "unplug it and plug it back in");
+        }
+    }
+
+    // Wireless controllers whose collection could not be restarted: switch each off once (per On),
+    // so it gets the filters when it connects again; where a controller cannot be switched off
+    // from here, its seat card asks for it.
     for (size_t i = 0; i < pads.size(); ++i) {
         const gamepads::Pad& pad = pads[i];
         auto w = wirelessPads.find(pad.hidInstance);
-        if (w == wirelessPads.end()) continue;
+        if (w == wirelessPads.end() || !restartFailed.count(pad.hidInstance)) continue;
         auto d = devices.find(pad.hidInstance);
         if (d != devices.end() && d->second.accessFiltered) continue;
         if (i < rep.gamepads.size()) rep.gamepads[i].needsReconnect = true;

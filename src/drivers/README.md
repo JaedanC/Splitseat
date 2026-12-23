@@ -5,7 +5,7 @@ is a bluescreen.
 
 | Driver | Kind | Milestone | Status |
 | --- | --- | --- | --- |
-| `vinput/` Virtual keyboards and mice (VHF) | KMDF | 6 (and test tool now) | working in the VM |
+| `vinput/` Virtual keyboards, mice and game pads (VHF) | KMDF | 6 (and test tool now) | working in the VM |
 | `access/` Device-access filter (deny user-mode opens by session) | KMDF | 3 | v1 working in the VM (virtual devices only) |
 | `input/` Input filter + in-kernel router (below kbdclass / mouclass) | KMDF | 2 | v1 working in the VM (virtual devices only) |
 | Virtual gamepad bus, IddCx display, PortCls audio | KMDF/UMDF | 6–8 | — |
@@ -43,6 +43,38 @@ MultiseatVInputCtl list
 MultiseatVInputCtl destroy all
 MultiseatVInputCtl uninstall
 ```
+
+### Virtual game pads
+
+Two kinds, so both controller APIs can be tested without hardware (in a VM, in a seat):
+
+| Kind | What Windows makes of it | Seen by |
+| --- | --- | --- |
+| **XInput pad** (`XPD01`) | HID pad in the Xbox Bluetooth layout, with the hardware IDs of a GIP pad's HID part (`VID_045E&PID_02FF&IG_00`), so `xinputhid.inf` puts Windows' xinputhid on it | XInput (an Xbox pad) and GameInput (a gamepad) |
+| **GameInput pad** (`GPD01`) | plain HID gamepad, pid.codes `1209:0003` | GameInput (a controller, not a gamepad), raw input, DirectInput, browsers; not XInput |
+
+The driver does not know pad layouts: the client sends the report descriptor
+and hardware IDs (`IOCTL_MSVI_CREATE_HID`); the layouts and report packing are
+in `src/shared/src/vinput_client.cpp`. Output reports (rumble) and feature
+requests Windows sends a pad are kept and read back with `IOCTL_MSVI_OUTPUT`.
+GameInput only maps a pad as a *gamepad* when xinputhid (or GIP) runs it: an
+Xbox VID/PID alone (tried `045E:0B13`, `045E:02FD`) still reads as a raw controller.
+
+In the Virtual Input window a pad is a drawn controller: hold buttons with the
+mouse, drag sticks and triggers, right-click to keep a button held. Its Xbox
+button shows the pad's virtual number, and so do its Room tile and device row
+(`V1`). The pads show on the Room page unassigned, ready to drag onto a seat.
+
+```powershell
+MultiseatVInputCtl create xpad 1                 # XInput pad -> id
+MultiseatVInputCtl create gpad 1                 # GameInput pad -> id
+MultiseatVInputCtl pad 3 a+lb lx=20000 lt=200    # hold for 0.5 s
+MultiseatVInputCtl paddemo 3
+MultiseatVInputCtl probe 10                      # what XInput and GameInput see in THIS session
+```
+
+`probe` needs no elevation, so it can run inside a seat. GameInput cannot be
+created in session 0 (an SSH shell): run it on a desktop.
 
 ## net: seat network addresses
 
@@ -98,6 +130,52 @@ without a policy are unrestricted (dormant), and **kernel-mode opens are
 always allowed**: win32k's raw input thread opens keyboards and mice that
 way, so this filter does *not* stop Raw Input or window messages reaching
 another session. Routing those per seat is the input filter's job.
+
+### Game controllers
+
+Every game controller collection (`HID_DEVICE_SYSTEM_GAME`: XInput pads through
+xinputhid, plain HID pads) is attached to whenever its stack is built while
+Splitseat is on, assigned or not; at On the service restarts the collections that
+were already there (only the collection, so wireless pads stay connected). A
+program holding a controller open (Chrome, Game Bar, TeamSpeak) can refuse that
+restart (Kernel-PnP event 225 names it); the controller then stays unfiltered
+until it reconnects, and its seat card says so.
+
+The service only ever restarts the innermost filtered stacks (a keyboard's, a
+mouse's or a controller's HID collection), never the USB or Bluetooth device
+above them: restarting a keyboard's USB composite device restarts every part of
+it, and a program holding another part open (TeamSpeak's push-to-talk) can refuse
+that, which left a keyboard stopped until it was plugged in again (2026-12-23). On a
+controller the filter checks **every read, write and IOCTL**, not only the open,
+and kernel opens too (`MSAC_POLICY_INCLUDE_KERNEL`: win32k's raw input of another
+seat's session). So a policy change applies to open handles at once. A changed
+policy also switches the controller's HID and XInput interfaces off and on:
+programs in every session see it leave and arrive and open it again under the new
+policy. Moving a controller to another seat needs no replugging or restart.
+
+The service's policy per controller (`PadAccess`, policy_engine.cpp):
+
+| Controller | Works in |
+| --- | --- |
+| not assigned, or assigned to the Desktop | the Desktop only (Windows' GameInput service may read it) |
+| assigned to a seat | that seat only, whatever the keyboard/mouse focus |
+
+A focus switch pushes the controllers' policies at once. VM-verified with the
+virtual pads: unassigned = Desktop only; dragged to Seat 1 while programs ran in
+every seat, Seat 1's running XInput program got it and the Desktop's lost it;
+moved on to Seat 2, likewise.
+
+Known limits (VM): raw input inside a seat session never receives HID game
+controllers, the seat's own ones included (also with `DEVPKEY_Device_SessionId`
+set to the seat's session before the stack starts): games that read pads only
+through raw input see none in a seat, though XInput and direct HID opens
+(DirectInput) work. GameInput works in a seat for programs started there
+normally (Explorer, Win+R); a program started as a scheduled task in the seat's
+session gets 0xD0000034 from `GameInputCreate` instead.
+
+`MultiseatPadView.exe` ("Splitseat Controller Test", in the Start menu for every
+user) shows what a session sees: XInput players, GameInput devices, raw input, and
+every controller on the PC with whether this session may open it.
 
 ```powershell
 MultiseatAccessCtl install build\drivers\Debug\MultiseatAccess.sys  # then recreate/restart target devices

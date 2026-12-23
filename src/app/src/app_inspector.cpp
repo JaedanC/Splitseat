@@ -9,9 +9,13 @@
 #include "rawinput.h"
 #include "ui_common.h"
 
+#include <multiseat/xusb.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
+#include <set>
 
 using namespace ui;
 using multiseat::IdentityPolicy;
@@ -23,6 +27,55 @@ ImU32 Col(const ImVec4& c, float alpha = 1.0f) { return ImGui::GetColorU32(ImVec
 const ImVec4 kKey = { 0.20f, 0.21f, 0.25f, 1 };
 const ImVec4 kWell = { 0.07f, 0.075f, 0.085f, 1 };
 const ImVec4 kInUse = { 0.24f, 0.86f, 0.52f, 1 };
+
+// An XInput controller's state, read from its own XUSB interface (multiseat/xusb.h): the one
+// whose device is in 'ids' (the selected device and everything below it). Put into
+// RawDeviceStats the way a DirectInput-style report reads: buttons 1-10 = A B X Y LB RB View
+// Menu LS RS; X/Y left stick, Rx/Ry right, Z = left trigger minus right; Y grows downward;
+// hat 0-7 from the d-pad. False: not an XInput device, or this session may not open it.
+bool ReadXusbPad(const std::set<std::string>& ids, RawDeviceStats& out)
+{
+    namespace xusb = multiseat::xusb;
+    static std::vector<xusb::Device> devices;
+    static std::map<std::wstring, HANDLE> handles;
+    static double nextList = 0;
+    const double now = ImGui::GetTime();
+    if (now >= nextList) { // controllers come and go: list them again every 2 s
+        nextList = now + 2.0;
+        devices = xusb::Enumerate();
+        for (auto it = handles.begin(); it != handles.end();) {
+            const bool present = std::any_of(devices.begin(), devices.end(), [&](const xusb::Device& d) { return d.path == it->first; });
+            if (!present) { if (it->second != INVALID_HANDLE_VALUE) CloseHandle(it->second); it = handles.erase(it); }
+            else ++it;
+        }
+    }
+    for (const xusb::Device& d : devices) {
+        if (!ids.count(d.instanceId)) continue;
+        HANDLE& h = handles[d.path];
+        if (!h || h == INVALID_HANDLE_VALUE) h = xusb::Open(d.path); // denied: another seat's (tried again on the next list)
+        if (h == INVALID_HANDLE_VALUE) { handles.erase(d.path); return false; }
+        xusb::State st;
+        if (!xusb::ReadState(h, st)) { CloseHandle(h); handles.erase(d.path); return false; }
+        const WORD b = st.buttons;
+        static const WORD kOrder[10] = { 0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0x0020, 0x0010, 0x0040, 0x0080 };
+        out.padButtons.clear();
+        for (unsigned i = 0; i < 10; ++i)
+            if (b & kOrder[i]) out.padButtons.push_back(i + 1);
+        auto axis = [](SHORT v) { return std::max(-1.0f, v / 32767.0f); };
+        out.axes[0] = axis(st.lx);
+        out.axes[1] = -axis(st.ly);
+        out.axes[2] = (st.leftTrigger - st.rightTrigger) / 255.0f;
+        out.axes[3] = axis(st.rx);
+        out.axes[4] = -axis(st.ry);
+        out.axes[5] = 0;
+        for (int i = 0; i < 5; ++i) out.hasAxis[i] = true;
+        out.hasAxis[5] = false;
+        const bool u = b & 0x1, dn = b & 0x2, l = b & 0x4, r = b & 0x8;
+        out.hat = u && r ? 1 : dn && r ? 3 : dn && l ? 5 : u && l ? 7 : u ? 0 : r ? 2 : dn ? 4 : l ? 6 : -1;
+        return true;
+    }
+    return false;
+}
 
 bool IsContainerKind(DeviceKind k) { return k == DeviceKind::Controller || k == DeviceKind::RootHub || k == DeviceKind::Hub; }
 bool IsEndpointId(const std::string& id) { return audio::IsRenderEndpoint(id) || audio::IsCaptureEndpoint(id); }
@@ -202,6 +255,24 @@ void App::DrawLiveView(int idx)
         const RawDeviceStats* pad = nullptr;
         for (auto* st : raw)
             if (!st->preparsed.empty()) pad = st;
+        // An XInput controller (Windows' xinputhid or xusb22 runs it) sends no raw input: read it
+        // through XInput, in the same shape (DirectInput button numbers, Xbox-style axes).
+        static RawDeviceStats xpad;
+        bool viaXInput = false;
+        if (!pad) {
+            std::set<std::string> ids;
+            std::vector<int> stack{ idx };
+            while (!stack.empty()) {
+                const int i = stack.back();
+                stack.pop_back();
+                ids.insert(tree_.nodes[i].instanceId);
+                for (int c : tree_.nodes[i].children) stack.push_back(c);
+            }
+            if (ReadXusbPad(ids, xpad)) {
+                pad = &xpad;
+                viaXInput = true;
+            }
+        }
         // A controller drawn at its own proportions, centred in the panel.
         const float avail = ImGui::GetContentRegionAvail().x;
         const float w = std::min(avail, fs * 20.0f), h = w * 0.62f, k = w / 20.0f; // k: one "unit" of the drawing
@@ -279,6 +350,7 @@ void App::DrawLiveView(int idx)
         if (!other.empty()) ImGui::TextColored(kDim, "Also held: button %s", other.c_str());
         if (const int player = ControllerPlayer(tree_.nodes[idx].instanceId); player > 0)
             ImGui::TextColored(kGood, "Player %d in %s", player, f.owner >= 0 ? seats_[f.owner].name.c_str() : "its seat");
+        if (viaXInput) ImGui::TextColored(kDim, "Read from its XInput interface (it sends no raw input).");
         if (!pad) noInputNote("Press a button on it");
     }
 

@@ -163,6 +163,13 @@ private:
     std::set<std::string> allInputs_[2];               // every filtered keyboard/mouse collection but the seats' own
     std::string focusTarget_[multiseat::kMaxSeats][2]; // seat virtual keyboard/mouse collections
     multiseat::InputClient focusInput_;
+    // Game controllers (every HID game collection): which seat each is (0 = the Desktop, also
+    // for unassigned ones) and its access mask: its own seat only. Under focusMu_.
+    struct PadAccess { int seat = 0; uint64_t active = 0, inactive = 0; };
+    std::map<std::string, PadAccess> padAccess_;
+    uint64_t PadMaskLocked(const PadAccess& p) const;
+    void PushPadPoliciesLocked(multiseat::AccessClient& client);
+    multiseat::AccessClient focusAccess_;
     std::thread hotkeyThread_;
     std::function<void()> onFocus_;
     std::function<void(const std::string&)> onHotkeyError_;

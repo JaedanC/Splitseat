@@ -180,7 +180,10 @@ std::vector<App::RoomTile> App::CollectRoomTiles() const
     for (const auto& [idx, f] : functions_) {
         const std::string& id = tree_.nodes[idx].instanceId;
         const bool direct = assigned_.count(id) > 0;
-        if (std::find(virtualPhysical_.begin(), virtualPhysical_.end(), idx) != virtualPhysical_.end() && !direct) continue;
+        // Software devices only once assigned; Splitseat's virtual pads always, to be dragged onto a seat.
+        if (std::find(virtualPhysical_.begin(), virtualPhysical_.end(), idx) != virtualPhysical_.end() && !direct &&
+            VirtualPadNumber(idx) == 0)
+            continue;
         const DeviceKind k = MainKindOf(f);
         if (k == DeviceKind::Monitor) continue;                                        // on the Screens picture
         if ((k == DeviceKind::Hid || k == DeviceKind::UsbDevice) && !direct) continue; // vendor and storage devices: when assigned
@@ -397,6 +400,17 @@ void App::DrawDeviceTile(const RoomTile& t, float width)
         ModeIcon(dl, f.mode, c, fs * 0.95f, Col(kDim));
         iconTip(c, kModes[(int)f.mode].name);
         rx -= fs * 1.25f;
+    }
+    // A virtual pad's number (Virtual Input window), as on its drawn Xbox button.
+    if (const int number = idx >= 0 ? VirtualPadNumber(idx) : 0; number > 0) {
+        char p[8];
+        snprintf(p, sizeof(p), "V%d", number);
+        const float w = ImGui::CalcTextSize(p).x + fs * 0.5f;
+        const ImVec2 pa(rx - w + fs * 0.4f, a.y + (headH - fs * 1.15f) * 0.5f);
+        dl->AddRect(pa, ImVec2(pa.x + w, pa.y + fs * 1.15f), Col(ImVec4(0.75f, 0.85f, 1.0f, 0.9f)), fs * 0.3f);
+        dl->AddText(ImVec2(pa.x + fs * 0.25f, pa.y + fs * 0.07f), IM_COL32_WHITE, p);
+        iconTip(ImVec2(pa.x + w * 0.5f, pa.y + fs * 0.55f), "Virtual pad: the number on its Xbox button in the Virtual Input window");
+        rx = pa.x - fs * 0.4f;
     }
     const int player = idx >= 0 ? ControllerPlayer(t.id) : 0;
     if (player > 0) {

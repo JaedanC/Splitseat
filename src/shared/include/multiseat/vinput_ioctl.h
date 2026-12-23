@@ -28,17 +28,43 @@ static const GUID GUID_DEVINTERFACE_MULTISEAT_VINPUT =
 
 #define MSVI_KIND_KEYBOARD 1
 #define MSVI_KIND_MOUSE    2
+/* Game pads. The driver does not know their layout: the client sends the HID
+ * report descriptor (CREATE_HID), so pad layouts live in user mode
+ * (vinput_client.cpp). The kind only names them: instance ID XPD01 / GPD01.
+ *   XINPUT_PAD:    Xbox-style HID pad with Xbox hardware IDs, so Windows puts its
+ *                  XInput driver (xinputhid) on it: XInput and GameInput games see it.
+ *   GAMEINPUT_PAD: a plain HID gamepad (pid.codes IDs): GameInput, raw input,
+ *                  DirectInput and browsers see it; XInput does not. */
+#define MSVI_KIND_XINPUT_PAD    3
+#define MSVI_KIND_GAMEINPUT_PAD 4
 
 #define MSVI_IOCTL(n, access) CTL_CODE(FILE_DEVICE_UNKNOWN, 0x900 + (n), METHOD_BUFFERED, access)
 #define IOCTL_MSVI_CREATE  MSVI_IOCTL(0, FILE_WRITE_ACCESS) /* in MSVI_CREATE_IN,  out ULONG id */
 #define IOCTL_MSVI_DESTROY MSVI_IOCTL(1, FILE_WRITE_ACCESS) /* in MSVI_DESTROY_IN              */
 #define IOCTL_MSVI_REPORT  MSVI_IOCTL(2, FILE_WRITE_ACCESS) /* in MSVI_REPORT_IN               */
 #define IOCTL_MSVI_LIST    MSVI_IOCTL(3, FILE_READ_ACCESS)  /* out MSVI_LIST_OUT               */
+#define IOCTL_MSVI_CREATE_HID MSVI_IOCTL(4, FILE_WRITE_ACCESS) /* in MSVI_CREATE_HID_IN, out ULONG id */
+#define IOCTL_MSVI_OUTPUT  MSVI_IOCTL(5, FILE_READ_ACCESS)  /* in MSVI_DESTROY_IN (id), out MSVI_OUTPUT_OUT */
 
 typedef struct _MSVI_CREATE_IN {
     ULONG Kind;   /* MSVI_KIND_* */
     ULONG Index;  /* caller's label (0-999); becomes part of the instance ID, e.g. KBD01, KBD123 */
 } MSVI_CREATE_IN;
+
+#define MSVI_MAX_DESCRIPTOR 512
+#define MSVI_MAX_HWIDS      128 /* WCHARs */
+
+typedef struct _MSVI_CREATE_HID_IN {
+    ULONG Kind;               /* MSVI_KIND_XINPUT_PAD or MSVI_KIND_GAMEINPUT_PAD */
+    ULONG Index;              /* as for CREATE */
+    USHORT VendorId, ProductId, Version;
+    USHORT DescriptorLength;  /* bytes used in Descriptor */
+    UCHAR Descriptor[MSVI_MAX_DESCRIPTOR];
+    /* REG_MULTI_SZ for the VHF device ("VHF\VID_045E&PID_02FF&IG_00", two NULs at the end); the HID
+     * device below gets the same IDs with HID\ in front. Empty = VHF's default. */
+    WCHAR HardwareIds[MSVI_MAX_HWIDS];
+    ULONG InputReportLength;  /* bytes REPORT must send, report ID included */
+} MSVI_CREATE_HID_IN;
 
 typedef struct _MSVI_DESTROY_IN {
     ULONG Id;     /* from CREATE; 0 = destroy all */
@@ -56,11 +82,23 @@ typedef struct _MSVI_DESTROY_IN {
 #define MSVI_KEYBOARD_REPORT_LEN 9
 #define MSVI_MOUSE_REPORT_LEN    5
 
+/* Pads' reports follow their descriptor (vinput_client.cpp). Older clients send
+ * the 16-byte Data of earlier versions; the driver reads only Length bytes. */
 typedef struct _MSVI_REPORT_IN {
     ULONG Id;
     ULONG Length;
-    UCHAR Data[16];
+    UCHAR Data[64];
 } MSVI_REPORT_IN;
+#define MSVI_REPORT_HEADER 8 /* Id + Length */
+
+/* What Windows last sent a pad: output reports (rumble, LEDs) and feature requests. */
+typedef struct _MSVI_OUTPUT_OUT {
+    ULONG Writes;        /* output reports so far */
+    ULONG Length;        /* of the last one */
+    UCHAR Data[64];
+    ULONG FeatureGets, FeatureSets;
+    UCHAR LastFeatureId;
+} MSVI_OUTPUT_OUT;
 
 typedef struct _MSVI_DEVICE_INFO {
     ULONG Id;

@@ -235,6 +235,9 @@ private:
     void QueueVInputAction(const std::string& what, double delaySeconds, std::function<bool(multiseat::VInputClient&)> fn);
     void StopVInputWorker();
     int FindVirtualDeviceNode(const MSVI_DEVICE_INFO& d) const;
+    void DrawVirtualPad(const MSVI_DEVICE_INFO& d); // the drawn controller you press with the mouse
+    // A virtual pad's number (its index: XPD01 -> 1) for node idx or the VHF device above it; 0 = not one.
+    int VirtualPadNumber(int idx) const;
 
     // ---- service, agents, ground truth (app_service.cpp)
     void DrawServiceMenu();
@@ -336,6 +339,11 @@ private:
     char vinputCombo_[64] = "win+r";
     float vinputDelay_ = 3.0f;
     int vinputStep_ = 8;
+    multiseat::PadState vinputPad_;        // what the selected pad sends (sent when it changes)
+    multiseat::PadState vinputPadSent_;
+    ULONG vinputPadId_ = 0;                // the pad vinputPad_ belongs to
+    uint16_t vinputPadLatched_ = 0;        // buttons held by a right-click
+    bool vinputPadDirty_ = false;
     double vinputNextRefresh_ = 0;
     std::string vinputError_;              // last UI-thread error
     std::thread vinputWorker_;

@@ -1,0 +1,70 @@
+#include <multiseat/xusb.h>
+
+#include <setupapi.h>
+#include <cfgmgr32.h>
+
+#include <cctype>
+
+namespace multiseat::xusb {
+
+namespace {
+const GUID kXusbInterface = { 0xec87f1e3, 0xc13b, 0x4100, { 0xb5, 0xf7, 0x8b, 0x84, 0xd5, 0x42, 0x60, 0xcb } };
+constexpr DWORD kGetState = 0x8000E00C; // in: u16 version 0x0101, u8 index; out: 29 bytes (xusb.h)
+
+std::string UpperNarrow(const wchar_t* w)
+{
+    std::string s;
+    for (; *w; ++w) s.push_back((char)toupper(*w < 128 ? (char)*w : '?'));
+    return s;
+}
+} // namespace
+
+std::vector<Device> Enumerate()
+{
+    std::vector<Device> out;
+    HDEVINFO set = SetupDiGetClassDevsW(&kXusbInterface, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+    if (set == INVALID_HANDLE_VALUE) return out;
+    SP_DEVICE_INTERFACE_DATA iface{ sizeof(iface) };
+    for (DWORD i = 0; SetupDiEnumDeviceInterfaces(set, nullptr, &kXusbInterface, i, &iface); ++i) {
+        DWORD need = 0;
+        SetupDiGetDeviceInterfaceDetailW(set, &iface, nullptr, 0, &need, nullptr);
+        std::vector<BYTE> buf(need);
+        auto* detail = (SP_DEVICE_INTERFACE_DETAIL_DATA_W*)buf.data();
+        detail->cbSize = sizeof(*detail);
+        SP_DEVINFO_DATA dev{ sizeof(dev) };
+        if (!SetupDiGetDeviceInterfaceDetailW(set, &iface, detail, need, nullptr, &dev)) continue;
+        Device d;
+        d.path = detail->DevicePath;
+        wchar_t inst[512] = {};
+        if (SetupDiGetDeviceInstanceIdW(set, &dev, inst, 511, nullptr)) d.instanceId = UpperNarrow(inst);
+        out.push_back(std::move(d));
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return out;
+}
+
+HANDLE Open(const std::wstring& path)
+{
+    return CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+}
+
+bool ReadState(HANDLE h, State& out)
+{
+    BYTE in[3] = { 0x01, 0x01, 0 }, r[29] = {};
+    DWORD got = 0;
+    out = State{};
+    if (!DeviceIoControl(h, kGetState, in, sizeof(in), r, sizeof(r), &got, nullptr) || got < 23) return false;
+    auto u16 = [&](int o) { return (WORD)(r[o] | (r[o + 1] << 8)); };
+    out.connected = r[2] == 1;
+    out.packet = (DWORD)r[4] | ((DWORD)r[5] << 8) | ((DWORD)r[6] << 16) | ((DWORD)r[7] << 24);
+    out.buttons = u16(11);
+    out.leftTrigger = r[13];
+    out.rightTrigger = r[14];
+    out.lx = (SHORT)u16(15);
+    out.ly = (SHORT)u16(17);
+    out.rx = (SHORT)u16(19);
+    out.ry = (SHORT)u16(21);
+    return true;
+}
+
+} // namespace multiseat::xusb

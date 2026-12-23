@@ -55,6 +55,7 @@ add_subdirectory(src/tools/access)  # MultiseatAccessCtl.exe (dev: device-access
 add_subdirectory(src/tools/input)   # MultiseatInputCtl.exe (dev: input filter / router control)
 add_subdirectory(src/tools/net)     # MultiseatNetCtl.exe (dev: seat network addresses, socket probe)
 add_subdirectory(src/tools/testsource) # MultiseatTestSource.exe (dev: synthetic seat screen, account test:N)
+add_subdirectory(src/tools/padview) # MultiseatPadView.exe ("Splitseat Controller Test": what a session sees of its controllers)
 
 # Kernel drivers are WDK MSBuild projects. They join the Visual Studio solution
 # when the WDK is installed; with Ninja, build them via `python build.py`.

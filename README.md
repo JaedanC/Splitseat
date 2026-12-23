@@ -31,7 +31,9 @@ sessions, each signed in to its own Windows account.*
   can host servers on the same port and games see separate PCs. Nothing is injected into games:
   a Windows Filtering Platform driver moves the seat's connections. `localhost` keeps working
   inside each seat.
-- **Controllers stay put.** A gamepad given to a seat is invisible to every other seat.
+- **Controllers stay put.** A gamepad given to a seat is invisible to every other seat, and one
+  given to nobody belongs to the Desktop. Drag it to another seat and it moves at once, with
+  games running: no replugging.
 - **One Steam per seat.** Each seat can run its own Steam, signed in to its own account.
 - **KVM shortcuts.** Ctrl+Alt+PageDown sends every keyboard and mouse to the next seat, and
   Ctrl+Alt+PageUp hides the seat screens and gives you back the Desktop. Both work on any
