@@ -362,16 +362,34 @@ void App::DrawSeatSound(int s)
     RowIcon(RowIconKind::Sound, ImGui::GetColorU32(playing ? kGood : kDim));
     const std::string windowsDefault = defaultOutput_.empty() ? "no output device" : defaultOutput_;
 
-    // The outputs of the sound devices given to this seat.
+    // The outputs of the sound devices given to this seat, then those of speakers other seats
+    // share with it (Mix), which it plays on only if it has none of its own (or chose one).
     std::vector<std::pair<std::string, std::string>> outs; // endpoint instance ID, name
-    if (s > 0)
+    bool onShared = false; // it has a shared output: show its volume and balance there
+    if (s > 0) {
         for (auto& [id, owner] : assigned_) {
             if (owner != s) continue;
             const int idx = tree_.Find(id);
             if (idx >= 0)
-                for (int e : RenderEndpoints(idx))
-                    if (EffectiveFeed(e).owner == s) outs.push_back({ tree_.nodes[e].instanceId, tree_.nodes[e].name });
+                for (int e : RenderEndpoints(idx)) {
+                    const Feed f = EffectiveFeed(e);
+                    if (f.owner != s) continue;
+                    outs.push_back({ tree_.nodes[e].instanceId, tree_.nodes[e].name });
+                    onShared |= f.mode == multiseat::SharingMode::Mix && (f.seats & ~(1ull << s)) != 0;
+                }
         }
+        for (auto& [id, owner] : assigned_) {
+            if (owner == s) continue;
+            const int idx = tree_.Find(id);
+            if (idx >= 0)
+                for (int e : RenderEndpoints(idx)) {
+                    const Feed f = EffectiveFeed(e);
+                    if (f.mode != multiseat::SharingMode::Mix || !f.Feeds(s) || f.owner == s) continue;
+                    outs.push_back({ tree_.nodes[e].instanceId, tree_.nodes[e].name + " (shared with " + seats_[f.owner].name + ")" });
+                    onShared = true;
+                }
+        }
+    }
 
     if (s == 0) {
         ImGui::AlignTextToFramePadding();
@@ -406,6 +424,22 @@ void App::DrawSeatSound(int s)
                 if (own->droppedMs) ImGui::Text("Skipped to stay within the delay: %u ms in total", own->droppedMs);
             }
             ImGui::EndTooltip();
+        }
+        // Speakers shared with other seats (Mix): this seat's volume and balance on them.
+        if (onShared) {
+            const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+            ImGui::SetNextItemWidth(half);
+            ImGui::SliderInt("##mixvol", &seat.mixVolume, 0, 100, "Volume %d%%");
+            ImGui::SetItemTooltip("%s's volume on speakers it shares with other seats.", seat.name.c_str());
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            char fmt[48];
+            if (seat.mixPan == 0) snprintf(fmt, sizeof(fmt), "Balance: both");
+            else snprintf(fmt, sizeof(fmt), "Balance: %d%%%% %s", std::abs(seat.mixPan), seat.mixPan < 0 ? "left" : "right");
+            ImGui::SliderInt("##mixpan", &seat.mixPan, -100, 100, fmt);
+            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) seat.mixPan = 0;
+            ImGui::SetItemTooltip("Which speaker %s's sound comes from when it shares speakers: all the way left, both, or all the\n"
+                                  "way right (e.g. one seat left, the other right). Double-click: both.", seat.name.c_str());
         }
     }
 

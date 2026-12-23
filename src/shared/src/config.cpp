@@ -95,6 +95,8 @@ std::string SerializeConfig(const Config& c)
         o << "network=" << NetModeToken(seat.netMode) << "\n";
         if (!seat.staticIp.empty()) o << "static_ip=" << seat.staticIp << "\n";
         if (!seat.audioOutput.empty()) o << "audio_output=" << seat.audioOutput << "\n";
+        if (seat.mixVolume != 100) o << "mix_volume=" << seat.mixVolume << "\n";
+        if (seat.mixPan) o << "mix_pan=" << seat.mixPan << "\n";
         if (!seat.dhcpAdapter.empty()) o << "dhcp_adapter=" << seat.dhcpAdapter << "\n";
         if (!seat.staticAdapter.empty()) o << "static_adapter=" << seat.staticAdapter << "\n";
         if (seat.dualStack) o << "dual_stack=1\n";
@@ -199,6 +201,8 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
             else if (key == "network") s.netMode = val == "dhcp" ? NetMode::Dhcp : val == "static" ? NetMode::Static : val == "own" ? NetMode::Own : NetMode::Shared;
             else if (key == "static_ip") s.staticIp = val;
             else if (key == "audio_output") s.audioOutput = ToUpper(val);
+            else if (key == "mix_volume") s.mixVolume = std::clamp(atoi(val.c_str()), 0, 100);
+            else if (key == "mix_pan") s.mixPan = std::clamp(atoi(val.c_str()), -100, 100);
             else if (key == "dhcp_adapter") s.dhcpAdapter = val;
             else if (key == "static_adapter") s.staticAdapter = val;
             else if (key == "dual_stack") s.dualStack = val != "0";

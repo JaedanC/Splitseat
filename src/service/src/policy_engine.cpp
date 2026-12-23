@@ -1527,16 +1527,47 @@ void PolicyEngine::ApplyOnce()
     {
         // The nearest assigned node decides, so one output of a graphics card's sound device (a
         // monitor's HDMI/DisplayPort audio) can go to another seat than the card's other outputs.
-        std::array<std::vector<SeatAudio::Endpoint>, kMaxSeats> outputs;
+        // Speakers set to Mix also play the sound of each seat they also feed (after that seat's
+        // own outputs), every seat at its own volume and balance; Windows mixes the streams.
+        std::array<std::vector<SeatAudio::Endpoint>, kMaxSeats> outputs, shared, atDesk;
+        // A shared desk's sound device plays the sound of the seat whose turn it is, before the
+        // seat's own outputs (the person at the desk is using that seat now).
+        const std::vector<int> turns = DeskTurns();
+        std::unordered_map<std::string, int> deskOf;
+        for (auto& [id, d] : cfg.deskDevices) deskOf[ToUpper(id)] = d;
         std::unordered_map<std::string, int> assignedUpper;
+        std::unordered_map<std::string, const DevicePolicy*> policyUpper;
         for (auto& [id, seat] : cfg.assigned) assignedUpper[ToUpper(id)] = seat;
+        for (auto& [id, pol] : cfg.policy) policyUpper[ToUpper(id)] = &pol;
+        auto gain = [&](int seat, SeatAudio::Endpoint e) {
+            const float v = std::clamp(cfg.seats[seat].mixVolume, 0, 100) / 100.0f, pan = std::clamp(cfg.seats[seat].mixPan, -100, 100) / 100.0f;
+            e.left = v * std::min(1.0f, 1.0f - pan);
+            e.right = v * std::min(1.0f, 1.0f + pan);
+            return e;
+        };
         for (size_t n = 0; n < tree.nodes.size(); ++n) {
             const std::string& inst = tree.nodes[n].instanceId;
             if (!StartsWith(ToUpper(inst), R"(SWD\MMDEVAPI\{0.0.0.)")) continue;
             for (int a = (int)n; a >= 0; a = tree.nodes[a].parent) {
-                auto it = assignedUpper.find(ToUpper(tree.nodes[a].instanceId));
-                if (it == assignedUpper.end()) continue;
-                if (it->second >= 0 && it->second < kMaxSeats) outputs[it->second].push_back({ inst.substr(13), tree.nodes[n].name });
+                const std::string upper = ToUpper(tree.nodes[a].instanceId);
+                auto it = assignedUpper.find(upper);
+                if (it == assignedUpper.end()) {
+                    if (auto d = deskOf.find(upper); d != deskOf.end()) {
+                        const int t = d->second < (int)turns.size() ? turns[d->second] : 0;
+                        if (t > 0 && t < kMaxSeats) atDesk[t].push_back({ inst.substr(13), tree.nodes[n].name });
+                        break; // the Desktop's turn: it plays on Windows' default output as always
+                    }
+                    continue;
+                }
+                const int owner = it->second;
+                if (owner < 0 || owner >= kMaxSeats) break;
+                const SeatAudio::Endpoint e{ inst.substr(13), tree.nodes[n].name };
+                const auto pol = policyUpper.find(upper);
+                const uint64_t extra = pol != policyUpper.end() && pol->second->mode == SharingMode::Mix
+                                           ? pol->second->sharedSeats & ~(1ull << owner) & ((1ull << kMaxSeats) - 1) : 0;
+                outputs[owner].push_back(extra ? gain(owner, e) : e);
+                for (int s = 1; s < kMaxSeats; ++s)
+                    if ((extra >> s) & 1) shared[s].push_back(gain(s, e));
                 break;
             }
         }
@@ -1552,6 +1583,11 @@ void PolicyEngine::ApplyOnce()
                 return 3;
             };
             std::stable_sort(outputs[s].begin(), outputs[s].end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+            // Shared speakers after the seat's own outputs, unless it chose one of them.
+            std::stable_sort(shared[s].begin(), shared[s].end(), [&](const auto& a, const auto& b) { return rank(a) < rank(b); });
+            const bool choseShared = !shared[s].empty() && rank(shared[s][0]) == 0;
+            outputs[s].insert(choseShared ? outputs[s].begin() : outputs[s].end(), shared[s].begin(), shared[s].end());
+            outputs[s].insert(outputs[s].begin(), atDesk[s].begin(), atDesk[s].end());
         }
         audio_->SetOutputs(outputs);
         audio_->SetLatencyMs((uint32_t)cfg.audioLatencyMs);

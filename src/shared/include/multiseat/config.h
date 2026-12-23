@@ -51,6 +51,9 @@ struct SeatConfig {
     // ID ("SWD\MMDEVAPI\{0.0.0.00000000}.{guid}"), one of those of its assigned sound devices.
     // "" = automatic (headphones, then speakers, then the others, e.g. a monitor's).
     std::string audioOutput;
+    // On speakers shared by several seats (SharingMode::Mix): this seat's volume (0-100) and
+    // balance (-100 = left only, 0 = both, 100 = right only).
+    int mixVolume = 100, mixPan = 0;
     std::string dhcpAdapter;  // NetMode::Dhcp: existing vEthernet name; empty = create "vEthernet (<seat>)"
     std::string staticAdapter; // NetMode::Static: the adapter staticIp is added to (friendly name) when the PC lacks it
     // Also move dual-stack IPv6 servers ([::], e.g. Java, .NET DualMode, Godot) onto the seat's

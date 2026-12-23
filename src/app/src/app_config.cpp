@@ -113,6 +113,8 @@ multiseat::Config App::ToConfig() const
         b.netMode = a.netMode;
         b.staticIp = a.staticIp;
         b.audioOutput = a.audioOutput;
+        b.mixVolume = a.mixVolume;
+        b.mixPan = a.mixPan;
         b.dhcpAdapter = a.dhcpAdapter;
         b.staticAdapter = a.staticAdapter;
         b.dualStack = a.dualStack;
@@ -152,6 +154,8 @@ void App::FromConfig(const multiseat::Config& c)
         b.netMode = a.netMode;
         b.staticIp = a.staticIp;
         b.audioOutput = a.audioOutput;
+        b.mixVolume = a.mixVolume;
+        b.mixPan = a.mixPan;
         b.dhcpAdapter = a.dhcpAdapter;
         b.staticAdapter = a.staticAdapter;
         b.dualStack = a.dualStack;

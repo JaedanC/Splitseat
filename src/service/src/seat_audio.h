@@ -26,9 +26,12 @@
 
 class SeatAudio {
 public:
-    // A playback endpoint: MMDevice ID ("{0.0.0.00000000}.{guid}") and its name.
+    // A playback endpoint: MMDevice ID ("{0.0.0.00000000}.{guid}") and its name. On speakers
+    // several seats share (SharingMode::Mix) each seat's sound is scaled by its own volume and
+    // balance: gain (0..1) for the left and right channel. Changing those does not reopen it.
     struct Endpoint {
         std::string id, name;
+        float left = 1.0f, right = 1.0f;
         bool operator==(const Endpoint& o) const { return id == o.id && name == o.name; }
     };
     // onChange: called (on a stream's thread, must not block) when Status() changes.

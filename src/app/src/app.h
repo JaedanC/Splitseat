@@ -34,6 +34,7 @@ struct Seat {
     NetMode netMode = NetMode::Shared;
     std::string staticIp;     // NetMode::Static
     std::string audioOutput;  // seat audio: chosen playback endpoint instance ID, "" = automatic
+    int mixVolume = 100, mixPan = 0; // on speakers shared with other seats (Mix): volume 0-100, balance -100..100
     std::string dhcpAdapter;  // NetMode::Dhcp: existing vEthernet name; empty = create "vEthernet (<seat>)"
     std::string staticAdapter; // NetMode::Static: adapter the address is added to while on (if the PC lacks it)
     bool dualStack = false;   // also move dual-stack IPv6 servers (see multiseat::SeatConfig)

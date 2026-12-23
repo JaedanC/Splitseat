@@ -88,14 +88,19 @@ public:
     bool Open(const std::vector<SeatAudio::Endpoint>& candidates, const WAVEFORMATEX& wfx, std::string& name, std::string& error)
     {
         Close();
+        opened_ = -1;
         IMMDeviceEnumerator* en = nullptr;
         HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en));
         if (FAILED(hr)) { error = "no audio service (" + std::to_string(hr) + ")"; return false; }
         IMMDevice* dev = nullptr;
-        for (const auto& c : candidates) {
+        for (size_t i = 0; i < candidates.size(); ++i) {
             IMMDevice* d = nullptr;
             DWORD state = 0;
-            if (SUCCEEDED(en->GetDevice(Wide(c.id).c_str(), &d)) && SUCCEEDED(d->GetState(&state)) && state == DEVICE_STATE_ACTIVE) { dev = d; break; }
+            if (SUCCEEDED(en->GetDevice(Wide(candidates[i].id).c_str(), &d)) && SUCCEEDED(d->GetState(&state)) && state == DEVICE_STATE_ACTIVE) {
+                dev = d;
+                opened_ = (int)i;
+                break;
+            }
             if (d) d->Release();
         }
         const bool fallback = !dev;
@@ -114,6 +119,8 @@ public:
         client_->GetService(IID_PPV_ARGS(&volume_));
         blockAlign_ = wfx.nBlockAlign ? wfx.nBlockAlign : 4;
         samplesPerSec_ = wfx.nSamplesPerSec ? wfx.nSamplesPerSec : 48000;
+        pcm16_ = wfx.wFormatTag == WAVE_FORMAT_PCM && wfx.wBitsPerSample == 16 && (wfx.nChannels == 1 || wfx.nChannels == 2);
+        channels_ = wfx.nChannels;
         if (volume_) volume_->SetMasterVolume(level_, nullptr);
         return true;
     }
@@ -142,7 +149,21 @@ public:
         if (n) {
             BYTE* buf = nullptr;
             if (FAILED(render_->GetBuffer(n, &buf))) return false;
-            memcpy(buf, data + (size_t)(frames - n) * blockAlign_, (size_t)n * blockAlign_); // the newest n frames
+            const uint8_t* src = data + (size_t)(frames - n) * blockAlign_; // the newest n frames
+            if (pcm16_ && (left_ != 1.0f || right_ != 1.0f)) {
+                // A seat's volume and balance on speakers it shares (16-bit PCM, which is what
+                // we ask Windows for).
+                const int16_t* in = (const int16_t*)src;
+                int16_t* out = (int16_t*)buf;
+                const float mono = std::max(left_, right_);
+                for (UINT32 f = 0; f < n; ++f)
+                    for (UINT32 c = 0; c < channels_; ++c) {
+                        const float g = channels_ == 1 ? mono : c == 0 ? left_ : right_;
+                        out[f * channels_ + c] = (int16_t)std::clamp(in[f * channels_ + c] * g, -32768.0f, 32767.0f);
+                    }
+            } else {
+                memcpy(buf, src, (size_t)n * blockAlign_);
+            }
             render_->ReleaseBuffer(n, 0);
         }
         dropped += frames - n;
@@ -156,6 +177,9 @@ public:
         if (!client_ || FAILED(client_->GetCurrentPadding(&padding))) return 0;
         return (uint32_t)((uint64_t)padding * 1000 / samplesPerSec_);
     }
+    // Which of Open's candidates is playing (-1: Windows' default output).
+    int Opened() const { return opened_; }
+    void SetGain(float left, float right) { left_ = std::clamp(left, 0.0f, 1.0f); right_ = std::clamp(right, 0.0f, 1.0f); }
     void SetVolume(float level)
     {
         level_ = std::clamp(level, 0.0f, 1.0f);
@@ -169,6 +193,10 @@ private:
     UINT32 bufferFrames_ = 0, blockAlign_ = 4, samplesPerSec_ = 48000;
     bool started_ = false;
     float level_ = 1.0f;
+    int opened_ = -1;
+    bool pcm16_ = false;
+    UINT32 channels_ = 2;
+    float left_ = 1.0f, right_ = 1.0f;
 };
 
 } // namespace
@@ -371,6 +399,10 @@ private:
                     lastOutcome_ = outcome;
                     SetState(ok ? "playing" : "error", ok ? "" : error);
                 }
+                // Volume and balance (shared speakers) follow the config without reopening.
+                const int o = player_.Opened();
+                if (o >= 0 && o < (int)outputs.size()) player_.SetGain(outputs[o].left, outputs[o].right);
+                else player_.SetGain(1.0f, 1.0f);
             }
             uint64_t dropped = 0;
             if (player_.IsOpen() && !player_.Write(data, bytes, dropped, owner_->LatencyMs())) {
