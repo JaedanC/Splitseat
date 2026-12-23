@@ -86,9 +86,9 @@ bool DriverReport::Read(Reader& r)
         a.output = r.str(); a.state = r.str(); a.format = r.str(); a.error = r.str();
         a.blocks = r.u64(); a.droppedMs = r.u32(); a.queuedMs = r.u32();
     }
-    seatOutputs.resize(r.count(64));
+    seatOutputs.resize(r.count(4096));
     for (auto& o : seatOutputs) { o.seat = r.u8(); o.name = r.str(); }
-    seatsWithoutSound.resize(r.count(16));
+    seatsWithoutSound.resize(r.count(256));
     for (auto& s : seatsWithoutSound) s = r.u8();
     audioBlockers.resize(r.count(64));
     for (auto& b : audioBlockers) b = r.str();

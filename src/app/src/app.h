@@ -47,8 +47,8 @@ struct Feed {
     bool inherited = false;    // ownership comes from a parent/hub
     std::string fromId;        // the assigned node that decides (device itself or its hub)
     multiseat::SharingMode mode = multiseat::SharingMode::Exclusive;
-    uint8_t seats = 0;         // bitmask of every seat fed, owner included
-    bool Feeds(int seat) const { return (seats >> seat) & 1; }
+    uint64_t seats = 0;        // bitmask of every seat fed, owner included
+    bool Feeds(int seat) const { return seat >= 0 && seat < 64 && ((seats >> seat) & 1); }
 };
 
 class App {

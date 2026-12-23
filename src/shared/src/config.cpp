@@ -117,7 +117,7 @@ std::string SerializeConfig(const Config& c)
         if (auto p = c.policy.find(id); p != c.policy.end() && !p->second.IsDefault()) {
             o << "mode=" << kModeTokens[(int)p->second.mode] << "\n";
             o << "identity=" << (p->second.identity == IdentityPolicy::FollowPort ? "port" : "device") << "\n";
-            if (p->second.sharedSeats) o << "shared_seats=" << (int)p->second.sharedSeats << "\n";
+            if (p->second.sharedSeats) o << "shared_seats=" << p->second.sharedSeats << "\n";
         }
     }
     if (!c.display.views.empty()) o << "\n[display]\n" << SerializeDisplayLayout(c.display);
@@ -202,7 +202,7 @@ bool ParseConfig(const std::string& text, Config& c, std::string& err)
                     if (val == kModeTokens[m]) c.policy[dev].mode = (SharingMode)m;
             }
             else if (key == "identity") c.policy[dev].identity = val == "port" ? IdentityPolicy::FollowPort : IdentityPolicy::FollowDevice;
-            else if (key == "shared_seats") c.policy[dev].sharedSeats = (uint8_t)atoi(val.c_str());
+            else if (key == "shared_seats") c.policy[dev].sharedSeats = strtoull(val.c_str(), nullptr, 10);
         }
     }
     // The Desktop is this PC's own desktop: fixed name, no account, always there, and nothing

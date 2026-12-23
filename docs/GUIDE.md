@@ -38,9 +38,9 @@ seat-screens and keyboards-and-mice switches.
   its live view is empty then. Under its devices, each seat has a row for where its sound plays
   (an output of the sound devices given to it), its network address and its CPU cores. The seats
   stepper (top bar, next to Start) sets how many seats there are (up to
-  7 besides the Desktop); the gear by the screens picture opens the Screens page; drag a seat's
+  32 besides the Desktop); the gear by the screens picture opens the Screens page; drag a seat's
   name onto a monitor in the picture to show it there. The **Desktop** is this PC's own desktop (whoever is signed in here, with
-  this window); **Seat 1-7** pick a Windows account (or create one) and store its password so
+  this window); **Seat 1-32** pick a Windows account (or create one) and store its password so
   Splitseat can sign them in. While Splitseat is on, **Ctrl+Alt+PageUp** hides or shows the seat
   screens (hidden: every keyboard and mouse types into the Desktop) and **Ctrl+Alt+PageDown**
   moves this PC's keyboard and mouse to the next signed-in seat and back; both can be changed

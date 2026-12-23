@@ -62,7 +62,7 @@ struct SeatConfig {
 struct DevicePolicy {
     SharingMode mode = SharingMode::Exclusive;
     IdentityPolicy identity = IdentityPolicy::FollowDevice;
-    uint8_t sharedSeats = 0;  // bitmask of extra seats for shared modes
+    uint64_t sharedSeats = 0; // bitmask of extra seats for shared modes (bit = seat index, 0 = the Desktop)
     bool IsDefault() const { return mode == SharingMode::Exclusive && identity == IdentityPolicy::FollowDevice && !sharedSeats; }
 };
 

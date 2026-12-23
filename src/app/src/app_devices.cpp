@@ -269,7 +269,7 @@ Feed App::FeedFor(const std::string& assignedId) const
     if (it == assigned_.end()) return f;
     f.owner = it->second;
     f.fromId = assignedId;
-    f.seats = (uint8_t)(1u << f.owner);
+    f.seats = 1ull << f.owner;
     if (auto p = policy_.find(assignedId); p != policy_.end()) {
         f.mode = p->second.mode;
         if (kModes[(int)f.mode].shares) {
