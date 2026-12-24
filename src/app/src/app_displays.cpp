@@ -870,6 +870,7 @@ void App::UpdateViewNotices(double now)
     } else if (focus != noticeFocus_ || (!hidden && noticeHidden_ == 1)) {
         start(4.0);
     }
+    if (focus != noticeFocus_) noticeFocusAt_ = now;
     noticeFocus_ = focus;
     noticeHidden_ = hidden;
 
@@ -878,7 +879,8 @@ void App::UpdateViewNotices(double now)
     for (size_t d = 0; d < turns.size(); ++d) turns[d] = DeskTurn((int)d);
     if (noticeDeskTurns_.size() == turns.size())
         for (size_t d = 0; d < turns.size(); ++d)
-            if (turns[d] != noticeDeskTurns_[d]) {
+            // Not when the keyboards and mice moved (a desk follows "all to one seat"): that notice says it.
+            if (turns[d] != noticeDeskTurns_[d] && now - noticeFocusAt_ > 1.0) {
                 std::erase_if(deskNotices_, [&](const DeskNotice& n) { return n.desk == (int)d; });
                 deskNotices_.push_back({ (int)d, noticeDeskTurns_[d], turns[d], now + 4.0 });
             }

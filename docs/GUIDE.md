@@ -124,6 +124,9 @@ pick its screen, and tick the seats that share it (the Desktop included).
   the keyboards and mice go each to its own seat (pressed on another keyboard it does nothing;
   change it in Options > Shortcuts). Ctrl+Alt+PageDown stays the "all keyboards and mice" step on
   every keyboard, the desk's too. The seat buttons on the desk's card switch it as well.
+- While Ctrl+Alt+PageDown has every keyboard and mouse on one seat, a desk that seat (or the
+  Desktop) shares follows it: its screen shows that seat, its sound device plays that seat. Back
+  to "each to its own seat", the desk returns to whoever's turn it was.
 - After a switch, a short notice shows on the screens of the seat that got the desk and the
   seat that lost it (on the desk's screen when it is the Desktop's turn).
 - During a seat's turn, the desk's keyboard and mouse type into that seat, its screen shows

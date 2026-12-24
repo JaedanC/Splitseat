@@ -550,6 +550,7 @@ std::string PolicyEngine::SetFocus(int seat)
     Log("Keyboards and mice: %s", seat == kFocusAssigned    ? "each to the seat it is assigned to"
                                   : seat == kFocusAllDesktop ? "all to the Desktop"
                                                              : ("all to " + SeatLabel(seat)).c_str());
+    SetEvent(wake_); // a shared desk's sound device follows the focus too (DeskTurns, the next pass)
     if (onFocus_) onFocus_();
     return {};
 }
@@ -595,8 +596,16 @@ std::string PolicyEngine::SetDeskSeat(int desk, int seat)
 
 std::vector<int> PolicyEngine::DeskTurns() const
 {
+    // While every keyboard and mouse goes to one seat (Ctrl+Alt+PageDown), a desk that seat (or the
+    // Desktop) takes turns at shows it, plays its sound and types into it too (its devices follow
+    // the focus like every other); back to "each to its own seat", the desk's own turn is back.
     std::lock_guard<std::mutex> lock(focusMu_);
-    return deskTurn_;
+    std::vector<int> turns = deskTurn_;
+    const int cur = focus_, f = cur == kFocusAllDesktop ? 0 : cur > 0 && cur < kMaxSeats ? cur : -1;
+    if (f >= 0 && !viewsHidden_)
+        for (size_t d = 0; d < turns.size() && d < deskSeats_.size(); ++d)
+            if ((deskSeats_[d] >> f) & 1) turns[d] = f;
+    return turns;
 }
 
 void PolicyEngine::SetViewsHidden(int hidden)

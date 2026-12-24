@@ -433,6 +433,7 @@ private:
     ViewNotices viewNotices_;
     bool viewHints_ = true;                 // also when Multiseat turns on and the screens are shown again
     int noticeFocus_ = -2, noticeHidden_ = -1; // last seen (-2 = off)
+    double noticeFocusAt_ = -10;            // when the focus last changed
     double noticeUntil_ = 0, noticeLength_ = 1;
     // Shared desks: a notice on the seats a desk moved between.
     std::vector<int> noticeDeskTurns_;      // last seen turns (empty = not yet)
