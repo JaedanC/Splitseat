@@ -1349,8 +1349,16 @@ void PolicyEngine::ApplyOnce()
             const std::string& c = tree.nodes[n].className;
             return EqualsI(c, "Keyboard") || EqualsI(c, "Mouse") || EqualsI(c, "HIDClass");
         };
+        // A HID transport (class HIDClass but not a HID\ collection: "USB Input Device",
+        // "Bluetooth HID Device", an I2C HID device) is never one: its collections are. With
+        // none below it right now (a Bluetooth keyboard asleep, or its collections being rebuilt)
+        // it would look like one, and listing it restarts it, which removes its collections, which
+        // makes it look like one again: a Bluetooth keyboard restarted every few seconds.
+        auto hidTransport = [&](int n) {
+            return EqualsI(tree.nodes[n].className, "HIDClass") && !StartsWith(tree.nodes[n].instanceId, "HID\\");
+        };
         auto filteredLeaf = [&](int n) {
-            if (!filteredClass(n)) return false;
+            if (!filteredClass(n) || hidTransport(n)) return false;
             for (int child : tree.nodes[n].children)
                 if (hasFilteredBelow(child)) return false;
             return true;
@@ -1373,6 +1381,11 @@ void PolicyEngine::ApplyOnce()
             want.insert(it->second.begin(), it->second.end());
             ++it;
         }
+        // Listed devices that are gone for now stay listed (until Off): a collection being rebuilt,
+        // or a Bluetooth keyboard's while it sleeps. Dropping one and listing it again when it is
+        // back would restart it every time (and a pass that runs while it restarts drops it again).
+        for (const std::string& id : ReadAttachList())
+            if (tree.Find(id) < 0) want.insert(id);
         SyncAttachList(tree, want, &rep.notes, noRestart);
     }
 
