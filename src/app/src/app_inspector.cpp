@@ -497,7 +497,8 @@ void App::DrawDevicePanel(bool details)
             // Every mode that fits this kind of device; the ones not built (yet) are greyed out with why.
             // Broadcast also needs the input driver that can copy (MSIN_VERSION 2), when the service can tell.
             const auto& rep = service_.driverReport;
-            const bool oldDriver = service_.Connected() && service_.hasDriverReport && rep.inputOk && rep.inputVersion < 2;
+            const bool oldDriver = service_.Connected() && service_.hasDriverReport && rep.inputOk && rep.inputVersion < 2 &&
+                                   (kinds & (KindBit(DeviceKind::Keyboard) | KindBit(DeviceKind::Mouse))); // controllers need no input filter
             auto unavailable = [&](int m) -> std::string {
                 if (!(kModes[m].works & kinds)) return kModes[m].why;
                 if (m == (int)SharingMode::Broadcast && oldDriver)

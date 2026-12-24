@@ -75,11 +75,12 @@ inline const ModeInfo kModes[] = {
       "through its own virtual keyboard and mouse, so moving them to another seat does not look like an unplug.",
       ~0u, false, ~0u, "" },
     { "Broadcast",
-      "Everything typed or moved goes to its own seat and to each seat it also feeds, all at the same time. "
-      "Example: one keyboard typing into every seat at once. While all keyboards and mice go to one seat (the top "
-      "bar's KVM step) it feeds only that seat.",
-      kInputKinds, true, KindBit(DeviceKind::Keyboard) | KindBit(DeviceKind::Mouse),
-      "Not built for controllers yet: keyboards and mice only (a controller already works in its own seat)." },
+      "Everything typed, moved or pressed goes to its own seat and to each seat it also feeds, all at the same time. "
+      "Example: one keyboard typing into every seat at once, or one controller playing in two seats. A keyboard or "
+      "mouse feeds only one seat while all keyboards and mice go to one seat (the top bar's KVM step); a controller "
+      "feeds its seats whatever the keyboards do.",
+      kInputKinds, true, KindBit(DeviceKind::Keyboard) | KindBit(DeviceKind::Mouse) | KindBit(DeviceKind::Gamepad),
+      "Not built for other HID devices: keyboards, mice and controllers only." },
     { "KVM",
       "Feeds one seat at a time; a hotkey switches which seat receives it. On a monitor it shows one seat at a time.",
       kInputKinds | KindBit(DeviceKind::Monitor), true, 0,

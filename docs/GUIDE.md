@@ -102,8 +102,8 @@ tooltip. A hub's mode applies to everything plugged into it.
 | Mode | Devices | What it does | Built |
 | --- | --- | --- | --- |
 | Exclusive | any | Only the owner can use it. Keyboards and mice reach the seat through its virtual keyboard and mouse, so moving them does not look like an unplug. | yes |
-| Mix | speakers / headset | Also plays the sound of every seat it also feeds, mixed. Each seat sets its own volume and balance under its sound row. A seat with its own outputs plays there instead. | yes |
-| Broadcast | keyboard, mouse | Everything typed or moved goes to the owner and every seat it also feeds (the Desktop too) at the same time; the shortcuts are still caught once. While all keyboards and mice go to one seat (the top bar's step) it feeds only that seat. Needs the input driver from this version (`setup.py install`). | yes (controllers: no) |
+| Mix | speakers / headset | Also plays the sound of every seat it also feeds, mixed. Each seat sets its own seat volume and balance under its sound row (right-click or double-click resets them); the device volume below them is Windows' volume for that device, the same for every seat on it. A seat with its own outputs plays there instead. | yes |
+| Broadcast | keyboard, mouse, controller | Everything typed, moved or pressed goes to the owner and every seat it also feeds (the Desktop too) at the same time; the shortcuts are still caught once. While all keyboards and mice go to one seat (the top bar's step) a keyboard or mouse feeds only that seat; a controller feeds its seats always (each of them may open it; rumble from any of them reaches it). Keyboards and mice need the input driver from this version (`setup.py install`). | yes |
 | Split keys | keyboard | Key subsets go to different seats (e.g. WASD vs arrows). | no |
 | Fan-out | microphone | One capture is copied to each seat's microphone (needs seat microphones first). | no |
 | Passthrough | input, audio, USB | The owner gets the real device; other seats are blocked. | no (for controllers, sound and USB devices Exclusive already works this way) |

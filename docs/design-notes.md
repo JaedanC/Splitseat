@@ -60,10 +60,11 @@ This one mechanism covers exclusive assignment (one feeds one), sharing (one fee
 
 ### Sharing modes
 
-(Status 2026-12: Exclusive, Mix and Broadcast (keyboards and mice: input filter copy routes) are
-built; KVM is built as **shared desks**, see the guide; split-screen is the Screens page's views.
-Split keys, Fan-out, Passthrough for keyboards and mice and Broadcast for controllers are not
-built: the device panel shows them greyed out with why.)
+(Status 2026-12: Exclusive, Mix and Broadcast (keyboards and mice: input filter copy routes;
+controllers: the access filter lets every fed seat's session open the pad) are built; KVM is
+built as **shared desks**, see the guide; split-screen is the Screens page's views. Split keys,
+Fan-out and Passthrough for keyboards and mice are not built: the device panel shows them
+greyed out with why.)
 
 | Device | Mode | How it works |
 | --- | --- | --- |

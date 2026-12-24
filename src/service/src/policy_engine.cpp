@@ -1252,16 +1252,24 @@ void PolicyEngine::ApplyOnce()
         const uint64_t seatOnly = MSAC_POLICY_SESSION0_SERVICE_ONLY | MSAC_POLICY_INCLUDE_KERNEL;
         for (const std::string& inst : collections) {
             PadAccess p;
+            uint64_t broadcast = 0; // Broadcast: the other seats it also feeds
             for (int n = tree.Find(inst); n >= 0; n = tree.nodes[n].parent)
                 if (auto o = owners.find(tree.nodes[n].instanceId); o != owners.end() && !o->second.first.empty()) {
                     p.seat = o->second.second;
+                    if (auto pol = cfg.policy.find(o->second.first); pol != cfg.policy.end() && pol->second.mode == SharingMode::Broadcast)
+                        broadcast = pol->second.sharedSeats & ~(1ull << p.seat);
                     break;
                 }
+            // Broadcast: each seat it also feeds may open it as well, so every one of them reads
+            // the same controller at the same time (each seat's games see it as their own pad).
+            uint64_t also = 0;
+            for (int s = 0; s < cfg.seatCount && s < kMaxSeats; ++s)
+                if (((broadcast >> s) & 1) && (s == 0 || seatEnabled(s))) also |= seatMask(s);
             if (p.seat == 0) {
-                p.active = p.inactive = seatMask(0) | MSAC_POLICY_INCLUDE_KERNEL;
+                p.active = p.inactive = seatMask(0) | also | MSAC_POLICY_INCLUDE_KERNEL;
             } else {
                 p.inactive = 1ull | seatOnly; // nobody but the Multiseat service
-                p.active = seatEnabled(p.seat) ? seatMask(p.seat) | seatOnly : p.inactive;
+                p.active = seatEnabled(p.seat) ? seatMask(p.seat) | also | seatOnly : p.inactive;
             }
             padAccess[inst] = p;
         }
