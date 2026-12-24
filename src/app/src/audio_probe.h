@@ -32,4 +32,11 @@ bool IsCaptureEndpoint(const std::string& instanceId);
 void WatchLevels(const std::vector<std::string>& endpoints, const std::vector<std::string>& listen);
 float Level(const std::string& instanceId);
 
+// Windows' own volume of a playback endpoint (its master volume: one setting for everything that
+// plays on it, every seat included), 0..1, or -1 if it cannot be read. "" = the default output.
+// UI thread only (it keeps the endpoints open).
+float OutputVolume(const std::string& instanceId, bool* muted = nullptr);
+bool SetOutputVolume(const std::string& instanceId, float level); // above 0 also unmutes
+bool SetOutputMute(const std::string& instanceId, bool mute);
+
 } // namespace audio

@@ -340,6 +340,19 @@ void App::DrawAccountPopups()
     }
 }
 
+namespace {
+// After a slider: right-click or double-click puts it back to 'def'. Clearing the active item
+// stops a double-click's second press from dragging the value straight back to the mouse.
+void ResetOnClick(int& v, int def)
+{
+    if (!ImGui::IsItemHovered()) return;
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        v = def;
+        if (ImGui::IsItemActive()) ImGui::ClearActiveID();
+    }
+}
+} // namespace
+
 void App::DrawSeatSound(int s)
 {
     // One row: where the seat's sound plays. A seat with seat audio (service/src/seat_audio.h)
@@ -391,6 +404,8 @@ void App::DrawSeatSound(int s)
         }
     }
 
+    std::string playsOn;            // the endpoint this seat plays on ("" = Windows' default output)
+    std::string playsOnName = windowsDefault;
     if (s == 0) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(kDim, "%s", windowsDefault.c_str());
@@ -408,6 +423,15 @@ void App::DrawSeatSound(int s)
         std::string label = !chosen.empty() ? chosen : outs.size() == 1 ? outs[0].second
                           : own && !own->output.empty() ? own->output : outs[0].second;
         if (!seat.audioOutput.empty() && chosen.empty()) label = "Chosen output unplugged: " + label;
+        playsOn = outs[0].first;
+        playsOnName = outs[0].second;
+        for (auto& [inst, name] : outs)
+            if (!chosen.empty() ? EqualsI(inst, seat.audioOutput)
+                                : outs.size() > 1 && own && !own->output.empty() && name.rfind(own->output, 0) == 0) {
+                playsOn = inst;
+                playsOnName = name;
+                break;
+            }
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::BeginCombo("##soundout", label.c_str())) {
             if (outs.size() > 1 || !seat.audioOutput.empty())
@@ -425,21 +449,45 @@ void App::DrawSeatSound(int s)
             }
             ImGui::EndTooltip();
         }
-        // Speakers shared with other seats (Mix): this seat's volume and balance on them.
+        // Speakers shared with other seats (Mix): this seat's volume and balance on them, which
+        // scale its sound before the device's own volume (below).
         if (onShared) {
             const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
             ImGui::SetNextItemWidth(half);
-            ImGui::SliderInt("##mixvol", &seat.mixVolume, 0, 100, "Volume %d%%");
-            ImGui::SetItemTooltip("%s's volume on speakers it shares with other seats.", seat.name.c_str());
+            ImGui::SliderInt("##mixvol", &seat.mixVolume, 0, 100, "Seat volume %d%%");
+            ResetOnClick(seat.mixVolume, 100);
+            ImGui::SetItemTooltip("%s's own volume on speakers it shares with other seats: it scales only %s's sound,\n"
+                                  "before the device's volume below (Seat 50%% on a device at 80%% plays at 40%%).\n"
+                                  "Right-click or double-click: 100%%.", seat.name.c_str(), seat.name.c_str());
             ImGui::SameLine();
             ImGui::SetNextItemWidth(-FLT_MIN);
             char fmt[48];
             if (seat.mixPan == 0) snprintf(fmt, sizeof(fmt), "Balance: both");
             else snprintf(fmt, sizeof(fmt), "Balance: %d%%%% %s", std::abs(seat.mixPan), seat.mixPan < 0 ? "left" : "right");
             ImGui::SliderInt("##mixpan", &seat.mixPan, -100, 100, fmt);
-            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) seat.mixPan = 0;
+            ResetOnClick(seat.mixPan, 0);
             ImGui::SetItemTooltip("Which speaker %s's sound comes from when it shares speakers: all the way left, both, or all the\n"
-                                  "way right (e.g. one seat left, the other right). Double-click: both.", seat.name.c_str());
+                                  "way right (e.g. one seat left, the other right). Right-click or double-click: both.", seat.name.c_str());
+        }
+    }
+
+    // The device's own volume (Windows' volume for that output): one setting for everything that
+    // plays on it, so every seat sharing the device shows and moves the same slider.
+    {
+        bool muted = false;
+        const float level = audio::OutputVolume(playsOn, &muted);
+        if (level >= 0) {
+            int pct = (int)std::lround(level * 100.0f);
+            char fmt[64];
+            snprintf(fmt, sizeof(fmt), muted ? "Device volume: muted" : "Device volume %%d%%%%");
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            ImGui::PushID(s);
+            if (ImGui::SliderInt("##devvol", &pct, 0, 100, fmt)) audio::SetOutputVolume(playsOn, pct / 100.0f);
+            if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) audio::SetOutputMute(playsOn, !muted);
+            ImGui::PopID();
+            ImGui::SetItemTooltip("Windows' volume for %s: one setting for everything that plays on it, so it moves\n"
+                                  "for every seat that shares it.%s Right-click: mute or unmute.", playsOnName.c_str(),
+                                  onShared ? "\nWhat you hear from this seat: its seat volume times this." : "");
         }
     }
 

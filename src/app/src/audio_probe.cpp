@@ -360,4 +360,82 @@ float Level(const std::string& instanceId)
     return it == g_levels.end() ? 0.0f : it->second;
 }
 
+// ------------------------------------------------------------------ device volume
+
+namespace {
+
+// UI thread only. Each endpoint's IAudioEndpointVolume, looked up again every few seconds (an
+// unplugged device, or a new default output).
+struct VolumeEntry {
+    IAudioEndpointVolume* vol = nullptr;
+    ULONGLONG resolved = 0;
+};
+std::unordered_map<std::string, VolumeEntry> g_volumes;
+
+IAudioEndpointVolume* VolumeOf(const std::string& instanceId)
+{
+    const std::string key = ToUpper(instanceId);
+    VolumeEntry& e = g_volumes[key];
+    const ULONGLONG now = GetTickCount64();
+    if (e.resolved && now - e.resolved < 3000) return e.vol;
+    SafeRelease(e.vol);
+    e.resolved = now;
+    IMMDeviceEnumerator* en = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en)))) return nullptr;
+    IMMDevice* dev = nullptr;
+    if (key.empty()) {
+        en->GetDefaultAudioEndpoint(eRender, eMultimedia, &dev);
+    } else if (key.rfind(kPrefix, 0) == 0) {
+        // Endpoint IDs are not upper-case: match against the live list (as Play does).
+        const std::string wanted = key.substr(strlen(kPrefix));
+        IMMDeviceCollection* list = nullptr;
+        if (SUCCEEDED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &list))) {
+            UINT count = 0;
+            list->GetCount(&count);
+            for (UINT i = 0; i < count && !dev; ++i) {
+                IMMDevice* d = nullptr;
+                LPWSTR id = nullptr;
+                if (FAILED(list->Item(i, &d))) continue;
+                if (SUCCEEDED(d->GetId(&id)) && id && ToUpper(Utf8(id)) == wanted) dev = d;
+                else d->Release();
+                if (id) CoTaskMemFree(id);
+            }
+            list->Release();
+        }
+    }
+    if (dev) {
+        dev->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr, (void**)&e.vol);
+        dev->Release();
+    }
+    en->Release();
+    return e.vol;
+}
+
+} // namespace
+
+float OutputVolume(const std::string& instanceId, bool* muted)
+{
+    if (muted) *muted = false;
+    IAudioEndpointVolume* v = VolumeOf(instanceId);
+    float level = 0;
+    if (!v || FAILED(v->GetMasterVolumeLevelScalar(&level))) return -1;
+    BOOL m = FALSE;
+    if (muted && SUCCEEDED(v->GetMute(&m))) *muted = m != FALSE;
+    return level;
+}
+
+bool SetOutputVolume(const std::string& instanceId, float level)
+{
+    IAudioEndpointVolume* v = VolumeOf(instanceId);
+    if (!v) return false;
+    if (level > 0) v->SetMute(FALSE, nullptr); // turning it up unmutes, as Windows' own slider does
+    return SUCCEEDED(v->SetMasterVolumeLevelScalar(std::clamp(level, 0.0f, 1.0f), nullptr));
+}
+
+bool SetOutputMute(const std::string& instanceId, bool mute)
+{
+    IAudioEndpointVolume* v = VolumeOf(instanceId);
+    return v && SUCCEEDED(v->SetMute(mute ? TRUE : FALSE, nullptr));
+}
+
 } // namespace audio
